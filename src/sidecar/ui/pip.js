@@ -98,6 +98,52 @@
     NATIVE_HOST.postMessage({ action: 'setCursor', kind });
   }
 
+  let lastHitRegionsSig = '';
+  let hitRegionTimer = null;
+  function collectRect(node, pad = 0) {
+    if (!node || node.classList?.contains('hidden')) return null;
+    if (typeof node.getBoundingClientRect !== 'function') return null;
+    const r = node.getBoundingClientRect();
+    if (!r || r.width < 2 || r.height < 2) return null;
+    return {
+      x: Math.round((r.left - pad) * 10) / 10,
+      y: Math.round((r.top - pad) * 10) / 10,
+      w: Math.round((r.width + pad * 2) * 10) / 10,
+      h: Math.round((r.height + pad * 2) * 10) / 10,
+    };
+  }
+
+  function syncHitRegions(force = false) {
+    if (!NATIVE_HOST || panelHidden) return;
+    const pointer = [];
+    const controlsEl = document.querySelector?.('.pip-hover-controls') || null;
+    const controlsRect = collectRect(controlsEl, 2);
+    if (controlsRect) pointer.push(controlsRect);
+    const zoomRect = collectRect(el.zoomBadge, 2);
+    if (zoomRect) pointer.push(zoomRect);
+    const unlockRect = collectRect(el.btnUnlockGpu, 2);
+    if (unlockRect) pointer.push(unlockRect);
+
+    const resize = [];
+    const gripRect = collectRect(el.resizeGrip, 2);
+    if (gripRect) resize.push(gripRect);
+
+    const payload = { action: 'setHitRegions', pointer, resize };
+    const sig = JSON.stringify(payload);
+    if (!force && sig === lastHitRegionsSig) return;
+    lastHitRegionsSig = sig;
+    NATIVE_HOST.postMessage(payload);
+  }
+
+  function scheduleHitRegionsSync({ delayed = false } = {}) {
+    if (!NATIVE_HOST || panelHidden) return;
+    syncHitRegions(false);
+    if (delayed) {
+      clearTimeout(hitRegionTimer);
+      hitRegionTimer = setTimeout(() => syncHitRegions(false), 180);
+    }
+  }
+
   function syncExpandedUi() {
     el.shell?.classList.toggle('expanded', state.expanded);
     if (el.expandGlyph) {
@@ -106,6 +152,7 @@
     updateHintText();
     syncZoomBadge();
     refreshControlTips();
+    scheduleHitRegionsSync();
   }
 
   function syncPinnedUi() {
@@ -140,6 +187,7 @@
     if (show) {
       el.zoomBadge.textContent = `${Math.round(state.zoom * 100)}%`;
     }
+    scheduleHitRegionsSync();
   }
 
   function refreshControlTips() {
@@ -190,6 +238,7 @@
     const showUnlock =
       BOOT.platform === 'darwin' && !state.nativeStream && state.nativeScreenAccess === false;
     el.btnUnlockGpu.classList.toggle('hidden', !showUnlock);
+    scheduleHitRegionsSync();
   }
 
   function updateMetaHud({ force = false, idle = false } = {}) {
@@ -657,6 +706,7 @@
         el.shell?.classList.add('controls-pinned');
         if (el.stopGlyph) el.stopGlyph.textContent = t('pip.ui.stop_confirm');
         refreshControlTips();
+        scheduleHitRegionsSync();
         clearTimeout(state.stopTimer);
         state.stopTimer = setTimeout(() => {
           state.stopArmed = false;
@@ -664,6 +714,7 @@
           el.shell?.classList.remove('controls-pinned');
           if (el.stopGlyph) el.stopGlyph.innerHTML = ICONS.stop;
           refreshControlTips();
+          scheduleHitRegionsSync();
         }, 3500);
         return;
       }
@@ -673,6 +724,7 @@
       el.shell?.classList.remove('controls-pinned');
       if (el.stopGlyph) el.stopGlyph.innerHTML = ICONS.stop;
       refreshControlTips();
+      scheduleHitRegionsSync();
       try {
         await apiFetch('/api/revoke', { method: 'POST', body: '{}' });
         state.actionLabel = t('pip.ui.stopped');
@@ -852,29 +904,50 @@
       const target = ev.target instanceof Element ? ev.target : null;
       if (target?.closest('#pip-resize-grip')) {
         reportNativeCursor('nwse-resize');
-      } else if (target?.closest('button, .pip-btn, .pip-unlock-btn, .pip-zoom-pill')) {
+      } else if (target?.closest('.pip-hover-controls, button, .pip-btn, .pip-unlock-btn, .pip-zoom-pill')) {
         reportNativeCursor('pointer');
-      } else if (target?.closest('.pip-hover-controls')) {
-        reportNativeCursor('default');
       } else {
         reportNativeCursor('grab');
       }
     };
     el.shell?.addEventListener('pointermove', syncHoverCursor);
     el.shell?.addEventListener('pointerover', syncHoverCursor);
+    el.shell?.addEventListener('mousemove', syncHoverCursor);
 
     if (typeof ResizeObserver === 'function' && el.viewport) {
-      new ResizeObserver(() => scheduleRender()).observe(el.viewport);
+      new ResizeObserver(() => {
+        scheduleRender();
+        scheduleHitRegionsSync();
+      }).observe(el.viewport);
     }
-    window.addEventListener('resize', () => scheduleRender());
+    window.addEventListener('resize', () => {
+      scheduleRender();
+      scheduleHitRegionsSync();
+    });
   }
 
   window.__agyPipHover = function (inside) {
     el.shell?.classList.toggle('is-hovered', Boolean(inside));
-    if (!inside) lastReportedCursor = '';
+    if (inside) {
+      scheduleHitRegionsSync({ delayed: true });
+    } else {
+      lastReportedCursor = '';
+    }
   };
 
   window.__agyPipSync = function (opts = {}) {
+    let unhidden = false;
+    if (typeof opts.hidden === 'boolean') {
+      const wasHidden = panelHidden;
+      panelHidden = opts.hidden;
+      if (panelHidden) {
+        clearTimeout(frameTimer);
+        clearTimeout(hitRegionTimer);
+        if (frameAbort) frameAbort.abort();
+      } else if (wasHidden) {
+        unhidden = true;
+      }
+    }
     if (typeof opts.expanded === 'boolean') {
       const changed = opts.expanded !== state.expanded;
       state.expanded = opts.expanded;
@@ -885,26 +958,18 @@
       state.pinned = opts.pinned;
       syncPinnedUi();
     }
-    let unhidden = false;
-    if (typeof opts.hidden === 'boolean') {
-      const wasHidden = panelHidden;
-      panelHidden = opts.hidden;
-      if (panelHidden) {
-        clearTimeout(frameTimer);
-        if (frameAbort) frameAbort.abort();
-      } else if (wasHidden) {
-        unhidden = true;
-      }
-    }
     if (typeof opts.nativeStream === 'boolean') {
       applyNativeStreamMode(opts.nativeStream, Number(opts.nativeFps) || 0);
     }
     if (typeof opts.paused === 'boolean') {
       applyPausedState(opts.paused, { notifyNative: false });
     }
-    if (unhidden && !state.nativeStream && !state.paused) {
-      state.lastEtag = '';
-      scheduleNextFrame(15);
+    if (unhidden) {
+      scheduleHitRegionsSync({ delayed: true });
+      if (!state.nativeStream && !state.paused) {
+        state.lastEtag = '';
+        scheduleNextFrame(15);
+      }
     }
   };
 

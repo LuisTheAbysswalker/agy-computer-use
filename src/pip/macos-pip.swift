@@ -513,12 +513,62 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     private var currentCursorKind: String = "default"
     private var pointerInsidePanel: Bool = false
     private var needsFreshCursorCommit: Bool = false
+    private var pointerHitRects: [CGRect] = []
+    private var resizeHitRects: [CGRect] = []
+
+    private func parseHitRects(_ raw: Any?) -> [CGRect] {
+        guard let arr = raw as? [[String: Any]] else { return [] }
+        var out: [CGRect] = []
+        out.reserveCapacity(arr.count)
+        for item in arr {
+            guard let x = (item["x"] as? NSNumber)?.doubleValue,
+                  let y = (item["y"] as? NSNumber)?.doubleValue,
+                  let w = (item["w"] as? NSNumber)?.doubleValue,
+                  let h = (item["h"] as? NSNumber)?.doubleValue,
+                  w > 1, h > 1 else {
+                continue
+            }
+            out.append(CGRect(x: x, y: y, width: w, height: h))
+        }
+        return out
+    }
+
+    private func currentLocalMousePoint() -> NSPoint? {
+        guard let panel = panel, panel.isVisible else { return nil }
+        let mouse = NSEvent.mouseLocation
+        guard NSPointInRect(mouse, panel.frame) else { return nil }
+        return NSPoint(x: mouse.x - panel.frame.origin.x, y: mouse.y - panel.frame.origin.y)
+    }
 
     private func isPointInResizeGrip(_ pt: NSPoint) -> Bool {
         guard let bounds = panel?.contentView?.bounds, bounds.width > 0, bounds.height > 0 else {
             return false
         }
         return pt.x >= bounds.width - 28 && pt.y <= 28
+    }
+
+    private func resolveCursorKind(at localPoint: NSPoint?) -> String {
+        if isUserResizing { return "nwse-resize" }
+        if isUserDragging { return "grabbing" }
+        if let pt = localPoint, let bounds = panel?.contentView?.bounds, bounds.width > 0, bounds.height > 0 {
+            // Convert AppKit bottom-left coordinates into WebKit/CSS top-left viewport coordinates.
+            let cssPt = CGPoint(x: pt.x, y: bounds.height - pt.y)
+            if isPointInResizeGrip(pt) || resizeHitRects.contains(where: { $0.contains(cssPt) }) {
+                return "nwse-resize"
+            }
+            if pointerHitRects.contains(where: { $0.contains(cssPt) }) {
+                return "pointer"
+            }
+            if pointerHitRects.isEmpty {
+                let barW: CGFloat = bounds.width <= 240 ? 116 : 168
+                let fallbackBar = CGRect(x: max(0, bounds.width - barW - 8), y: 6, width: barW, height: 34)
+                if fallbackBar.contains(cssPt) {
+                    return "pointer"
+                }
+            }
+            return "grab"
+        }
+        return currentCursorKind
     }
 
     private func commitCursor(_ kind: String, forceCommit: Bool = false) {
@@ -533,16 +583,9 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
 
     private func applyDesiredCursor(at localPoint: NSPoint? = nil, forceCommit: Bool = false) {
         guard pointerInsidePanel || isUserDragging || isUserResizing else { return }
-        let effectiveKind: String
-        if isUserResizing {
-            effectiveKind = "nwse-resize"
-        } else if isUserDragging {
-            effectiveKind = "grabbing"
-        } else if let pt = localPoint, isPointInResizeGrip(pt) {
-            effectiveKind = "nwse-resize"
-        } else {
-            effectiveKind = currentCursorKind
-        }
+        let resolvedPoint = localPoint ?? currentLocalMousePoint()
+        let effectiveKind = resolveCursorKind(at: resolvedPoint)
+        currentCursorKind = effectiveKind
         let shouldForce = forceCommit || needsFreshCursorCommit
         needsFreshCursorCommit = false
         commitCursor(effectiveKind, forceCommit: shouldForce)
@@ -1207,10 +1250,22 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
                 currentWindowId = wid
                 syncNativeStream()
             }
+        case "setHitRegions":
+            pointerHitRects = parseHitRects(body["pointer"])
+            resizeHitRects = parseHitRects(body["resize"])
+            if let localPt = currentLocalMousePoint() {
+                pointerInsidePanel = true
+                applyDesiredCursor(at: localPt, forceCommit: true)
+            }
         case "setCursor":
             if let kind = body["kind"] as? String {
-                currentCursorKind = kind
-                applyDesiredCursor(forceCommit: true)
+                if let localPt = currentLocalMousePoint() {
+                    pointerInsidePanel = true
+                    applyDesiredCursor(at: localPt, forceCommit: true)
+                } else {
+                    currentCursorKind = kind
+                    applyDesiredCursor(forceCommit: true)
+                }
             }
         case "setTransform":
             let zoom = CGFloat((body["zoom"] as? NSNumber)?.doubleValue ?? 1.0)

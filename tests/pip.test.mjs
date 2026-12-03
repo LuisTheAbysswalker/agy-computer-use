@@ -1445,6 +1445,10 @@ test('macos-pip.swift guards resize mutations behind throttle gate and resets pa
     swiftSrc.includes('isPointInResizeGrip(') && swiftSrc.includes('resetCursorIfOwned()'),
     'PipController must hit-test bottom-right resize grip natively and reset owned cursors on hide',
   );
+  assert.ok(
+    swiftSrc.includes('case "setHitRegions":') && swiftSrc.includes('pointerHitRects') && swiftSrc.includes('resolveCursorKind('),
+    'PipController must support native AppKit hit-region cursor resolution for top-right controls without relying on background WKWebView pointermove',
+  );
 });
 
 function createPipJsSandbox({
