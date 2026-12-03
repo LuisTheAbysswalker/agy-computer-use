@@ -1,4 +1,4 @@
-// Persistent JSON-RPC 2.0 stdio bridge to `cua-driver mcp` (`src/cua/bridge.mjs`).
+// Persistent JSON-RPC 2.0 stdio bridge directly to open-source `cua-driver mcp` (`trycua/cua`) (`src/cua/bridge.mjs`).
 
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -9,8 +9,17 @@ import {
   RPC_CALL_TIMEOUT_MS,
   RPC_INIT_TIMEOUT_MS,
 } from '../shared/constants.mjs';
+import { NdjsonLineFramer } from '../shared/ndjson.mjs';
+import { terminateChildProcess } from '../shared/process.mjs';
 
 const execFileAsync = promisify(execFile);
+
+function isProcessAlive(proc) {
+  if (!proc) return false;
+  if (proc.exitCode !== undefined && proc.exitCode !== null) return false;
+  if (proc.signalCode !== undefined && proc.signalCode !== null) return false;
+  return !proc.killed;
+}
 
 export class CuaError extends Error {
   constructor(code, message, details = null) {
@@ -22,16 +31,19 @@ export class CuaError extends Error {
 }
 
 export class CuaMcpBridge {
+  #explicitBinaryPath;
   #binaryPath;
   #resolveBinary;
   #spawnFn;
   #execFileFn;
   #initTimeoutMs;
   #callTimeoutMs;
+  #maxLineBytes;
+  #onDisconnectCb;
 
   #proc = null;
+  #framer = null;
   #readyPromise = null;
-  #buffer = '';
   #nextId = 1;
   #pending = new Map();
   #stderrTail = [];
@@ -47,13 +59,18 @@ export class CuaMcpBridge {
     execFileFn = execFileAsync,
     initTimeoutMs = RPC_INIT_TIMEOUT_MS,
     callTimeoutMs = RPC_CALL_TIMEOUT_MS,
+    maxLineBytes = MAX_RPC_LINE_BYTES,
+    onDisconnect = null,
   } = {}) {
+    this.#explicitBinaryPath = binaryPath;
     this.#binaryPath = binaryPath;
     this.#resolveBinary = resolveBinary;
     this.#spawnFn = spawnFn;
     this.#execFileFn = execFileFn;
     this.#initTimeoutMs = initTimeoutMs;
     this.#callTimeoutMs = callTimeoutMs;
+    this.#maxLineBytes = maxLineBytes;
+    this.#onDisconnectCb = typeof onDisconnect === 'function' ? onDisconnect : null;
   }
 
   getBinaryPath() {
@@ -68,7 +85,7 @@ export class CuaMcpBridge {
     return {
       binaryFound: Boolean(binaryPath),
       binaryPath,
-      connected: Boolean(this.#proc && !this.#proc.killed && this.#serverInfo),
+      connected: Boolean(isProcessAlive(this.#proc) && this.#serverInfo),
       serverInfo: this.#serverInfo,
       consecutiveFailures: this.#consecutiveFailures,
       stderrTail: this.#stderrTail.slice(-5),
@@ -79,7 +96,7 @@ export class CuaMcpBridge {
     if (this.#destroyed) {
       throw new CuaError('DISCONNECTED', 'CuaMcpBridge has been shut down');
     }
-    if (this.#proc && !this.#proc.killed && this.#serverInfo) {
+    if (isProcessAlive(this.#proc) && this.#serverInfo) {
       return;
     }
     if (this.#readyPromise) {
@@ -98,7 +115,7 @@ export class CuaMcpBridge {
     if (!binaryPath) {
       throw new CuaError(
         'BINARY_MISSING',
-        'cua-driver binary not found. Install it via https://cua.ai/driver/install.sh',
+        'cua-driver binary not found. Install open-source cua-driver (https://github.com/trycua/cua) via https://cua.ai/driver/install.sh',
       );
     }
 
@@ -110,7 +127,6 @@ export class CuaMcpBridge {
 
   async #connect(binaryPath) {
     this.#cleanupProcess();
-    this.#buffer = '';
     this.#stderrTail = [];
 
     const child = this.#spawnFn(binaryPath, ['mcp'], {
@@ -118,9 +134,35 @@ export class CuaMcpBridge {
       windowsHide: true,
     });
     this.#proc = child;
+    let failureRecorded = false;
 
-    child.stdout.setEncoding('utf8');
-    child.stdout.on('data', (chunk) => this.#onStdoutData(chunk));
+    const recordFailureOnce = () => {
+      if (failureRecorded || this.#destroyed) return;
+      failureRecorded = true;
+      this.#recordFailure();
+    };
+
+    const framer = new NdjsonLineFramer({
+      maxLineBytes: this.#maxLineBytes,
+      onLine: (line) => this.#handleJsonLine(line),
+      onOverflow: () => {
+        if (this.#proc !== child) return;
+        recordFailureOnce();
+        this.#cleanupProcess();
+        this.#rejectAllPending(new CuaError('PROTOCOL_ERROR', 'MCP stdout frame exceeded maximum size limit'));
+        this.#onDisconnectCb?.('protocol_overflow');
+      },
+    });
+    this.#framer = framer;
+
+    child.stdin?.on('error', () => {
+      // Handled via exit/error events; avoids uncaught EPIPE crashes.
+    });
+
+    child.stdout.on('data', (chunk) => {
+      if (this.#proc !== child) return;
+      framer.push(chunk);
+    });
 
     if (child.stderr) {
       child.stderr.setEncoding('utf8');
@@ -136,24 +178,26 @@ export class CuaMcpBridge {
       });
     }
 
-    const onDisconnect = (reason) => {
+    const handleDrop = (reason) => {
       if (this.#proc !== child) return;
+      recordFailureOnce();
       this.#proc = null;
+      this.#framer = null;
       this.#serverInfo = null;
-      this.#buffer = '';
+      framer.reset();
       this.#rejectAllPending(new CuaError('DISCONNECTED', reason, { stderr: this.#stderrTail.slice(-5) }));
+      this.#onDisconnectCb?.(reason);
     };
 
     child.once('error', (err) => {
-      this.#recordFailure();
-      onDisconnect(`cua-driver process error: ${err.message}`);
+      if (err?.code === 'ENOENT' && !this.#explicitBinaryPath) {
+        this.#binaryPath = null;
+      }
+      handleDrop(`cua-driver process error: ${err.message}`);
     });
 
     child.once('exit', (code, signal) => {
-      if (!this.#destroyed) {
-        this.#recordFailure();
-      }
-      onDisconnect(`cua-driver mcp exited (code=${code}, signal=${signal})`);
+      handleDrop(`cua-driver mcp exited (code=${code}, signal=${signal})`);
     });
 
     try {
@@ -166,12 +210,15 @@ export class CuaMcpBridge {
         },
         this.#initTimeoutMs,
       );
+      if (this.#proc !== child || this.#destroyed) {
+        throw new CuaError('DISCONNECTED', 'cua-driver disconnected during initialization');
+      }
       this.#serverInfo = initRes?.serverInfo || { name: 'cua-driver', version: 'unknown' };
       this.#sendNotification('notifications/initialized');
       this.#consecutiveFailures = 0;
       this.#nextReconnectAt = 0;
     } catch (err) {
-      this.#recordFailure();
+      recordFailureOnce();
       this.#cleanupProcess();
       throw err;
     }
@@ -183,25 +230,6 @@ export class CuaMcpBridge {
     this.#nextReconnectAt = Date.now() + delayMs;
   }
 
-  #onStdoutData(chunk) {
-    this.#buffer += chunk;
-    if (this.#buffer.length > MAX_RPC_LINE_BYTES) {
-      const err = new CuaError('PROTOCOL_ERROR', 'MCP stdout frame exceeded maximum size limit');
-      this.#buffer = '';
-      this.#cleanupProcess();
-      this.#rejectAllPending(err);
-      return;
-    }
-
-    let nlIndex;
-    while ((nlIndex = this.#buffer.indexOf('\n')) !== -1) {
-      const line = this.#buffer.slice(0, nlIndex).trim();
-      this.#buffer = this.#buffer.slice(nlIndex + 1);
-      if (!line) continue;
-      this.#handleJsonLine(line);
-    }
-  }
-
   #handleJsonLine(line) {
     let msg;
     try {
@@ -210,7 +238,7 @@ export class CuaMcpBridge {
       // Ignore non-JSON diagnostic lines emitted on stdout before handshake.
       return;
     }
-    if (msg.id === undefined || !this.#pending.has(msg.id)) return;
+    if (msg.id === undefined || msg.method !== undefined || !this.#pending.has(msg.id)) return;
     const entry = this.#pending.get(msg.id);
     this.#pending.delete(msg.id);
     clearTimeout(entry.timer);
@@ -231,7 +259,11 @@ export class CuaMcpBridge {
   #sendNotification(method, params = undefined) {
     if (!this.#proc || !this.#proc.stdin || this.#proc.stdin.destroyed) return;
     const payload = params === undefined ? { jsonrpc: '2.0', method } : { jsonrpc: '2.0', method, params };
-    this.#proc.stdin.write(`${JSON.stringify(payload)}\n`);
+    try {
+      this.#proc.stdin.write(`${JSON.stringify(payload)}\n`);
+    } catch {
+      // Ignore write failures; exit handler will clean up.
+    }
   }
 
   #sendRaw(method, params, timeoutMs) {
@@ -278,6 +310,24 @@ export class CuaMcpBridge {
   }
 
   /**
+   * Query daemon-wide active sessions across all MCP leases via `cua-driver sessions --json`.
+   * Unlike MCP `list_sessions` (which is lease-scoped), the CLI subcommand reflects sessions
+   * started by Antigravity's separate MCP proxy lease too.
+   */
+  async listDaemonSessions({ timeoutMs = 2_000 } = {}) {
+    const binaryPath = this.getBinaryPath();
+    if (!binaryPath) {
+      throw new CuaError('BINARY_MISSING', 'cua-driver binary not found');
+    }
+    const { stdout } = await this.#execFileFn(binaryPath, ['sessions', '--json'], {
+      timeout: timeoutMs,
+      windowsHide: true,
+    });
+    const parsed = JSON.parse(String(stdout || '{}').trim() || '{}');
+    return Array.isArray(parsed.sessions) ? parsed.sessions : [];
+  }
+
+  /**
    * Emergency revocation invokes the standalone CLI subcommand `cua-driver revoke --all`
    * so it succeeds even if the MCP transport is busy or degraded.
    */
@@ -306,11 +356,9 @@ export class CuaMcpBridge {
     const proc = this.#proc;
     this.#proc = null;
     this.#serverInfo = null;
-    try {
-      proc.kill('SIGTERM');
-    } catch {
-      // Process may already be gone.
-    }
+    this.#framer?.reset();
+    this.#framer = null;
+    terminateChildProcess(proc);
   }
 
   destroy() {

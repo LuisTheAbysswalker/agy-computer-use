@@ -5,7 +5,7 @@ description: Operate native desktop applications in the background (or inside a 
 
 # AGY Computer Use (`agy-computer-use`)
 
-`agy-computer-use` bundles two tightly integrated capabilities powered by the local `cua-driver` runtime:
+`agy-computer-use` is packaged directly on top of the open-source [`cua-driver` (`trycua/cua`)](https://github.com/trycua/cua) runtime and bundles two tightly integrated capabilities:
 
 1. **Lean Desktop MCP (`agy-computer-use_desktop`)**: Curated 33-tool desktop profile (strips 30 browser-conflicting, deprecated, and vanity cursor tools to cut 38% schema tokens; `AGY_CU_TOOL_PROFILE=minimal` cuts 71%; `full` passes all tools through).
 2. **Codex-Style Live Preview Sidecar**: Real-time zero-interference monitor in Antigravity's right Aux Pane with in-pane zoom/pan and standalone HD pop-out.

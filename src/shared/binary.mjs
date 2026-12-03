@@ -1,13 +1,15 @@
-// Cross-platform discovery of the cua-driver executable (`src/shared/binary.mjs`).
+// Cross-platform discovery of the open-source `cua-driver` (`trycua/cua`) executable (`src/shared/binary.mjs`).
 
-import { accessSync, constants as fsConstants, existsSync } from 'node:fs';
+import { accessSync, constants as fsConstants, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
 
-function isExecutable(filePath, platform = process.platform) {
-  if (!filePath || !existsSync(filePath)) return false;
-  if (platform === 'win32') return true;
+export function isExecutableFile(filePath, platform = process.platform) {
+  if (!filePath) return false;
   try {
+    const stat = statSync(filePath);
+    if (!stat.isFile()) return false;
+    if (platform === 'win32') return true;
     accessSync(filePath, fsConstants.X_OK);
     return true;
   } catch {
@@ -23,7 +25,7 @@ export function resolveCuaDriverBinary({
   env = process.env,
   home = homedir(),
   platform = process.platform,
-  checkExecutable = isExecutable,
+  checkExecutable = isExecutableFile,
 } = {}) {
   const exeName = platform === 'win32' ? 'cua-driver.exe' : 'cua-driver';
   const candidates = [];
@@ -58,7 +60,8 @@ export function resolveCuaDriverBinary({
   }
 
   const seen = new Set();
-  for (const candidate of candidates) {
+  for (const rawCandidate of candidates) {
+    const candidate = platform === 'win32' ? rawCandidate : resolve(rawCandidate);
     if (seen.has(candidate)) continue;
     seen.add(candidate);
     if (checkExecutable(candidate, platform)) {

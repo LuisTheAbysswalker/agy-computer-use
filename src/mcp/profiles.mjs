@@ -73,7 +73,52 @@ export function normalizeProfile(raw = process.env.AGY_CU_TOOL_PROFILE) {
   return 'desktop';
 }
 
+export function parseToolNameList(raw) {
+  if (!raw) return [];
+  const items = Array.isArray(raw) ? raw : String(raw).split(',');
+  return items.map((s) => String(s || '').trim()).filter(Boolean);
+}
+
+/**
+ * Create a tool-filtering policy supporting base profiles (`desktop`, `minimal`, `full`)
+ * plus optional `AGY_CU_EXTRA_TOOLS` / `AGY_CU_DISABLE_TOOLS` overrides.
+ */
+export function createToolPolicy({
+  profile,
+  extraTools,
+  disableTools,
+  env = process.env,
+} = {}) {
+  const resolvedProfile = normalizeProfile(profile ?? env.AGY_CU_TOOL_PROFILE);
+  const extras = new Set(parseToolNameList(extraTools ?? env.AGY_CU_EXTRA_TOOLS));
+  const disabled = new Set(parseToolNameList(disableTools ?? env.AGY_CU_DISABLE_TOOLS));
+
+  const isAllowed = (toolName) => {
+    if (typeof toolName !== 'string' || !toolName) return false;
+    if (disabled.has(toolName)) return false;
+    if (resolvedProfile === 'full') return true;
+    if (extras.has(toolName)) return true;
+    if (resolvedProfile === 'minimal') return MINIMAL_SET.has(toolName);
+    return DESKTOP_SET.has(toolName);
+  };
+
+  const filterTools = (tools) => {
+    if (!Array.isArray(tools)) return [];
+    if (resolvedProfile === 'full' && disabled.size === 0) return tools;
+    return tools.filter((t) => t && typeof t.name === 'string' && isAllowed(t.name));
+  };
+
+  return {
+    profile: resolvedProfile,
+    extraTools: [...extras],
+    disableTools: [...disabled],
+    isAllowed,
+    filterTools,
+  };
+}
+
 export function isToolAllowed(toolName, profile = 'desktop') {
+  if (typeof toolName !== 'string' || !toolName) return false;
   const p = normalizeProfile(profile);
   if (p === 'full') return true;
   if (p === 'minimal') return MINIMAL_SET.has(toolName);

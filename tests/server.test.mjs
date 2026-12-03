@@ -174,3 +174,156 @@ test('Sidecar HTTP server enforces auth scopes, ETag 304 frame dedup, virtual di
   // Owned virtual display #7 must be cleaned up on close()
   assert.ok(mockBridge.calls.some((c) => c.name === 'agent_display' && c.args.action === 'remove' && c.args.display_id === 7));
 });
+
+test('Sidecar HTTP server serves cached static assets with ETag 304, validates displayId cleanly, and passes format/window_id', async () => {
+  const mockBridge = createMockBridge();
+  const srv = await createLivePaneServer({
+    port: 0,
+    adminToken: 'admin-tok',
+    viewerToken: 'viewer-tok',
+    bridge: mockBridge,
+    allowNonMacDisplay: true,
+    disableHostPreload: true,
+  });
+
+  try {
+    // Static assets support ETag 304 and include modular viewport.js & updated logos
+    for (const assetPath of ['/assets/viewport.js', '/assets/app.js', '/assets/logo.svg', '/assets/logo.png']) {
+      const r1 = await fetch(`${srv.origin}${assetPath}`);
+      assert.equal(r1.status, 200, `${assetPath} should return 200`);
+      const etag = r1.headers.get('etag');
+      assert.ok(etag, `${assetPath} should include ETag`);
+      const r2 = await fetch(`${srv.origin}${assetPath}`, { headers: { 'If-None-Match': etag } });
+      assert.equal(r2.status, 304, `${assetPath} should return 304 with matching ETag`);
+    }
+
+    // Create display, then test move-to-display with displayId: null (falls back to first display) and displayId: 0 (400)
+    await fetch(`${srv.origin}/api/display/create`, {
+      method: 'POST',
+      headers: { 'X-Sidecar-Token': 'admin-tok', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ width: 1280, height: 800, name: '中文虚拟屏' }),
+    });
+
+    const moveNull = await fetch(`${srv.origin}/api/window/move-to-display`, {
+      method: 'POST',
+      headers: { 'X-Sidecar-Token': 'admin-tok', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pid: 42, windowId: 99, displayId: null }),
+    });
+    assert.equal(moveNull.status, 200);
+
+    const moveZero = await fetch(`${srv.origin}/api/window/move-to-display`, {
+      method: 'POST',
+      headers: { 'X-Sidecar-Token': 'admin-tok', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pid: 42, windowId: 99, displayId: 0 }),
+    });
+    assert.equal(moveZero.status, 400);
+
+    // /api/window/bring-to-front forwards optional window_id
+    const front = await fetch(`${srv.origin}/api/window/bring-to-front`, {
+      method: 'POST',
+      headers: { 'X-Sidecar-Token': 'admin-tok', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pid: 42, windowId: 99 }),
+    });
+    assert.equal(front.status, 200);
+    assert.ok(
+      mockBridge.calls.some((c) => c.name === 'bring_to_front' && c.args.pid === 42 && c.args.window_id === 99),
+    );
+
+    // /api/frame supports explicit format=png&nocache=1
+    const pngRes = await fetch(`${srv.origin}/api/frame?pid=42&window_id=99&dim=1600&format=png&nocache=1`, {
+      headers: { 'X-Sidecar-Token': 'viewer-tok' },
+    });
+    assert.equal(pngRes.status, 200);
+    assert.equal(pngRes.headers.get('x-frame-format'), 'png');
+  } finally {
+    await srv.close();
+  }
+});
+
+test('Sidecar HTTP server issues HttpOnly reload cookies without enabling API CSRF and preserves ownedDisplayIds on transient display errors', async () => {
+  let failDisplayList = false;
+  const baseBridge = createMockBridge();
+  const flakyBridge = {
+    ...baseBridge,
+    async callTool(name, args) {
+      if (name === 'agent_display' && args.action === 'list' && failDisplayList) {
+        throw new Error('temporary display query failure');
+      }
+      return baseBridge.callTool(name, args);
+    },
+  };
+
+  const srv = await createLivePaneServer({
+    port: 0,
+    adminToken: 'admin-reload-tok',
+    viewerToken: 'viewer-reload-tok',
+    bridge: flakyBridge,
+    allowNonMacDisplay: true,
+    disableHostPreload: true,
+  });
+
+  try {
+    // 1. Unauthenticated GET / sets NO cookie and leaks NO token
+    const unauthPage = await fetch(`${srv.origin}/`);
+    assert.equal(unauthPage.headers.get('set-cookie'), null);
+    assert.equal((await unauthPage.text()).includes('admin-reload-tok'), false);
+
+    // 2. Authenticated GET /?token=... sets HttpOnly SameSite=Strict cookie; reload WITHOUT query param stays authenticated
+    const authPage = await fetch(`${srv.origin}/?token=admin-reload-tok`);
+    const adminCookie = authPage.headers.get('set-cookie');
+    assert.ok(adminCookie && adminCookie.includes('agy_cu_admin=') && adminCookie.includes('HttpOnly') && adminCookie.includes('SameSite=Strict'));
+
+    const reloadedPage = await fetch(`${srv.origin}/`, {
+      headers: { Cookie: adminCookie.split(';')[0] },
+    });
+    assert.equal(reloadedPage.status, 200);
+    assert.equal((await reloadedPage.text()).includes('admin-reload-tok'), true);
+
+    // 3. Authenticated GET /viewer?viewerToken=... sets viewer cookie; reload WITHOUT query param stays 200
+    const viewerPage = await fetch(`${srv.origin}/viewer?viewerToken=viewer-reload-tok`);
+    assert.equal(viewerPage.status, 200);
+    const viewerCookie = viewerPage.headers.get('set-cookie');
+    assert.ok(viewerCookie && viewerCookie.includes('agy_cu_viewer=') && viewerCookie.includes('HttpOnly'));
+
+    const reloadedViewer = await fetch(`${srv.origin}/viewer`, {
+      headers: { Cookie: viewerCookie.split(';')[0] },
+    });
+    assert.equal(reloadedViewer.status, 200);
+
+    // 4. Zero-CSRF check: cookies alone MUST NOT authenticate /api/* (neither GET nor POST)!
+    const cookieApiGet = await fetch(`${srv.origin}/api/state`, {
+      headers: { Cookie: adminCookie.split(';')[0] },
+    });
+    assert.equal(cookieApiGet.status, 401);
+
+    const cookieApiPost = await fetch(`${srv.origin}/api/revoke`, {
+      method: 'POST',
+      headers: { Cookie: adminCookie.split(';')[0], 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    assert.equal(cookieApiPost.status, 401);
+
+    // 5. Transient agent_display list failure MUST NOT drop ownedDisplayIds!
+    await fetch(`${srv.origin}/api/display/create`, {
+      method: 'POST',
+      headers: { 'X-Sidecar-Token': 'admin-reload-tok', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ width: 1280, height: 800 }),
+    });
+    assert.equal(srv.ownedDisplayIds.has(7), true);
+
+    failDisplayList = true;
+    const stateWhileFlaky = await fetch(`${srv.origin}/api/state?force=1`, {
+      headers: { 'X-Sidecar-Token': 'admin-reload-tok' },
+    }).then((r) => r.json());
+    assert.equal(stateWhileFlaky.displaysKnown, false);
+    assert.equal(srv.ownedDisplayIds.has(7), true);
+  } finally {
+    // 6. Concurrent close() calls must be idempotent and remove display #7 exactly once
+    await Promise.all([srv.close(), srv.close()]);
+  }
+
+  const removeCalls = baseBridge.calls.filter(
+    (c) => c.name === 'agent_display' && c.args.action === 'remove' && c.args.display_id === 7,
+  );
+  assert.equal(removeCalls.length, 1);
+});

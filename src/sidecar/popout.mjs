@@ -2,14 +2,24 @@
 
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 
-const MAC_CHROMIUM_BINS = [
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/Applications/Arc.app/Contents/MacOS/Arc',
-  '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
-  '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
-  '/Applications/Chromium.app/Contents/MacOS/Chromium',
-];
+function getMacChromiumCandidates(home = homedir()) {
+  const apps = [
+    ['Google Chrome.app', 'Contents', 'MacOS', 'Google Chrome'],
+    ['Arc.app', 'Contents', 'MacOS', 'Arc'],
+    ['Brave Browser.app', 'Contents', 'MacOS', 'Brave Browser'],
+    ['Microsoft Edge.app', 'Contents', 'MacOS', 'Microsoft Edge'],
+    ['Chromium.app', 'Contents', 'MacOS', 'Chromium'],
+  ];
+  const bins = [];
+  for (const parts of apps) {
+    bins.push(join('/Applications', ...parts));
+    bins.push(join(home, 'Applications', ...parts));
+  }
+  return bins;
+}
 
 /**
  * Open the standalone HD viewer URL in a compact chromeless `--app=` window when a
@@ -20,6 +30,7 @@ export function launchPopoutWindow(
   url,
   {
     platform = process.platform,
+    home = homedir(),
     width = 1120,
     height = 740,
     existsFn = existsSync,
@@ -52,7 +63,7 @@ export function launchPopoutWindow(
   };
 
   if (platform === 'darwin') {
-    const chromiumBin = MAC_CHROMIUM_BINS.find((bin) => existsFn(bin));
+    const chromiumBin = getMacChromiumCandidates(home).find((bin) => existsFn(bin));
     if (chromiumBin) {
       spawnDetached(chromiumBin, [
         `--app=${parsed.toString()}`,

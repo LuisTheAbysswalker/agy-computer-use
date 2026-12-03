@@ -2,7 +2,32 @@
 
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 
-const LOOPBACK_HOST_RE = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i;
+const LOOPBACK_HOST_RE = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?$/i;
+
+export const ADMIN_PAGE_COOKIE = 'agy_cu_admin';
+export const VIEWER_PAGE_COOKIE = 'agy_cu_viewer';
+
+export function parseCookies(cookieHeader) {
+  const cookies = Object.create(null);
+  if (!cookieHeader) return cookies;
+  for (const part of String(cookieHeader).split(';')) {
+    const eq = part.indexOf('=');
+    if (eq <= 0) continue;
+    const key = part.slice(0, eq).trim();
+    const rawVal = part.slice(eq + 1).trim();
+    if (!key) continue;
+    try {
+      cookies[key] = decodeURIComponent(rawVal);
+    } catch {
+      cookies[key] = rawVal;
+    }
+  }
+  return cookies;
+}
+
+export function buildPageSessionCookie(name, value, path = '/') {
+  return `${name}=${encodeURIComponent(String(value))}; HttpOnly; SameSite=Strict; Path=${path}`;
+}
 
 export function safeEqual(a, b) {
   if (!a || !b) return false;
@@ -13,7 +38,13 @@ export function safeEqual(a, b) {
 }
 
 export function isLoopbackHost(hostHeader) {
-  return LOOPBACK_HOST_RE.test(String(hostHeader || '').trim());
+  const match = LOOPBACK_HOST_RE.exec(String(hostHeader || '').trim());
+  if (!match) return false;
+  if (match[1] !== undefined) {
+    const port = Number(match[1]);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
+  }
+  return true;
 }
 
 export function isAllowedOrigin(originHeader) {
@@ -72,11 +103,27 @@ export function createAuthGuard({ adminToken = '', viewerToken = '', env = proce
     return 'none';
   }
 
+  function hasAdminPageCookie(req) {
+    const cookies = parseCookies(req.headers.cookie);
+    const val = cookies[ADMIN_PAGE_COOKIE];
+    if (!val) return false;
+    return validAdminTokens.some((valid) => safeEqual(val, valid));
+  }
+
+  function hasViewerPageCookie(req) {
+    const cookies = parseCookies(req.headers.cookie);
+    const val = cookies[VIEWER_PAGE_COOKIE];
+    if (!val) return false;
+    return safeEqual(val, scopedViewerToken);
+  }
+
   return {
     hasHostToken: Boolean(hostToken),
     adminToken: primaryAdminToken,
     viewerToken: scopedViewerToken,
     classify,
+    hasAdminPageCookie,
+    hasViewerPageCookie,
     isAdmin(req, url) {
       return classify(req, url) === 'admin';
     },

@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": false,
   "type": "module",
-  "description": "AGY Computer Use — Codex-style live desktop & virtual-display preview Sidecar plugin for Google Antigravity powered by cua-driver.",
+  "description": "AGY Computer Use — All-in-one Google Antigravity plugin packaged directly on top of open-source cua-driver (trycua/cua): lean desktop MCP proxy + Codex-style live desktop & virtual-display preview Sidecar.",
   "license": "MIT",
   "engines": {
     "node": ">=20.11.0"

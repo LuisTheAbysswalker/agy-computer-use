@@ -4,18 +4,53 @@ import { STATE_CACHE_TTL_MS } from '../shared/constants.mjs';
 import { extractStructuredContent } from './bridge.mjs';
 
 const IGNORED_TITLES = new Set(['Save Panel Accessory View']);
-const IGNORED_APP_NAMES = new Set(['Window Server', 'Dock', 'Control Center', 'Notification Center']);
+const IGNORED_APP_NAMES = new Set([
+  'Window Server',
+  'WindowManager',
+  'Dock',
+  'Control Center',
+  'Notification Center',
+  'SystemUIServer',
+  'Spotlight',
+  'Wallpaper',
+  'ScreenSharing',
+  'UniversalControl',
+  '通用控制',
+  'WebThumbnailExtension',
+  'WebThumbnailExte',
+  'WidgetConfigurationExtension',
+]);
 
 function findContainingDisplay(bounds, displays) {
   if (!bounds || !Array.isArray(displays) || displays.length === 0) return null;
-  const cx = Number(bounds.x) + Number(bounds.width) / 2;
-  const cy = Number(bounds.y) + Number(bounds.height) / 2;
+  const x = Number(bounds.x);
+  const y = Number(bounds.y);
+  const w = Number(bounds.width);
+  const h = Number(bounds.height);
+  if (!Number.isFinite(x) || !Number.isFinite(y) || w <= 0 || h <= 0) return null;
+
+  const cx = x + w / 2;
+  const cy = y + h / 2;
   for (const d of displays) {
-    const insideX = cx >= d.x && cx <= d.x + d.width;
-    const insideY = cy >= d.y && cy <= d.y + d.height;
-    if (insideX && insideY) return d;
+    if (cx >= d.x && cx <= d.x + d.width && cy >= d.y && cy <= d.y + d.height) {
+      return d;
+    }
   }
-  return null;
+
+  // Fallback: oversized window with >50% of its area overlapping a virtual display.
+  const area = w * h;
+  let best = null;
+  let bestRatio = 0.5;
+  for (const d of displays) {
+    const ox = Math.max(0, Math.min(x + w, d.x + d.width) - Math.max(x, d.x));
+    const oy = Math.max(0, Math.min(y + h, d.y + d.height) - Math.max(y, d.y));
+    const ratio = (ox * oy) / area;
+    if (ratio > bestRatio) {
+      bestRatio = ratio;
+      best = d;
+    }
+  }
+  return best;
 }
 
 /**
@@ -115,6 +150,8 @@ export class DiscoveryService {
   #cached = null;
   #cachedAt = 0;
   #inFlight = null;
+  #inFlightGen = 0;
+  #generation = 0;
 
   constructor(bridge, { cacheTtlMs = STATE_CACHE_TTL_MS } = {}) {
     this.#bridge = bridge;
@@ -122,6 +159,7 @@ export class DiscoveryService {
   }
 
   invalidate() {
+    this.#generation += 1;
     this.#cached = null;
     this.#cachedAt = 0;
   }
@@ -131,17 +169,24 @@ export class DiscoveryService {
     if (!force && this.#cached && now - this.#cachedAt < this.#cacheTtlMs) {
       return this.#cached;
     }
-    if (this.#inFlight) {
+
+    // Coalesce concurrent non-forced reads that belong to the current invalidation generation.
+    if (!force && this.#inFlight && this.#inFlightGen === this.#generation) {
       return this.#inFlight;
     }
 
-    this.#inFlight = this.#fetchFresh().finally(() => {
-      this.#inFlight = null;
+    const gen = this.#generation;
+    const req = this.#fetchFresh(gen).finally(() => {
+      if (this.#inFlight === req) {
+        this.#inFlight = null;
+      }
     });
-    return this.#inFlight;
+    this.#inFlight = req;
+    this.#inFlightGen = gen;
+    return req;
   }
 
-  async #fetchFresh() {
+  async #fetchFresh(gen) {
     const bridgeStatus = this.#bridge.getStatus();
     if (!bridgeStatus.binaryFound) {
       return {
@@ -156,10 +201,23 @@ export class DiscoveryService {
       };
     }
 
+    const fetchSessions = async () => {
+      if (typeof this.#bridge.listDaemonSessions === 'function') {
+        try {
+          const daemonSessions = await this.#bridge.listDaemonSessions();
+          if (Array.isArray(daemonSessions)) return daemonSessions;
+        } catch {
+          // Fall back to lease-scoped MCP list_sessions if CLI subcommand is unavailable.
+        }
+      }
+      const res = await this.#bridge.callTool('list_sessions', {});
+      return extractStructuredContent(res)?.sessions || [];
+    };
+
     const [winRes, dispRes, sessRes, permRes] = await Promise.allSettled([
       this.#bridge.callTool('list_windows', {}),
       this.#bridge.callTool('agent_display', { action: 'list' }),
-      this.#bridge.callTool('list_sessions', {}),
+      fetchSessions(),
       this.#bridge.callTool('check_permissions', {}),
     ]);
 
@@ -167,15 +225,14 @@ export class DiscoveryService {
       throw winRes.reason;
     }
 
+    const displaysKnown = dispRes.status === 'fulfilled';
     const windowsRaw = extractStructuredContent(winRes.value)?.windows || [];
-    const displaysRaw =
-      dispRes.status === 'fulfilled'
-        ? extractStructuredContent(dispRes.value)?.displays || []
-        : [];
-    const sessionsRaw =
-      sessRes.status === 'fulfilled'
-        ? extractStructuredContent(sessRes.value)?.sessions || []
-        : [];
+    const displaysRaw = displaysKnown
+      ? extractStructuredContent(dispRes.value)?.displays || []
+      : [];
+    const sessionsRaw = sessRes.status === 'fulfilled' && Array.isArray(sessRes.value)
+      ? sessRes.value
+      : [];
     const permissions =
       permRes.status === 'fulfilled'
         ? normalizePermissions(extractStructuredContent(permRes.value))
@@ -188,34 +245,42 @@ export class DiscoveryService {
     });
 
     const snapshot = {
-      status: permissions && (!permissions.accessibility || !permissions.screenRecording)
-        ? 'permissions_needed'
-        : 'ready',
+      status:
+        permissions && (!permissions.accessibility || !permissions.screenRecording)
+          ? 'permissions_needed'
+          : 'ready',
       bridge: this.#bridge.getStatus(),
       permissions,
+      displaysKnown,
       ...analyzed,
       updatedAt: Date.now(),
     };
 
-    this.#cached = snapshot;
-    this.#cachedAt = Date.now();
+    // Only populate cache if no invalidation occurred while this request was in flight.
+    if (gen === this.#generation) {
+      this.#cached = snapshot;
+      this.#cachedAt = Date.now();
+    }
     return snapshot;
   }
 }
 
 export function normalizePermissions(raw) {
   if (!raw || typeof raw !== 'object') return null;
+
   const acc =
     raw.accessibility ??
     raw.accessibility_granted ??
-    raw.permissions?.accessibility ??
-    true;
+    raw.permissions?.accessibility;
   const scr =
     raw.screen_recording ??
     raw.screenRecording ??
     raw.screen_recording_granted ??
-    raw.permissions?.screen_recording ??
-    true;
+    raw.permissions?.screen_recording;
+
+  // Fail closed: do not fabricate `true` if the payload has no recognized permission fields.
+  if (acc === undefined && scr === undefined) return null;
+
   return {
     accessibility: Boolean(acc),
     screenRecording: Boolean(scr),

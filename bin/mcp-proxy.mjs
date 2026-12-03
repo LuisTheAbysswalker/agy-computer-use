@@ -3,12 +3,16 @@
 
 import { createMcpFilterProxy } from '../src/mcp/proxy.mjs';
 
-const proxy = createMcpFilterProxy();
-
-const shutdown = () => {
-  proxy.close();
-  process.exit(0);
+let exiting = false;
+const finish = (code = 0) => {
+  if (exiting) return;
+  exiting = true;
+  process.exit(code);
 };
 
-process.once('SIGINT', shutdown);
-process.once('SIGTERM', shutdown);
+const proxy = createMcpFilterProxy({
+  onClose: (code) => finish(code),
+});
+
+process.once('SIGINT', () => proxy.close(0));
+process.once('SIGTERM', () => proxy.close(0));

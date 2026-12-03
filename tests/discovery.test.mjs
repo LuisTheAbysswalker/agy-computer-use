@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { analyzeTargets, normalizePermissions } from '../src/cua/discovery.mjs';
+import { DiscoveryService, analyzeTargets, normalizePermissions } from '../src/cua/discovery.mjs';
 
 test('analyzeTargets filters noise, detects virtual display membership, and prioritizes virtual-display windows', () => {
   const res = analyzeTargets({
@@ -73,9 +73,84 @@ test('analyzeTargets filters noise, detects virtual display membership, and prio
   assert.equal(res.sessions[0].session, 'agent-1');
 });
 
-test('normalizePermissions handles snake_case and camelCase payloads', () => {
+test('normalizePermissions handles snake_case and camelCase payloads and fails closed on empty/unknown', () => {
   assert.deepEqual(
     normalizePermissions({ accessibility: true, screen_recording: false }),
     { accessibility: true, screenRecording: false, raw: { accessibility: true, screen_recording: false } },
   );
+  // Fail closed: unrecognized payloads must NOT fabricate accessibility:true / screenRecording:true
+  assert.equal(normalizePermissions({}), null);
+  assert.equal(normalizePermissions({ unrelated: 'x' }), null);
+  assert.equal(normalizePermissions(null), null);
+});
+
+test('DiscoveryService invalidation prevents stale in-flight poll from poisoning cache', async () => {
+  let resolveFirst;
+  let listCalls = 0;
+  const mockBridge = {
+    getStatus: () => ({ binaryFound: true, connected: true }),
+    async callTool(name) {
+      if (name === 'list_windows') {
+        listCalls += 1;
+        if (listCalls === 1) {
+          return new Promise((r) => {
+            resolveFirst = () =>
+              r({
+                structuredContent: {
+                  windows: [
+                    { pid: 1, window_id: 1, app_name: 'OldApp', title: 'Old', is_on_screen: true, bounds: { x: 0, y: 0, width: 300, height: 300 } },
+                  ],
+                },
+              });
+          });
+        }
+        return {
+          structuredContent: {
+            windows: [
+              { pid: 2, window_id: 2, app_name: 'NewApp', title: 'New', is_on_screen: true, bounds: { x: 0, y: 0, width: 300, height: 300 } },
+            ],
+          },
+        };
+      }
+      if (name === 'agent_display') return { structuredContent: { displays: [] } };
+      if (name === 'list_sessions') return { structuredContent: { sessions: [] } };
+      if (name === 'check_permissions') return { structuredContent: { accessibility: true, screen_recording: true } };
+      return { structuredContent: {} };
+    },
+  };
+
+  const svc = new DiscoveryService(mockBridge, { cacheTtlMs: 5_000 });
+  const stalePromise = svc.getSnapshot();
+  // Mutation invalidates while first fetch is still in flight
+  svc.invalidate();
+  const freshSnap = await svc.getSnapshot({ force: true });
+  assert.equal(freshSnap.windows[0].appName, 'NewApp');
+
+  // Now the older in-flight response finishes — it MUST NOT overwrite the fresh cache!
+  resolveFirst();
+  await stalePromise;
+
+  const cachedSnap = await svc.getSnapshot();
+  assert.equal(cachedSnap.windows[0].appName, 'NewApp');
+});
+
+test('DiscoveryService prefers cross-lease daemon sessions and flags displaysKnown=false on display query failure', async () => {
+  const mockBridge = {
+    getStatus: () => ({ binaryFound: true, connected: true }),
+    async listDaemonSessions() {
+      return [{ session: 'external-agent', state: 'active', client_kind: 'mcp', idle_seconds: 0 }];
+    },
+    async callTool(name) {
+      if (name === 'list_windows') return { structuredContent: { windows: [] } };
+      if (name === 'agent_display') throw new Error('transient display timeout');
+      if (name === 'check_permissions') return { structuredContent: { accessibility: true, screen_recording: true } };
+      return { structuredContent: {} };
+    },
+  };
+
+  const svc = new DiscoveryService(mockBridge, { cacheTtlMs: 0 });
+  const snap = await svc.getSnapshot();
+  assert.equal(snap.displaysKnown, false);
+  assert.equal(snap.sessions.length, 1);
+  assert.equal(snap.sessions[0].session, 'external-agent');
 });

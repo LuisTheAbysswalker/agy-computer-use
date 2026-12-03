@@ -138,3 +138,74 @@ test('CuaMcpBridge fails closed on missing binary, timeout, and sudden child exi
   );
   crashBridge.destroy();
 });
+
+test('CuaMcpBridge records failure exactly once on spawn error and fires onDisconnect callback', async () => {
+  const disconnects = [];
+  const bridge = new CuaMcpBridge({
+    binaryPath: '/fake/cua-driver',
+    onDisconnect: (reason) => disconnects.push(reason),
+    spawnFn: () => {
+      const proc = createFakeProcess(() => {});
+      setImmediate(() => proc.emit('error', Object.assign(new Error('ENOENT'), { code: 'ENOENT' })));
+      return proc;
+    },
+  });
+
+  await assert.rejects(
+    () => bridge.callTool('list_windows', {}),
+    (err) => err instanceof CuaError && err.code === 'DISCONNECTED',
+  );
+  assert.equal(bridge.getStatus().consecutiveFailures, 1);
+  assert.equal(disconnects.length, 1);
+  bridge.destroy();
+});
+
+test('CuaMcpBridge ignores server-initiated colliding IDs and lists daemon-wide sessions via CLI', async () => {
+  const bridge = new CuaMcpBridge({
+    binaryPath: '/fake/cua-driver',
+    execFileFn: async (bin, args) => {
+      assert.equal(bin, '/fake/cua-driver');
+      assert.deepEqual(args, ['sessions', '--json']);
+      return {
+        stdout: JSON.stringify({
+          count: 1,
+          sessions: [{ session: 'agent-lease', state: 'active', client_kind: 'mcp', idle_seconds: 1 }],
+        }),
+        stderr: '',
+      };
+    },
+    spawnFn: () =>
+      createFakeProcess((msg, proc) => {
+        if (msg.method === 'initialize') {
+          proc.stdout.write(
+            `${JSON.stringify({
+              jsonrpc: '2.0',
+              id: msg.id,
+              result: { serverInfo: { name: 'cua-driver', version: '0.73.0' } },
+            })}\n`,
+          );
+        } else if (msg.method === 'tools/call') {
+          // Server-initiated request with same numeric ID must NOT resolve our pending call!
+          proc.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, method: 'ping', params: {} })}\n`);
+          proc.stdout.write(
+            `${JSON.stringify({
+              jsonrpc: '2.0',
+              id: msg.id,
+              result: { structuredContent: { ok: true } },
+            })}\n`,
+          );
+        }
+      }),
+  });
+
+  try {
+    const res = await bridge.callTool('list_windows', {});
+    assert.equal(res.structuredContent.ok, true);
+
+    const sessions = await bridge.listDaemonSessions();
+    assert.equal(sessions.length, 1);
+    assert.equal(sessions[0].session, 'agent-lease');
+  } finally {
+    bridge.destroy();
+  }
+});

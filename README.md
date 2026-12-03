@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="assets/logo.png" width="96" height="96" alt="AGY Computer Use Logo" />
+  <img src="assets/logo.png" width="104" height="104" alt="AGY Computer Use Logo" />
 </p>
 
 <h1 align="center">AGY Computer Use</h1>
 
 <p align="center">
-  <strong>All-in-one Computer Use plugin for Google Antigravity — lean desktop MCP proxy + Codex-style live desktop & virtual-display preview Sidecar, powered by <code>cua-driver</code>.</strong><br/>
-  Zero npm dependencies · Cuts 38%–71% MCP schema bloat · ~50 ms persistent frame capture · Dual-layer zoom & HD pop-out
+  <strong>All-in-one Computer Use plugin for Google Antigravity — packaged directly on top of the open-source <a href="https://github.com/trycua/cua"><code>cua-driver</code> (<code>trycua/cua</code>)</a> runtime.</strong><br/>
+  Zero npm dependencies · Lean MCP filtering proxy (-38% to -71% schema bloat) · Fast JPEG live preview + lossless PNG snapshots · Dual-layer zoom &amp; HD pop-out
 </p>
 
 <p align="center">
@@ -15,37 +15,50 @@
 
 ---
 
+> **Built Directly on Open-Source [`cua-driver` (`trycua/cua`)](https://github.com/trycua/cua)**  
+> **AGY Computer Use** is an independent Antigravity plugin packaged directly on top of the open-source **[`cua-driver`](https://github.com/trycua/cua)** (MIT License) cross-platform runtime. It bundles a zero-dependency lean desktop MCP proxy, a Codex-style live desktop & virtual-display preview Sidecar, and declarative Computer Use agent guidance into a single drop-in Antigravity plugin.
+
+---
+
 ## Why AGY Computer Use?
 
-Raw `cua-driver` exposes **63 MCP tools (~212 KB of JSON schemas)** — including 12 browser tools that overlap with Antigravity's built-in `/browser` and Chrome DevTools plugin, deprecated tools, and cursor-theme knobs — and ships no live preview UI when operating background apps or macOS virtual displays (`agent_display`).
+Raw `cua-driver` exposes **63 MCP tools (~212 KB of JSON schemas)** — including 12 browser tools that overlap with Antigravity's built-in `/browser` and Chrome DevTools plugin, deprecated endpoints, and cursor-animation knobs — and ships no built-in live preview UI inside Antigravity when operating background apps or macOS virtual displays (`agent_display`).
 
-**AGY Computer Use** solves both in one self-contained Antigravity plugin:
+**AGY Computer Use** packages both capabilities cleanly on top of `trycua/cua`:
 
-### 1. Lean Desktop MCP Proxy (`mcp_config.json`)
-- **Automatic cross-platform runtime resolution**: Locates `cua-driver` dynamically on macOS, Windows, and Linux (zero hardcoded user paths in config).
+### 1. Lean Desktop MCP Proxy (`mcp_config.json` + `src/mcp/`)
+- **Automatic cross-platform runtime discovery**: Dynamically locates `cua-driver` on macOS, Windows, and Linux (zero hardcoded paths; re-checks lazily if installed after launch).
 - **Curated tool profiles** (`AGY_CU_TOOL_PROFILE`):
-  - `desktop` *(default)*: **33 core desktop tools** — removes browser-conflicting tools, deprecated endpoints, and vanity cursor controls while keeping full background automation (`run_steps`, `run_script`, `get_window_state`, `invoke_menu`, `agent_display`, `set_window_frame`, clipboard, sessions).
-  - `minimal`: **16 essential tools** for ultra-low context overhead.
+  - `desktop` *(default)*: **33 core desktop tools (~132 KB, -37.8% schema size)** — removes browser-conflicting tools, deprecated endpoints, and vanity cursor controls while keeping full background automation (`run_steps`, `run_script`, `get_window_state`, `invoke_menu`, `agent_display`, `set_window_frame`, clipboard, sessions).
+  - `minimal`: **16 essential tools (~62 KB, -70.6% schema size)** for ultra-low context overhead.
   - `full`: Passes all upstream `cua-driver` tools through unchanged.
-- **Fail-closed filtering**: Stripped tools are rejected before reaching upstream, and missing runtimes degrade gracefully with setup instructions instead of crash-looping.
+  - Optional fine-grained overrides via `AGY_CU_EXTRA_TOOLS` and `AGY_CU_DISABLE_TOOLS` (comma-separated tool names).
+- **Resilient & Fail-Closed**:
+  - Byte-exact NDJSON framing (`src/shared/ndjson.mjs`) with zero quadratic string copies.
+  - Stripped or malformed `tools/call` requests are rejected locally before touching upstream.
+  - Automatic upstream crash recovery with transparent MCP `initialize` re-handshake.
+  - Missing runtimes degrade gracefully with install instructions instead of crash-looping.
 
-### 2. Codex-Style Live Preview Sidecar (`sidecars/live_pane`)
-- **Zero-Interference Live Preview**: Streams frames over one persistent `cua-driver mcp` stdio bridge with `display_only: true, include_accessibility_tree: false` (~50 ms/frame) — never steals focus and never invalidates active agent `element_token` snapshots.
+### 2. Codex-Style Live Preview Sidecar (`sidecars/live_pane` + `src/sidecar/`)
+- **Zero-Interference Live Streaming**: Streams over a single persistent `cua-driver mcp` bridge using `display_only: true, include_accessibility_tree: false` — never steals focus and never invalidates active agent `element_token` snapshots.
+- **Fast JPEG Streaming + True HD + Lossless PNG Snapshots**:
+  - Streams live previews in JPEG (`q=82`, **3.5×–4.3× smaller** than PNG) with automatic schema fallback for older `cua-driver` releases.
+  - Passes `max_image_dimension` alongside `max_dimension` so HD views deliver crisp `1600px` resolution beyond the default `1366px` global cap.
+  - Clicking **Snapshot (`📷`)** captures a fresh lossless HD **PNG** while live (or saves the exact frozen frame when paused).
 - **Dual-Layer Expand**:
-  1. **In-Pane Zoom & Pan Lightbox**: Click the preview card to fill the sidebar at crisp HD (`1600px`), zoom with the mouse wheel, drag to pan, double-click to reset, `Esc` to exit.
-  2. **Standalone HD Pop-out Window**: Click `⤢` to launch a dedicated chromeless monitor window scoped with a **read-only viewer token**.
-- **Built-In Performance & Safety Engineering**:
-  - **Single-flight frame coalescing**: Concurrent Aux Pane + Pop-out requests for the same window share one capture call.
-  - **SHA-1 ETag / `304 Not Modified` deduplication**: Unchanged frames skip HTTP transfer, PNG decode, and canvas repaint.
-  - **Adaptive resolution & visibility throttling**: `680px` compact → `1600px` expanded; auto-pauses when hidden (`document.hidden`).
-  - **Lightweight control bar**: Window switcher, auto-follow virtual display, one-click create/remove virtual display & move window (macOS), FPS control (`1/3/6/10 fps`), PNG snapshot, and two-step armed Emergency Stop (`cua-driver revoke --all`).
+  1. **In-Pane Zoom & Pan Lightbox**: Click the preview card to fill the Aux Pane at `1600px` HD, wheel-zoom, drag-pan (`ResizeObserver` + rAF-throttled HiDPI canvas), double-click to reset, `Esc` to exit.
+  2. **Standalone HD Pop-out Window**: Click `⤢` to launch a chromeless monitor window scoped with a **read-only `viewerToken`** (automatically scrubbed from browser history via `history.replaceState`, backed by `HttpOnly; SameSite=Strict` page reload cookies while APIs strictly require header tokens).
+- **Performance & Safety Engineering**:
+  - **Single-flight + 40 ms micro-cache coalescing**: Concurrent or slightly offset requests from the Aux Pane and Pop-out window share one capture call.
+  - **SHA-1 ETag / `304 Not Modified` deduplication**: Unchanged frames skip payload transfer, decode, and canvas repaint.
+  - **Cross-lease session telemetry & lightweight control bar**: Queries daemon-wide active sessions via `cua-driver sessions --json`, diff-updates the window picker without clobbering active dropdowns, auto-follows virtual displays, creates/removes macOS virtual displays & moves windows, switches FPS (`1/3/6/10 fps`), downloads PNG snapshots, and provides two-step armed Emergency Stop (`cua-driver revoke --all`).
 
 ---
 
 ## Prerequisites
 
 1. **Node.js 20.11+** (Node 22 recommended)
-2. **[cua-driver](https://github.com/trycua/cua)** signed system runtime (MIT):
+2. Open-source **[`cua-driver` (`trycua/cua`)](https://github.com/trycua/cua)** signed system runtime (MIT):
    ```bash
    /bin/bash -c "$(curl -fsSL https://cua.ai/driver/install.sh)" -- --no-connect
    ```
@@ -54,7 +67,7 @@ Raw `cua-driver` exposes **63 MCP tools (~212 KB of JSON schemas)** — includin
    ~/.local/bin/cua-driver permissions grant
    ```
 
-> No manual `mcp_config.json` edits needed — enabling **AGY Computer Use** activates both the lean desktop MCP server and the live preview Sidecar as one unit.
+> No manual global `mcp_config.json` edits needed — enabling **AGY Computer Use** activates both the lean desktop MCP proxy and the live preview Sidecar together.
 
 ---
 
@@ -86,23 +99,27 @@ agy-computer-use/
 ├── skills/agy-computer-use/
 │   └── SKILL.md                 # Declarative GUI workflow & live preview skill
 ├── src/
-│   ├── shared/                  # Constants & cross-platform cua-driver discovery
-│   ├── mcp/                     # Tool allowlist profiles & fail-closed MCP proxy
-│   ├── cua/                     # Persistent MCP bridge, discovery, coalesced ETag capture
-│   └── sidecar/                 # Loopback auth, popout launcher, HTTP server, Codex UI
+│   ├── shared/                  # Constants, cua-driver discovery, byte-exact NDJSON framer, child cleanup
+│   ├── mcp/                     # Curated tool profiles & crash-recovering fail-closed MCP proxy
+│   ├── cua/                     # Persistent MCP bridge, target discovery, coalesced JPEG/PNG ETag capture
+│   └── sidecar/                 # Loopback auth, HTTP asset cache, popout launcher, server, modular UI
 └── tests/                       # Built-in `node --test` unit & integration suite
 ```
 
 ## Development & Testing
 
 ```bash
-# Run unit & integration tests
+# Run unit & integration tests (zero third-party dependencies)
 npm test
 
 # Preview the Sidecar UI standalone in your browser
 npm run dev
 # Open http://127.0.0.1:47321/?token=dev-token
 ```
+
+## Credits & Upstream Foundation
+
+- Runtime engine: **[`trycua/cua`](https://github.com/trycua/cua)** (`cua-driver`, MIT License) — this plugin is directly packaged on top of the open-source `cua-driver` runtime for Google Antigravity.
 
 ## License
 

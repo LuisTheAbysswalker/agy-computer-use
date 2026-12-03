@@ -75,10 +75,10 @@ body {
 }
 
 .brand-icon {
-  width: 24px;
-  height: 24px;
-  border-radius: 6px;
+  width: 26px;
+  height: 26px;
   flex-shrink: 0;
+  filter: drop-shadow(0 2px 6px rgba(59, 130, 246, 0.25));
 }
 
 .brand-text {
@@ -610,8 +610,13 @@ body {
   min-height: 0;
   overflow: hidden;
   background: #07090e;
-  cursor: grab;
+  cursor: default;
   user-select: none;
+}
+
+.lb-viewport.can-pan,
+.viewer-stage.can-pan {
+  cursor: grab;
 }
 
 .lb-viewport.dragging,

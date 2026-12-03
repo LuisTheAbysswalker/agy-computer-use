@@ -1,14 +1,30 @@
 // Frontend controller for AGY Computer Use Aux Pane & Standalone HD Viewer (`src/sidecar/ui/app.js`).
 
+import { createViewportController } from './viewport.js';
+
 const BOOT = window.__AGY_CU_BOOT__ || {};
 const IS_VIEWER = BOOT.mode === 'viewer';
-const TOKEN = new URLSearchParams(window.location.search).get('token') ||
-  new URLSearchParams(window.location.search).get('viewerToken') ||
-  BOOT.token ||
-  '';
+
+function readAndScrubToken() {
+  const url = new URL(window.location.href);
+  const queryToken = url.searchParams.get('token') || url.searchParams.get('viewerToken') || '';
+  if (url.searchParams.has('token') || url.searchParams.has('viewerToken')) {
+    url.searchParams.delete('token');
+    url.searchParams.delete('viewerToken');
+    try {
+      window.history.replaceState(null, '', url.pathname + url.search + url.hash);
+    } catch {
+      // Ignore restricted history API inside sandboxed iframes.
+    }
+  }
+  return queryToken || BOOT.token || '';
+}
+
+const TOKEN = readAndScrubToken();
 
 const COMPACT_DIM = 680;
 const EXPANDED_DIM = 1600;
+const STREAM_QUALITY = 82;
 const STATE_POLL_MS = 2200;
 
 const state = {
@@ -18,26 +34,24 @@ const state = {
   ownedDisplayIds: [],
   permissions: null,
   status: 'loading',
-  selected: BOOT.initialPid && BOOT.initialWindowId
-    ? { pid: BOOT.initialPid, windowId: BOOT.initialWindowId }
-    : null,
+  selected:
+    BOOT.initialPid && BOOT.initialWindowId
+      ? { pid: BOOT.initialPid, windowId: BOOT.initialWindowId }
+      : null,
   autoFollow: !(BOOT.initialPid && BOOT.initialWindowId),
   paused: false,
   expanded: IS_VIEWER,
   fps: IS_VIEWER ? 4 : 3,
   lastEtag: '',
-  lastFrameBlobUrl: '',
-  lastBitmap: null,
-  lastFrameDims: { width: 0, height: 0 },
   lastLatencyMs: 0,
+  lastSavedKb: 0,
   dedup304Count: 0,
+  lastOptionsSignature: '',
+  pendingOptionsRefresh: false,
+  snapshotBusy: false,
+  lastErrorPollAt: 0,
   revokeArmed: false,
   revokeTimer: null,
-  zoom: 1,
-  panX: 0,
-  panY: 0,
-  dragging: false,
-  dragStart: { x: 0, y: 0, panX: 0, panY: 0 },
 };
 
 const el = {
@@ -87,9 +101,20 @@ const el = {
   toast: document.getElementById('toast'),
 };
 
+const viewport = createViewportController({
+  previewCanvas: el.previewCanvas,
+  lbCanvas: el.lbCanvas,
+  lbViewport: el.lbViewport,
+  lbZoomLabel: el.lbZoomLabel,
+  isViewer: IS_VIEWER,
+  isExpanded: () => state.expanded,
+});
+
 let frameAbort = null;
 let frameTimer = null;
+let pollInterval = null;
 let toastTimer = null;
+let captureSeq = 0;
 
 function showToast(msg) {
   if (!el.toast) return;
@@ -127,17 +152,13 @@ function getSelectedWindow() {
 }
 
 function renderOnboardingPanel(kind, message) {
-  if (!el.statePanel) return;
-  el.statePanel.classList.remove('hidden');
-  el.statePanel.classList.toggle('state-error', kind === 'error' || kind === 'binary_missing');
-
-  let title = '需要配置 Cua Driver';
+  let title = '需要配置 cua-driver';
   let desc = message || '';
   let cmd = '';
 
   if (kind === 'binary_missing') {
-    title = '未检测到 cua-driver 驱动';
-    desc = '本插件依赖开源 cua-driver 提供零干扰后台截帧，请先在终端安装：';
+    title = '未检测到开源 cua-driver 运行时';
+    desc = '本插件基于开源 cua-driver (trycua/cua) 封装，请先在终端安装：';
     cmd = '/bin/bash -c "$(curl -fsSL https://cua.ai/driver/install.sh)" -- --no-connect';
   } else if (kind === 'permissions_needed') {
     title = '需要开启 macOS 系统权限';
@@ -148,6 +169,19 @@ function renderOnboardingPanel(kind, message) {
     desc = message || '请检查 cua-driver 服务状态后点击刷新。';
     cmd = '~/.local/bin/cua-driver doctor';
   }
+
+  // Standalone viewer has no #state-panel; surface error clearly in its stage empty overlay & footer.
+  if (!el.statePanel) {
+    if (el.stageEmptyText) el.stageEmptyText.textContent = `${title}：${desc}`;
+    if (el.stageEmpty && (!viewport.hasFrame || kind === 'binary_missing' || kind === 'permissions_needed')) {
+      el.stageEmpty.classList.remove('hidden');
+    }
+    if (el.captionMeta) el.captionMeta.textContent = title;
+    return;
+  }
+
+  el.statePanel.classList.remove('hidden');
+  el.statePanel.classList.toggle('state-error', kind === 'error' || kind === 'binary_missing');
 
   el.statePanel.innerHTML = '';
   const h = document.createElement('div');
@@ -183,9 +217,32 @@ function hideOnboardingPanel() {
   if (el.statePanel) el.statePanel.classList.add('hidden');
 }
 
+function computeWindowOptionsSignature(windows) {
+  return windows
+    .map((w) => `${w.pid}:${w.windowId}:${w.inVirtualDisplay ? 1 : 0}:${w.appName}:${w.title}`)
+    .join('|');
+}
+
 function renderWindowOptions() {
   if (!el.windowSelect) return;
   const currentKey = state.selected ? `${state.selected.pid}:${state.selected.windowId}` : '';
+  const signature = computeWindowOptionsSignature(state.windows);
+
+  // Never rebuild <select> children if unchanged or while the user has the dropdown actively focused.
+  if (signature === state.lastOptionsSignature) {
+    state.pendingOptionsRefresh = false;
+    if (currentKey && el.windowSelect.value !== currentKey) {
+      el.windowSelect.value = currentKey;
+    }
+    return;
+  }
+  if (document.activeElement === el.windowSelect) {
+    state.pendingOptionsRefresh = true;
+    return;
+  }
+
+  state.pendingOptionsRefresh = false;
+  state.lastOptionsSignature = signature;
   el.windowSelect.innerHTML = '';
 
   if (state.windows.length === 0) {
@@ -287,94 +344,19 @@ function syncControlsUI() {
   }
   if (el.statusSub) {
     const ver = BOOT.version ? `v${BOOT.version}` : '';
-    if (hasDisplay) {
-      el.statusSub.textContent = `虚拟屏就绪 · 只读零打扰 ${ver}`;
-    } else {
-      el.statusSub.textContent = `后台只读围观 · 不抢焦点 ${ver}`;
-    }
+    el.statusSub.textContent = hasDisplay
+      ? `虚拟屏就绪 · 只读零打扰 ${ver}`
+      : `后台只读围观 · 不抢焦点 ${ver}`;
   }
-}
-
-function drawBitmapToCanvas(canvas, bitmap, { applyTransform = false } = {}) {
-  if (!canvas || !bitmap) return;
-  const rect = canvas.getBoundingClientRect();
-  if (rect.width < 2 || rect.height < 2) return;
-
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const targetW = Math.round(rect.width * dpr);
-  const targetH = Math.round(rect.height * dpr);
-  if (canvas.width !== targetW || canvas.height !== targetH) {
-    canvas.width = targetW;
-    canvas.height = targetH;
-  }
-
-  const ctx = canvas.getContext('2d');
-  ctx.save();
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.clearRect(0, 0, targetW, targetH);
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
-
-  const baseScale = Math.min(targetW / bitmap.width, targetH / bitmap.height);
-  const scale = applyTransform ? baseScale * state.zoom : baseScale;
-  const drawW = bitmap.width * scale;
-  const drawH = bitmap.height * scale;
-  const offsetX = (targetW - drawW) / 2 + (applyTransform ? state.panX * dpr : 0);
-  const offsetY = (targetH - drawH) / 2 + (applyTransform ? state.panY * dpr : 0);
-
-  ctx.drawImage(bitmap, offsetX, offsetY, drawW, drawH);
-  ctx.restore();
-}
-
-function redrawCurrentFrame() {
-  if (!state.lastBitmap) return;
-  if (el.previewCanvas && !IS_VIEWER && !state.expanded) {
-    drawBitmapToCanvas(el.previewCanvas, state.lastBitmap, { applyTransform: false });
-  }
-  if (el.lbCanvas && state.expanded) {
-    drawBitmapToCanvas(el.lbCanvas, state.lastBitmap, { applyTransform: true });
-  }
-}
-
-function updateZoomLabel() {
-  if (!el.lbZoomLabel) return;
-  el.lbZoomLabel.textContent = Math.abs(state.zoom - 1) < 0.02 ? 'Fit' : `${Math.round(state.zoom * 100)}%`;
-}
-
-function resetZoom() {
-  state.zoom = 1;
-  state.panX = 0;
-  state.panY = 0;
-  updateZoomLabel();
-  redrawCurrentFrame();
-}
-
-function setZoom(nextZoom, pivotClientX = null, pivotClientY = null) {
-  const clamped = Math.max(0.5, Math.min(5, nextZoom));
-  if (pivotClientX !== null && pivotClientY !== null && el.lbViewport) {
-    const rect = el.lbViewport.getBoundingClientRect();
-    const cx = pivotClientX - rect.left - rect.width / 2;
-    const cy = pivotClientY - rect.top - rect.height / 2;
-    const ratio = clamped / state.zoom;
-    state.panX = cx - (cx - state.panX) * ratio;
-    state.panY = cy - (cy - state.panY) * ratio;
-  }
-  state.zoom = clamped;
-  if (Math.abs(state.zoom - 1) < 0.02) {
-    state.zoom = 1;
-    state.panX = 0;
-    state.panY = 0;
-  }
-  updateZoomLabel();
-  redrawCurrentFrame();
 }
 
 function openLightbox() {
   if (IS_VIEWER || !el.lightbox) return;
+  if (!state.selected && !viewport.hasFrame) return;
   state.expanded = true;
   state.lastEtag = ''; // Force fresh HD frame immediately
   el.lightbox.classList.remove('hidden');
-  resetZoom();
+  viewport.resetZoom();
   scheduleNextFrame(10);
 }
 
@@ -383,7 +365,7 @@ function closeLightbox() {
   state.expanded = false;
   state.lastEtag = '';
   el.lightbox.classList.add('hidden');
-  redrawCurrentFrame();
+  viewport.scheduleRender();
   scheduleNextFrame(10);
 }
 
@@ -412,9 +394,9 @@ async function pollState({ force = false } = {}) {
     }
 
     // Reconcile target selection
-    const stillAlive = state.selected && state.windows.some(
-      (w) => w.pid === state.selected.pid && w.windowId === state.selected.windowId,
-    );
+    const stillAlive =
+      state.selected &&
+      state.windows.some((w) => w.pid === state.selected.pid && w.windowId === state.selected.windowId);
 
     if (state.autoFollow && data.recommendedTarget) {
       const changed =
@@ -433,15 +415,22 @@ async function pollState({ force = false } = {}) {
     renderWindowOptions();
     syncControlsUI();
 
-    if (!state.selected && el.stageEmpty) {
-      el.stageEmpty.classList.remove('hidden');
+    if (!state.selected) {
+      viewport.clearBitmap();
+      if (el.stageEmpty) el.stageEmpty.classList.remove('hidden');
       if (el.stageEmptyText) el.stageEmptyText.textContent = '暂无可监控窗口，请打开目标 App 后刷新';
       setPill('idle', 'IDLE');
     }
 
     if (data.captureStats && el.telePerf) {
-      const savedKb = Math.round((data.captureStats.bytesSaved || 0) / 1024);
-      el.telePerf.textContent = `延迟: ${data.captureStats.lastLatencyMs || '--'}ms · 省流 ${savedKb}KB`;
+      state.lastSavedKb = Math.round((data.captureStats.bytesSaved || 0) / 1024);
+      const lat =
+        data.captureStats.totalCaptures > 0
+          ? `${data.captureStats.lastLatencyMs}ms`
+          : state.lastLatencyMs > 0
+            ? `${state.lastLatencyMs}ms`
+            : '--';
+      el.telePerf.textContent = `延迟: ${lat} · 省流 ${state.lastSavedKb}KB`;
     }
   } catch (err) {
     renderOnboardingPanel('error', err.message);
@@ -467,7 +456,9 @@ async function fetchFrameTick() {
   }
 
   if (frameAbort) frameAbort.abort();
-  frameAbort = new AbortController();
+  const controller = new AbortController();
+  frameAbort = controller;
+  const seq = ++captureSeq;
 
   const { pid, windowId } = state.selected;
   const dim = state.expanded ? EXPANDED_DIM : COMPACT_DIM;
@@ -475,15 +466,17 @@ async function fetchFrameTick() {
   if (state.lastEtag) headers['If-None-Match'] = state.lastEtag;
 
   try {
-    const res = await apiFetch(`/api/frame?pid=${pid}&window_id=${windowId}&dim=${dim}`, {
-      headers,
-      signal: frameAbort.signal,
-    });
+    const res = await apiFetch(
+      `/api/frame?pid=${pid}&window_id=${windowId}&dim=${dim}&format=jpeg&quality=${STREAM_QUALITY}`,
+      { headers, signal: controller.signal },
+    );
+
+    if (seq !== captureSeq) return;
 
     if (res.status === 404) {
       state.lastEtag = '';
       await pollState({ force: true });
-      scheduleNextFrame(350);
+      if (seq === captureSeq) scheduleNextFrame(350);
       return;
     }
 
@@ -502,8 +495,14 @@ async function fetchFrameTick() {
 
     if (!res.ok) {
       const errJson = await res.json().catch(() => ({}));
+      const errText = errJson.error || `截帧失败 (${res.status})`;
       setPill('error', 'ERR');
-      if (el.stageEmptyText) el.stageEmptyText.textContent = errJson.error || `截帧失败 (${res.status})`;
+      if (el.stageEmptyText) el.stageEmptyText.textContent = errText;
+      if (!viewport.hasFrame && el.stageEmpty) el.stageEmpty.classList.remove('hidden');
+      if ((res.status === 401 || res.status === 503) && Date.now() - state.lastErrorPollAt > 3000) {
+        state.lastErrorPollAt = Date.now();
+        pollState({ force: true });
+      }
       scheduleNextFrame(1000);
       return;
     }
@@ -512,29 +511,27 @@ async function fetchFrameTick() {
     const blob = await res.blob();
     const bitmap = await createImageBitmap(blob);
 
-    if (state.lastBitmap && typeof state.lastBitmap.close === 'function') {
-      state.lastBitmap.close();
-    }
-    if (state.lastFrameBlobUrl) {
-      URL.revokeObjectURL(state.lastFrameBlobUrl);
+    // Discard stale bitmap cleanly if another request superseded this one while decoding.
+    if (seq !== captureSeq) {
+      bitmap.close?.();
+      return;
     }
 
     state.lastEtag = etag;
-    state.lastBitmap = bitmap;
-    state.lastFrameBlobUrl = URL.createObjectURL(blob);
-    state.lastFrameDims = { width: bitmap.width, height: bitmap.height };
-
+    viewport.setBitmap(bitmap);
     if (el.stageEmpty) el.stageEmpty.classList.add('hidden');
-    redrawCurrentFrame();
     setPill('live', `LIVE · ${latencyMs}ms`);
     updateFrameMeta(bitmap.width, bitmap.height, latencyMs, false);
   } catch (err) {
-    if (err.name !== 'AbortError') {
-      setPill('error', 'RETRY');
+    if (err.name === 'AbortError' || seq !== captureSeq) {
+      return;
     }
+    setPill('error', 'RETRY');
   }
 
-  scheduleNextFrame();
+  if (seq === captureSeq) {
+    scheduleNextFrame();
+  }
 }
 
 function updateFrameMeta(w, h, latencyMs, was304) {
@@ -548,6 +545,9 @@ function updateFrameMeta(w, h, latencyMs, was304) {
   }
   if (el.lbPerf) {
     el.lbPerf.textContent = `${state.fps} fps · ${latencyMs}ms${was304 ? ' (无变化省流)' : ''}`;
+  }
+  if (el.telePerf) {
+    el.telePerf.textContent = `延迟: ${latencyMs}ms · 省流 ${state.lastSavedKb}KB`;
   }
 }
 
@@ -569,20 +569,69 @@ async function triggerPopout() {
   }
 }
 
-function downloadSnapshot() {
-  if (!state.lastFrameBlobUrl) {
-    showToast('暂无可保存画面');
-    return;
-  }
-  const win = getSelectedWindow();
-  const safeName = (win?.appName || 'agy-computer-use').replace(/[^a-zA-Z0-9\u4e00-\u9fff_-]+/g, '-');
+function triggerBlobDownload(blob, filename) {
+  const blobUrl = URL.createObjectURL(blob);
   const a = document.createElement('a');
-  a.href = state.lastFrameBlobUrl;
-  a.download = `${safeName}-${Date.now()}.png`;
+  a.href = blobUrl;
+  a.download = filename;
   document.body.append(a);
   a.click();
   a.remove();
-  showToast('已下载当前画面 PNG');
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 5_000);
+}
+
+async function downloadSnapshot() {
+  if (state.snapshotBusy) return;
+  if (!state.selected && !viewport.hasFrame) {
+    showToast('暂无可保存画面');
+    return;
+  }
+  state.snapshotBusy = true;
+  if (el.btnSnapshot) el.btnSnapshot.disabled = true;
+  try {
+    const win = getSelectedWindow();
+    const safeName = (win?.appName || 'agy-computer-use').replace(/[^a-zA-Z0-9\u4e00-\u9fff_-]+/g, '-');
+    const filename = `${safeName}-${Date.now()}.png`;
+
+    // When paused on a frozen frame, export that exact frame rather than fetching a different live moment.
+    if (state.paused && viewport.hasFrame) {
+      const frozenBlob = await viewport.exportPngBlob();
+      if (frozenBlob) {
+        triggerBlobDownload(frozenBlob, filename);
+        showToast('已下载当前暂停帧 PNG');
+        return;
+      }
+    }
+
+    // When streaming live, capture a fresh lossless HD PNG on demand; fall back to local bitmap if unavailable.
+    if (state.selected) {
+      try {
+        const { pid, windowId } = state.selected;
+        const res = await apiFetch(
+          `/api/frame?pid=${pid}&window_id=${windowId}&dim=${EXPANDED_DIM}&format=png&nocache=1`,
+        );
+        if (res.ok) {
+          const blob = await res.blob();
+          triggerBlobDownload(blob, filename);
+          showToast('已下载无损高清 PNG 抓拍');
+          return;
+        }
+      } catch {
+        // Fall back to local canvas PNG below.
+      }
+    }
+
+    const fallbackBlob = await viewport.exportPngBlob();
+    if (!fallbackBlob) {
+      showToast('暂无可保存画面');
+      return;
+    }
+    triggerBlobDownload(fallbackBlob, filename);
+    showToast('已下载当前画面 PNG');
+  } finally {
+    state.snapshotBusy = false;
+    if (el.btnSnapshot) el.btnSnapshot.disabled = false;
+  }
 }
 
 function wireEvents() {
@@ -613,6 +662,14 @@ function wireEvents() {
     state.lastEtag = '';
     syncControlsUI();
     scheduleNextFrame(10);
+    // Release focus after selection so future background polls are not permanently blocked.
+    el.windowSelect.blur();
+  });
+
+  el.windowSelect?.addEventListener('blur', () => {
+    if (state.pendingOptionsRefresh) {
+      renderWindowOptions();
+    }
   });
 
   el.btnAutoFollow?.addEventListener('click', () => {
@@ -664,7 +721,7 @@ function wireEvents() {
     } catch (err) {
       showToast(err.message);
     } finally {
-      el.btnVdisp.disabled = false;
+      syncControlsUI();
     }
   });
 
@@ -725,45 +782,11 @@ function wireEvents() {
 
   // Lightbox / Viewer Zoom & Pan Controls
   el.lbClose?.addEventListener('click', closeLightbox);
-  el.lbZoomIn?.addEventListener('click', () => setZoom(state.zoom * 1.25));
-  el.lbZoomOut?.addEventListener('click', () => setZoom(state.zoom / 1.25));
-  el.lbZoomReset?.addEventListener('click', resetZoom);
-
-  if (el.lbViewport) {
-    el.lbViewport.addEventListener(
-      'wheel',
-      (ev) => {
-        ev.preventDefault();
-        const factor = ev.deltaY < 0 ? 1.15 : 1 / 1.15;
-        setZoom(state.zoom * factor, ev.clientX, ev.clientY);
-      },
-      { passive: false },
-    );
-
-    el.lbViewport.addEventListener('dblclick', resetZoom);
-
-    el.lbViewport.addEventListener('pointerdown', (ev) => {
-      if (state.zoom <= 1) return;
-      state.dragging = true;
-      el.lbViewport.classList.add('dragging');
-      el.lbViewport.setPointerCapture(ev.pointerId);
-      state.dragStart = { x: ev.clientX, y: ev.clientY, panX: state.panX, panY: state.panY };
-    });
-
-    el.lbViewport.addEventListener('pointermove', (ev) => {
-      if (!state.dragging) return;
-      state.panX = state.dragStart.panX + (ev.clientX - state.dragStart.x);
-      state.panY = state.dragStart.panY + (ev.clientY - state.dragStart.y);
-      redrawCurrentFrame();
-    });
-
-    const endDrag = () => {
-      state.dragging = false;
-      el.lbViewport.classList.remove('dragging');
-    };
-    el.lbViewport.addEventListener('pointerup', endDrag);
-    el.lbViewport.addEventListener('pointercancel', endDrag);
-  }
+  viewport.wireInteractions({
+    lbZoomIn: el.lbZoomIn,
+    lbZoomOut: el.lbZoomOut,
+    lbZoomReset: el.lbZoomReset,
+  });
 
   window.addEventListener('keydown', (ev) => {
     if (ev.key === 'Escape' && state.expanded && !IS_VIEWER) {
@@ -771,19 +794,26 @@ function wireEvents() {
     }
   });
 
-  window.addEventListener('resize', () => redrawCurrentFrame());
-
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && !state.paused) {
       pollState();
       scheduleNextFrame(20);
     }
   });
+
+  window.addEventListener('beforeunload', () => {
+    clearTimeout(frameTimer);
+    clearInterval(pollInterval);
+    clearTimeout(toastTimer);
+    clearTimeout(state.revokeTimer);
+    frameAbort?.abort();
+    viewport.destroy();
+  });
 }
 
 // Boot
 wireEvents();
 pollState({ force: true }).then(() => scheduleNextFrame(30));
-setInterval(() => {
+pollInterval = setInterval(() => {
   if (!document.hidden) pollState();
 }, STATE_POLL_MS);

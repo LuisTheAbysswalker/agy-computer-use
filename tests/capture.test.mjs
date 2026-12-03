@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { FrameCaptureService, clampDimension } from '../src/cua/capture.mjs';
+import {
+  FrameCaptureService,
+  clampDimension,
+  clampJpegQuality,
+  normalizeFrameFormat,
+} from '../src/cua/capture.mjs';
 import { CuaError } from '../src/cua/bridge.mjs';
 
 test('clampDimension enforces safe pixel bounds', () => {
@@ -66,4 +71,94 @@ test('FrameCaptureService rejects invalid pid/windowId fail-closed', async () =>
     () => svc.capture({ pid: 0, windowId: 10 }),
     (err) => err instanceof CuaError && err.code === 'INVALID_TARGET',
   );
+});
+
+test('FrameCaptureService streams JPEG with max_image_dimension, supports lossless PNG, and uses micro-cache cleanly', async () => {
+  const seenCalls = [];
+  const mockBridge = {
+    async callTool(name, args) {
+      seenCalls.push({ name, args });
+      const payload = Buffer.from(`frame-${seenCalls.length}-${args.screenshot_format}`);
+      return {
+        content: [
+          {
+            type: 'image',
+            mimeType: args.screenshot_format === 'png' ? 'image/png' : 'image/jpeg',
+            data: payload.toString('base64'),
+          },
+        ],
+        structuredContent: { screenshot_width: args.max_dimension, screenshot_height: 900 },
+      };
+    },
+  };
+
+  assert.equal(normalizeFrameFormat('PNG'), 'png');
+  assert.equal(normalizeFrameFormat('webp'), 'jpeg');
+  assert.equal(clampJpegQuality(10), 30);
+  assert.equal(clampJpegQuality(999), 95);
+
+  const svc = new FrameCaptureService(mockBridge, { microCacheTtlMs: 250 });
+
+  // Default live stream uses JPEG + max_image_dimension + screenshot_quality
+  const f1 = await svc.capture({ pid: 10, windowId: 20, maxDimension: 1600 });
+  assert.equal(seenCalls.length, 1);
+  assert.equal(seenCalls[0].args.screenshot_format, 'jpeg');
+  assert.equal(seenCalls[0].args.screenshot_quality, 82);
+  assert.equal(seenCalls[0].args.max_dimension, 1600);
+  assert.equal(seenCalls[0].args.max_image_dimension, 1600);
+  assert.equal(f1.format, 'jpeg');
+
+  // Immediate second caller hits micro-cache without calling bridge again
+  const f2 = await svc.capture({ pid: 10, windowId: 20, maxDimension: 1600 });
+  assert.equal(seenCalls.length, 1);
+  assert.equal(svc.getStats().microCacheHits, 1);
+  assert.equal(f2.etag, f1.etag);
+
+  // bypassMicroCache or PNG snapshot triggers a fresh capture without screenshot_quality
+  const fPng = await svc.capture({
+    pid: 10,
+    windowId: 20,
+    maxDimension: 1600,
+    format: 'png',
+    bypassMicroCache: true,
+  });
+  assert.equal(seenCalls.length, 2);
+  assert.equal(seenCalls[1].args.screenshot_format, 'png');
+  assert.equal('screenshot_quality' in seenCalls[1].args, false);
+  assert.equal(fPng.mimeType, 'image/png');
+
+  // clearCache forces fresh fetch on next identical request
+  svc.clearCache();
+  await svc.capture({ pid: 10, windowId: 20, maxDimension: 1600 });
+  assert.equal(seenCalls.length, 3);
+});
+
+test('FrameCaptureService falls back cleanly on older cua-driver schemas and reports truthful format', async () => {
+  const seenCalls = [];
+  const fakePng = Buffer.from('legacy-png-bytes');
+  const legacyBridge = {
+    async callTool(name, args) {
+      seenCalls.push(args);
+      if ('screenshot_format' in args || 'max_image_dimension' in args) {
+        throw new CuaError('INVALID_ARGUMENT', 'unknown field `screenshot_format` (additionalProperties: false)');
+      }
+      return {
+        content: [{ type: 'image', mimeType: 'image/png', data: fakePng.toString('base64') }],
+        structuredContent: { screenshot_width: 640, screenshot_height: 480 },
+      };
+    },
+  };
+
+  const svc = new FrameCaptureService(legacyBridge, { microCacheTtlMs: 0 });
+  const frame1 = await svc.capture({ pid: 5, windowId: 6, maxDimension: 680, format: 'jpeg' });
+  assert.equal(seenCalls.length, 2);
+  assert.equal('screenshot_format' in seenCalls[1], false);
+  assert.equal(frame1.mimeType, 'image/png');
+  assert.equal(frame1.format, 'png');
+
+  // Subsequent capture remembers legacy mode and skips the failing modern attempt.
+  const frame2 = await svc.capture({ pid: 5, windowId: 6, maxDimension: 680, format: 'jpeg' });
+  assert.equal(seenCalls.length, 3);
+  assert.equal('screenshot_format' in seenCalls[2], false);
+  assert.equal(frame2.format, 'png');
 });

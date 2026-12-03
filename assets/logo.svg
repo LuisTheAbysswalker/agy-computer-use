@@ -1,36 +1,86 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
   <defs>
-    <linearGradient id="bg" x1="16" y1="12" x2="112" y2="116" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#111827"/>
-      <stop offset="100%" stop-color="#1E293B"/>
+    <!-- Luminous frosted pearl-white Liquid Glass squircle -->
+    <linearGradient id="glass-outer" x1="12" y1="12" x2="116" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#D8E2F8"/>
+      <stop offset="35%" stop-color="#E7ECF6"/>
+      <stop offset="70%" stop-color="#E5E4F3"/>
+      <stop offset="100%" stop-color="#ECD6E4"/>
     </linearGradient>
-    <linearGradient id="screen" x1="28" y1="30" x2="100" y2="90" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#0F172A"/>
-      <stop offset="100%" stop-color="#172554"/>
+    <linearGradient id="glass-surface" x1="20" y1="14" x2="108" y2="114" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="55%" stop-color="#F8FAFD"/>
+      <stop offset="100%" stop-color="#EDF1F7"/>
     </linearGradient>
-    <linearGradient id="cursor" x1="56" y1="46" x2="88" y2="86" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#38BDF8"/>
-      <stop offset="100%" stop-color="#34D399"/>
+    <linearGradient id="glass-rim" x1="14" y1="12" x2="114" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#A8C7FA" stop-opacity="0.72"/>
+      <stop offset="32%" stop-color="#FFFFFF" stop-opacity="0.95"/>
+      <stop offset="68%" stop-color="#D7DDF2" stop-opacity="0.7"/>
+      <stop offset="100%" stop-color="#F1B7CE" stop-opacity="0.65"/>
     </linearGradient>
-    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
-      <feGaussianBlur stdDeviation="3" result="blur"/>
-      <feMerge>
-        <feMergeNode in="blur"/>
-        <feMergeNode in="SourceGraphic"/>
-      </feMerge>
+
+    <!-- Google Antigravity four-color liquid aurora gradient on the sculptural cursor -->
+    <linearGradient id="agy-blue-base" x1="36" y1="32" x2="88" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3B8BFF"/>
+      <stop offset="55%" stop-color="#2979FF"/>
+      <stop offset="100%" stop-color="#1D6DF2"/>
+    </linearGradient>
+    <radialGradient id="agy-green" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(46 58) rotate(72) scale(34 19)">
+      <stop offset="0%" stop-color="#34A853"/>
+      <stop offset="62%" stop-color="#34A853" stop-opacity="0.78"/>
+      <stop offset="100%" stop-color="#34A853" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="agy-yellow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(44 37) rotate(24) scale(27 21)">
+      <stop offset="0%" stop-color="#FFD036"/>
+      <stop offset="58%" stop-color="#FBBC04" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#FBBC04" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="agy-red" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(78 52) rotate(24) scale(28 16)">
+      <stop offset="0%" stop-color="#FF5242"/>
+      <stop offset="58%" stop-color="#EA4335" stop-opacity="0.88"/>
+      <stop offset="100%" stop-color="#EA4335" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Glossy 3D glass top specular gleam -->
+    <linearGradient id="cursor-gleam" x1="38" y1="30" x2="86" y2="68" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.7"/>
+      <stop offset="45%" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+
+    <filter id="cursor-levitate" x="-25%" y="-25%" width="150%" height="150%">
+      <feDropShadow dx="0" dy="5" stdDeviation="4.5" flood-color="#2563EB" flood-opacity="0.24"/>
+      <feDropShadow dx="0" dy="2" stdDeviation="2" flood-color="#0F172A" flood-opacity="0.14"/>
     </filter>
+
+    <clipPath id="cursor-clip">
+      <path d="M46.2 31.8 C39.4 28.4 32.0 34.8 34.4 42.1 L48.2 91.6 C50.3 99.1 60.8 98.5 62.0 90.8 L63.2 78.6 C64.2 68.5 72.1 63.4 81.4 66.2 L87.4 68.0 C94.8 70.1 99.9 61.2 93.7 56.5 L46.2 31.8 Z"/>
+    </clipPath>
   </defs>
-  <!-- Outer squircle with ~10% safe padding -->
-  <rect x="12" y="12" width="104" height="104" rx="26" fill="url(#bg)" stroke="#334155" stroke-width="2"/>
-  <!-- Inner glass desktop frame -->
-  <rect x="26" y="30" width="76" height="54" rx="11" fill="url(#screen)" stroke="#475569" stroke-width="2"/>
-  <!-- Subtle window top bar dots -->
-  <circle cx="36" cy="40" r="2.5" fill="#475569"/>
-  <circle cx="44" cy="40" r="2.5" fill="#475569"/>
-  <!-- Live emerald indicator dot -->
-  <circle cx="91" cy="40" r="4" fill="#34D399" filter="url(#glow)"/>
-  <!-- Monitor stand bar -->
-  <rect x="49" y="92" width="30" height="5" rx="2.5" fill="#64748B"/>
-  <!-- Crisp glowing AI cursor -->
-  <path d="M56 49L56 80L64.5 72.5L70.5 85L76.5 82L70.5 69.5L81 69.5L56 49Z" fill="url(#cursor)" stroke="#0F172A" stroke-width="2" stroke-linejoin="round" filter="url(#glow)"/>
+
+  <!-- Outer Liquid Glass rim tile -->
+  <rect x="10" y="10" width="108" height="108" rx="28" fill="url(#glass-outer)"/>
+  <rect x="14.5" y="14.5" width="99" height="99" rx="24" fill="url(#glass-surface)"/>
+  <rect x="11.2" y="11.2" width="105.6" height="105.6" rx="26.8" stroke="url(#glass-rim)" stroke-width="2.2"/>
+  <rect x="15.2" y="15.2" width="97.6" height="97.6" rx="23.2" stroke="#FFFFFF" stroke-opacity="0.88" stroke-width="1.2"/>
+
+  <!-- Sculptural Antigravity 4-color floating cursor -->
+  <g filter="url(#cursor-levitate)">
+    <g clip-path="url(#cursor-clip)">
+      <rect x="26" y="24" width="76" height="78" fill="url(#agy-blue-base)"/>
+      <rect x="26" y="24" width="76" height="78" fill="url(#agy-green)"/>
+      <rect x="26" y="24" width="76" height="78" fill="url(#agy-red)"/>
+      <rect x="26" y="24" width="76" height="78" fill="url(#agy-yellow)"/>
+      <!-- Soft curved upper glass specular highlight -->
+      <path d="M35 36 C42 30 56 36 93 57 C82 62 66 59 54 51 C44 45 38 40 35 36 Z" fill="url(#cursor-gleam)"/>
+    </g>
+    <!-- Delicate translucent rim highlight -->
+    <path
+      d="M46.2 31.8 C39.4 28.4 32.0 34.8 34.4 42.1 L48.2 91.6 C50.3 99.1 60.8 98.5 62.0 90.8 L63.2 78.6 C64.2 68.5 72.1 63.4 81.4 66.2 L87.4 68.0 C94.8 70.1 99.9 61.2 93.7 56.5 L46.2 31.8 Z"
+      stroke="#FFFFFF"
+      stroke-opacity="0.58"
+      stroke-width="1.35"
+      stroke-linejoin="round"
+    />
+  </g>
 </svg>
