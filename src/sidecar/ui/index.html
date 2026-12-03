@@ -23,6 +23,12 @@
             <span class="dot"></span>
             <span id="live-pill-text">IDLE</span>
           </span>
+          <button id="btn-open-settings" class="icon-btn" title="打开设置与诊断页" aria-label="设置">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45">
+              <circle cx="8" cy="8" r="2.3"/>
+              <path d="M8 1.8v1.5M8 12.7v1.5M1.8 8h1.5M12.7 8h1.5M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1" stroke-linecap="round"/>
+            </svg>
+          </button>
           <button id="btn-refresh" class="icon-btn" title="刷新窗口与状态" aria-label="刷新">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
               <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6M13.5 2.5v2.9h-2.9" stroke-linecap="round" stroke-linejoin="round"/>
@@ -140,6 +146,7 @@
     </div>
 
     <div id="toast" class="toast hidden" role="status"></div>
-    <script type="module" src="/assets/app.js"></script>
+    <script defer src="/assets/viewport.js"></script>
+    <script defer src="/assets/app.js"></script>
   </body>
 </html>

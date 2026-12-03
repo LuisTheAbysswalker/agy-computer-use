@@ -1,0 +1,264 @@
+// Atomic persistent settings store shared by the Sidecar UI and MCP proxy (`src/shared/settings.mjs`).
+
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
+import {
+  DEFAULT_COMPACT_DIMENSION,
+  DEFAULT_EXPANDED_DIMENSION,
+  DEFAULT_JPEG_QUALITY,
+  DEFAULT_STREAM_FORMAT,
+  DEFAULT_VIRTUAL_DISPLAY,
+  MAX_FRAME_DIMENSION,
+  MIN_FRAME_DIMENSION,
+  PLUGIN_ID,
+} from './constants.mjs';
+
+const VALID_PROFILES = new Set(['desktop', 'minimal', 'full']);
+const VALID_FORMATS = new Set(['jpeg', 'png']);
+const TOOL_NAME_RE = /^[a-z][a-z0-9_]{0,63}$/;
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+
+export const DEFAULT_SETTINGS = Object.freeze({
+  schemaVersion: 1,
+  // MCP Tool Policy
+  toolProfile: 'desktop',
+  extraTools: Object.freeze([]),
+  disableTools: Object.freeze([]),
+  // Live Preview Performance
+  defaultFps: 3,
+  streamFormat: DEFAULT_STREAM_FORMAT,
+  jpegQuality: DEFAULT_JPEG_QUALITY,
+  compactDimension: DEFAULT_COMPACT_DIMENSION,
+  expandedDimension: DEFAULT_EXPANDED_DIMENSION,
+  autoFollow: true,
+  // macOS Virtual Display defaults
+  virtualDisplayWidth: DEFAULT_VIRTUAL_DISPLAY.width,
+  virtualDisplayHeight: DEFAULT_VIRTUAL_DISPLAY.height,
+  virtualDisplayName: DEFAULT_VIRTUAL_DISPLAY.name,
+  // Host Integration & Runtime
+  leftSidebarEntry: true,
+  customDriverPath: '',
+});
+
+export function resolvePluginDataDir({ env = process.env, home = homedir() } = {}) {
+  if (env.AGY_CU_DATA_DIR && env.AGY_CU_DATA_DIR.trim()) {
+    return env.AGY_CU_DATA_DIR.trim();
+  }
+  if (env.ANTIGRAVITY_PLUGIN_DATA_DIR && env.ANTIGRAVITY_PLUGIN_DATA_DIR.trim()) {
+    return env.ANTIGRAVITY_PLUGIN_DATA_DIR.trim();
+  }
+  const appDataDir =
+    (env.ANTIGRAVITY_APP_DATA_DIR && env.ANTIGRAVITY_APP_DATA_DIR.trim()) ||
+    join(home, '.gemini', 'antigravity');
+  return join(appDataDir, 'plugin_data', PLUGIN_ID);
+}
+
+export function resolveSettingsPath(options = {}) {
+  const env = options.env || process.env;
+  if (env.AGY_CU_SETTINGS_PATH && env.AGY_CU_SETTINGS_PATH.trim()) {
+    return env.AGY_CU_SETTINGS_PATH.trim();
+  }
+  return join(resolvePluginDataDir(options), 'settings.json');
+}
+
+function clampInt(val, min, max, fallback) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+function sanitizeToolArray(raw, fallback = []) {
+  if (!Array.isArray(raw)) return [...fallback];
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    const name = String(item || '').trim();
+    if (!TOOL_NAME_RE.test(name) || seen.has(name)) continue;
+    seen.add(name);
+    out.push(name);
+    if (out.length >= 100) break;
+  }
+  return out;
+}
+
+function sanitizeCleanString(raw, maxLen, fallback) {
+  if (typeof raw !== 'string') return fallback;
+  const trimmed = raw.trim();
+  if (CONTROL_CHAR_RE.test(trimmed)) return fallback;
+  return trimmed.slice(0, maxLen);
+}
+
+export function sanitizeSettings(patch = {}, base = DEFAULT_SETTINGS) {
+  const current = {
+    ...DEFAULT_SETTINGS,
+    ...(base && typeof base === 'object' ? base : {}),
+  };
+  const input = patch && typeof patch === 'object' && !Array.isArray(patch) ? patch : {};
+
+  const toolProfile = VALID_PROFILES.has(String(input.toolProfile ?? current.toolProfile))
+    ? String(input.toolProfile ?? current.toolProfile)
+    : DEFAULT_SETTINGS.toolProfile;
+
+  const streamFormat = VALID_FORMATS.has(String(input.streamFormat ?? current.streamFormat))
+    ? String(input.streamFormat ?? current.streamFormat)
+    : DEFAULT_SETTINGS.streamFormat;
+
+  const extraTools =
+    input.extraTools !== undefined
+      ? sanitizeToolArray(input.extraTools)
+      : sanitizeToolArray(current.extraTools);
+
+  const disableTools =
+    input.disableTools !== undefined
+      ? sanitizeToolArray(input.disableTools)
+      : sanitizeToolArray(current.disableTools);
+
+  // If a tool is placed in extraTools, ensure it isn't also in disableTools (and vice versa).
+  const disableSet = new Set(disableTools);
+  const cleanExtra = extraTools.filter((t) => !disableSet.has(t));
+
+  const virtualDisplayName =
+    sanitizeCleanString(
+      input.virtualDisplayName !== undefined ? input.virtualDisplayName : current.virtualDisplayName,
+      64,
+      DEFAULT_SETTINGS.virtualDisplayName,
+    ) || DEFAULT_SETTINGS.virtualDisplayName;
+
+  const customDriverPath = sanitizeCleanString(
+    input.customDriverPath !== undefined ? input.customDriverPath : current.customDriverPath,
+    512,
+    '',
+  );
+
+  return {
+    schemaVersion: 1,
+    toolProfile,
+    extraTools: cleanExtra,
+    disableTools,
+    defaultFps: clampInt(input.defaultFps ?? current.defaultFps, 1, 12, DEFAULT_SETTINGS.defaultFps),
+    streamFormat,
+    jpegQuality: clampInt(input.jpegQuality ?? current.jpegQuality, 40, 95, DEFAULT_SETTINGS.jpegQuality),
+    compactDimension: clampInt(
+      input.compactDimension ?? current.compactDimension,
+      MIN_FRAME_DIMENSION,
+      1280,
+      DEFAULT_SETTINGS.compactDimension,
+    ),
+    expandedDimension: clampInt(
+      input.expandedDimension ?? current.expandedDimension,
+      640,
+      MAX_FRAME_DIMENSION,
+      DEFAULT_SETTINGS.expandedDimension,
+    ),
+    autoFollow:
+      typeof input.autoFollow === 'boolean'
+        ? input.autoFollow
+        : Boolean(current.autoFollow ?? DEFAULT_SETTINGS.autoFollow),
+    virtualDisplayWidth: clampInt(
+      input.virtualDisplayWidth ?? current.virtualDisplayWidth,
+      800,
+      2560,
+      DEFAULT_SETTINGS.virtualDisplayWidth,
+    ),
+    virtualDisplayHeight: clampInt(
+      input.virtualDisplayHeight ?? current.virtualDisplayHeight,
+      600,
+      1600,
+      DEFAULT_SETTINGS.virtualDisplayHeight,
+    ),
+    virtualDisplayName,
+    leftSidebarEntry:
+      typeof input.leftSidebarEntry === 'boolean'
+        ? input.leftSidebarEntry
+        : Boolean(current.leftSidebarEntry ?? DEFAULT_SETTINGS.leftSidebarEntry),
+    customDriverPath,
+  };
+}
+
+export function atomicWriteJson(filePath, data) {
+  const dir = dirname(filePath);
+  mkdirSync(dir, { recursive: true });
+  const tmpPath = `${filePath}.tmp.${process.pid}.${randomBytes(4).toString('hex')}`;
+  try {
+    writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+    renameSync(tmpPath, filePath);
+  } catch (err) {
+    try {
+      unlinkSync(tmpPath);
+    } catch {
+      // Ignore cleanup errors.
+    }
+    throw err;
+  }
+}
+
+export function createSettingsStore({ filePath = resolveSettingsPath() } = {}) {
+  let cached = sanitizeSettings({}, DEFAULT_SETTINGS);
+  let lastMtimeMs = -1;
+
+  function readFromDiskIfChanged() {
+    try {
+      if (!existsSync(filePath)) {
+        if (lastMtimeMs !== 0) {
+          cached = sanitizeSettings({}, DEFAULT_SETTINGS);
+          lastMtimeMs = 0;
+        }
+        return cached;
+      }
+      const st = statSync(filePath);
+      if (st.mtimeMs === lastMtimeMs) {
+        return cached;
+      }
+      const raw = readFileSync(filePath, 'utf8');
+      const parsed = JSON.parse(raw);
+      cached = sanitizeSettings(parsed, DEFAULT_SETTINGS);
+      lastMtimeMs = st.mtimeMs;
+    } catch {
+      // Keep last valid in-memory snapshot if file is momentarily corrupt or unreadable.
+    }
+    return cached;
+  }
+
+  function get() {
+    const snap = readFromDiskIfChanged();
+    return {
+      ...snap,
+      extraTools: [...snap.extraTools],
+      disableTools: [...snap.disableTools],
+    };
+  }
+
+  function update(patch) {
+    const current = readFromDiskIfChanged();
+    const next = sanitizeSettings(patch, current);
+    atomicWriteJson(filePath, next);
+    try {
+      lastMtimeMs = statSync(filePath).mtimeMs;
+    } catch {
+      lastMtimeMs = Date.now();
+    }
+    cached = next;
+    return get();
+  }
+
+  function reset() {
+    const fresh = sanitizeSettings({}, DEFAULT_SETTINGS);
+    atomicWriteJson(filePath, fresh);
+    try {
+      lastMtimeMs = statSync(filePath).mtimeMs;
+    } catch {
+      lastMtimeMs = Date.now();
+    }
+    cached = fresh;
+    return get();
+  }
+
+  return {
+    filePath,
+    get,
+    update,
+    reset,
+  };
+}

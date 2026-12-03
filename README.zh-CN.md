@@ -51,6 +51,11 @@
   - **SHA-1 内容哈希去重（`304 Not Modified`）**：静止帧跳过图片传输、解码与 Canvas 重绘；
   - **跨连接全局会话遥测与轻量控制栏**：通过 `cua-driver sessions --json` 实时展示包含 Agent 在内的全部活跃会话，差量更新窗口选择器（不打断下拉操作）、自动跟随虚拟屏/活跃后台窗口、一键建/收 macOS 虚拟屏与移入窗口、帧率切换（`1/3/6/10 fps`）、无损 PNG 抓拍、两段式防误触急停（`cua-driver revoke --all`）。
 
+### 3. 仿 Powertools 左侧栏全宽设置与诊断页（`src/cdp/` + `/settings`）
+- **原生左侧栏大屏入口**：当 Antigravity 开启本地调试端口（与 `agy-powertools` 共享同一个 `DevToolsActivePort`，纯 DOM 挂载不侵入 React/路由内部符号，与 Powertools 零冲突共存）时，自动在左侧栏挂载 **Computer Use** 按钮，点击即可在主区域铺开全宽设置与诊断大屏。
+- **无调试端口无缝回退**：即使未开启 CDP 调试端口，点击右侧栏顶栏的 **`⚙`** 图标也能直接打开完全一致的设置页。
+- **共享原子配置（`settings.json`）**：配置保存在 `~/.gemini/antigravity/plugin_data/agy-computer-use/settings.json`，**Sidecar 与 MCP 代理实时共享热读取**——可视化切换工具档位（`minimal` / `desktop` / `full`）并按需勾选全部 63 个单工具、调节默认帧率/JPEG 画质/分辨率上限、预设 macOS 虚拟屏规格、一键开关 `cua-driver` 遥测、触发权限引导与复制诊断报告。
+
 ---
 
 ## 前置准备

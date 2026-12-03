@@ -1,6 +1,7 @@
 // rAF-throttled HiDPI canvas renderer & interactive zoom/pan controller (`src/sidecar/ui/viewport.js`).
-
-export function createViewportController({
+// Classic IIFE (no ES module import/export) for 100% compatibility with Antigravity's `plugin://` scheme.
+(function (globalScope) {
+  function createViewportController({
   previewCanvas,
   lbCanvas,
   lbViewport,
@@ -227,4 +228,7 @@ export function createViewportController({
     wireInteractions,
     destroy,
   };
-}
+  }
+
+  globalScope.AgyCuViewport = { createViewportController };
+})(window);

@@ -1,6 +1,6 @@
 // Frontend controller for AGY Computer Use Aux Pane & Standalone HD Viewer (`src/sidecar/ui/app.js`).
-
-import { createViewportController } from './viewport.js';
+(function () {
+  const { createViewportController } = window.AgyCuViewport || {};
 
 const BOOT = window.__AGY_CU_BOOT__ || {};
 const IS_VIEWER = BOOT.mode === 'viewer';
@@ -22,9 +22,9 @@ function readAndScrubToken() {
 
 const TOKEN = readAndScrubToken();
 
-const COMPACT_DIM = 680;
-const EXPANDED_DIM = 1600;
-const STREAM_QUALITY = 82;
+const DEFAULT_COMPACT_DIM = 680;
+const DEFAULT_EXPANDED_DIM = 1600;
+const DEFAULT_STREAM_QUALITY = 82;
 const STATE_POLL_MS = 2200;
 
 const state = {
@@ -42,6 +42,13 @@ const state = {
   paused: false,
   expanded: IS_VIEWER,
   fps: IS_VIEWER ? 4 : 3,
+  streamFormat: 'jpeg',
+  jpegQuality: DEFAULT_STREAM_QUALITY,
+  compactDim: DEFAULT_COMPACT_DIM,
+  expandedDim: DEFAULT_EXPANDED_DIM,
+  vdispWidth: 1280,
+  vdispHeight: 800,
+  vdispName: 'Agent Desktop',
   lastEtag: '',
   lastLatencyMs: 0,
   lastSavedKb: 0,
@@ -69,6 +76,7 @@ const el = {
   captionMeta: document.getElementById('caption-meta'),
   windowSelect: document.getElementById('window-select'),
   fpsSelect: document.getElementById('fps-select'),
+  btnOpenSettings: document.getElementById('btn-open-settings'),
   btnRefresh: document.getElementById('btn-refresh'),
   btnAutoFollow: document.getElementById('btn-autofollow'),
   btnVdisp: document.getElementById('btn-vdisp'),
@@ -461,13 +469,13 @@ async function fetchFrameTick() {
   const seq = ++captureSeq;
 
   const { pid, windowId } = state.selected;
-  const dim = state.expanded ? EXPANDED_DIM : COMPACT_DIM;
+  const dim = state.expanded ? state.expandedDim : state.compactDim;
   const headers = {};
   if (state.lastEtag) headers['If-None-Match'] = state.lastEtag;
 
   try {
     const res = await apiFetch(
-      `/api/frame?pid=${pid}&window_id=${windowId}&dim=${dim}&format=jpeg&quality=${STREAM_QUALITY}`,
+      `/api/frame?pid=${pid}&window_id=${windowId}&dim=${dim}&format=${state.streamFormat}&quality=${state.jpegQuality}`,
       { headers, signal: controller.signal },
     );
 
@@ -648,7 +656,19 @@ function wireEvents() {
     });
   }
 
+  el.btnOpenSettings?.addEventListener('click', async () => {
+    try {
+      const res = await apiFetch('/api/host/open-settings', { method: 'POST', body: '{}' });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || '打开设置失败');
+      if (!data.openedInHost) showToast('已在独立窗口打开设置页');
+    } catch (err) {
+      showToast(`打开设置失败: ${err.message}`);
+    }
+  });
+
   el.btnRefresh?.addEventListener('click', () => {
+    void loadUserSettings();
     pollState({ force: true });
     showToast('已刷新窗口与状态');
   });
@@ -711,11 +731,15 @@ function wireEvents() {
       } else {
         const res = await apiFetch('/api/display/create', {
           method: 'POST',
-          body: JSON.stringify({ width: 1280, height: 800, name: 'Agent Desktop' }),
+          body: JSON.stringify({
+            width: state.vdispWidth,
+            height: state.vdispHeight,
+            name: state.vdispName,
+          }),
         });
         const data = await res.json();
         if (!res.ok || !data.ok) throw new Error(data.error || '创建失败');
-        showToast(`已创建虚拟屏 #${data.display.displayId} (1280×800)`);
+        showToast(`已创建虚拟屏 #${data.display.displayId} (${data.display.width}×${data.display.height})`);
       }
       await pollState({ force: true });
     } catch (err) {
@@ -811,9 +835,41 @@ function wireEvents() {
   });
 }
 
+async function loadUserSettings({ initial = false } = {}) {
+  try {
+    const res = await apiFetch('/api/settings');
+    if (!res.ok) return;
+    const data = await res.json();
+    const s = data?.settings;
+    if (!s) return;
+    state.streamFormat = s.streamFormat || 'jpeg';
+    state.jpegQuality = Number(s.jpegQuality) || DEFAULT_STREAM_QUALITY;
+    state.compactDim = Number(s.compactDimension) || DEFAULT_COMPACT_DIM;
+    state.expandedDim = Number(s.expandedDimension) || DEFAULT_EXPANDED_DIM;
+    state.vdispWidth = Number(s.virtualDisplayWidth) || 1280;
+    state.vdispHeight = Number(s.virtualDisplayHeight) || 800;
+    state.vdispName = s.virtualDisplayName || 'Agent Desktop';
+    if (initial) {
+      if (!IS_VIEWER && Number.isFinite(Number(s.defaultFps))) {
+        state.fps = Math.max(1, Math.min(12, Number(s.defaultFps)));
+        if (el.fpsSelect && [...el.fpsSelect.options].some((o) => o.value === String(state.fps))) {
+          el.fpsSelect.value = String(state.fps);
+        }
+      }
+      if (!(BOOT.initialPid && BOOT.initialWindowId)) {
+        state.autoFollow = Boolean(s.autoFollow);
+      }
+      syncControlsUI();
+    }
+  } catch {
+    // Non-fatal: keep defaults.
+  }
+}
+
 // Boot
 wireEvents();
-pollState({ force: true }).then(() => scheduleNextFrame(30));
+loadUserSettings({ initial: true }).then(() => pollState({ force: true })).then(() => scheduleNextFrame(30));
 pollInterval = setInterval(() => {
   if (!document.hidden) pollState();
 }, STATE_POLL_MS);
+})();

@@ -34,6 +34,7 @@ export function createMcpFilterProxy({
   profile,
   extraTools,
   disableTools,
+  settingsStore = null,
   env = process.env,
   binaryPath = null,
   resolveBinary = resolveCuaDriverBinary,
@@ -45,8 +46,20 @@ export function createMcpFilterProxy({
   errStream = process.stderr,
   onClose = null,
 } = {}) {
-  const policy = createToolPolicy({ profile, extraTools, disableTools, env });
-  let resolvedBinary = binaryPath || resolveBinary();
+  const staticPolicy = createToolPolicy({ profile, extraTools, disableTools, env });
+  const getActivePolicy = () => {
+    if (!settingsStore) return staticPolicy;
+    const saved = settingsStore.get();
+    return createToolPolicy({
+      profile: profile ?? (env.AGY_CU_TOOL_PROFILE || saved.toolProfile),
+      extraTools: extraTools ?? (env.AGY_CU_EXTRA_TOOLS !== undefined ? undefined : saved.extraTools),
+      disableTools:
+        disableTools ?? (env.AGY_CU_DISABLE_TOOLS !== undefined ? undefined : saved.disableTools),
+      env,
+    });
+  };
+  let resolvedBinary =
+    binaryPath || resolveBinary({ customPath: settingsStore?.get().customDriverPath || '' });
 
   let upstream = null;
   let closed = false;
@@ -89,7 +102,8 @@ export function createMcpFilterProxy({
 
   function ensureBinary() {
     if (!resolvedBinary) {
-      resolvedBinary = binaryPath || resolveBinary();
+      resolvedBinary =
+        binaryPath || resolveBinary({ customPath: settingsStore?.get().customDriverPath || '' });
     }
     return resolvedBinary;
   }
@@ -258,9 +272,10 @@ export function createMcpFilterProxy({
 
       if (!msg.error && msg.result) {
         if (meta.method === 'tools/list' && Array.isArray(msg.result.tools)) {
+          const activePolicy = getActivePolicy();
           msg.result = {
             ...msg.result,
-            tools: policy.filterTools(msg.result.tools),
+            tools: activePolicy.filterTools(msg.result.tools),
           };
         } else if (meta.method === 'initialize') {
           upstreamHandshaked = true;
@@ -347,8 +362,9 @@ export function createMcpFilterProxy({
 
     // Fail closed on calls to tools outside the active profile (including malformed/missing names)
     if (msg.method === 'tools/call') {
+      const activePolicy = getActivePolicy();
       const toolName = msg.params?.name;
-      if (!policy.isAllowed(toolName)) {
+      if (!activePolicy.isAllowed(toolName)) {
         if (hasRequestId(msg)) {
           const displayTool = typeof toolName === 'string' && toolName ? toolName : '(invalid)';
           writeClient({
@@ -359,13 +375,13 @@ export function createMcpFilterProxy({
               content: [
                 {
                   type: 'text',
-                  text: `Tool "${displayTool}" is disabled by AGY Computer Use profile "${policy.profile}". Set AGY_CU_TOOL_PROFILE=full (or AGY_CU_EXTRA_TOOLS=${displayTool}) to allow it.`,
+                  text: `Tool "${displayTool}" is disabled by AGY Computer Use profile "${activePolicy.profile}". Update it in AGY Computer Use Settings or set AGY_CU_TOOL_PROFILE=full.`,
                 },
               ],
               structuredContent: {
                 code: 'tool_filtered_by_profile',
                 tool: displayTool,
-                profile: policy.profile,
+                profile: activePolicy.profile,
               },
             },
           });
@@ -457,7 +473,9 @@ export function createMcpFilterProxy({
   }
 
   return {
-    profile: policy.profile,
+    get profile() {
+      return getActivePolicy().profile;
+    },
     get binaryPath() {
       return resolvedBinary;
     },

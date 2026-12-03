@@ -53,6 +53,11 @@ Raw `cua-driver` exposes **63 MCP tools (~212 KB of JSON schemas)** — includin
   - **SHA-1 ETag / `304 Not Modified` deduplication**: Unchanged frames skip payload transfer, decode, and canvas repaint.
   - **Cross-lease session telemetry & lightweight control bar**: Queries daemon-wide active sessions via `cua-driver sessions --json`, diff-updates the window picker without clobbering active dropdowns, auto-follows virtual displays, creates/removes macOS virtual displays & moves windows, switches FPS (`1/3/6/10 fps`), downloads PNG snapshots, and provides two-step armed Emergency Stop (`cua-driver revoke --all`).
 
+### 3. Native Left-Sidebar Full-Width Settings & Diagnostics Page (`src/cdp/` + `/settings`)
+- **Powertools-Style Left-Sidebar Entry**: When Antigravity runs with `--remote-debugging-port` (reusing the same local `DevToolsActivePort` alongside `agy-powertools` with zero React/router patching and zero conflicts), a native **Computer Use** button mounts directly in Antigravity's left sidebar and opens a full-width Settings & Diagnostics view inside the main canvas.
+- **Graceful Fallback**: Even without a CDP debug port, clicking the **`⚙`** icon in the right Aux Pane opens the exact same Settings page cleanly in a standalone window.
+- **Shared Atomic Config (`settings.json`)**: Stored at `~/.gemini/antigravity/plugin_data/agy-computer-use/settings.json` and hot-read by **both** the Sidecar and the MCP proxy — visually switch tool profiles (`minimal` / `desktop` / `full`), toggle any of the 63 individual tools, tune FPS/JPEG quality/resolution, pick macOS virtual-display presets, toggle `cua-driver` telemetry, launch macOS permission grants, or copy full diagnostics JSON.
+
 ---
 
 ## Prerequisites

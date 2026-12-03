@@ -1,0 +1,395 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
+import { createHostSidebarInjector, isHubTarget, readCdpPort } from '../src/cdp/injector.mjs';
+import { createMcpFilterProxy } from '../src/mcp/proxy.mjs';
+import { createSettingsStore, DEFAULT_SETTINGS, sanitizeSettings } from '../src/shared/settings.mjs';
+import { isAllowedOrigin } from '../src/sidecar/auth.mjs';
+import { createLivePaneServer } from '../src/sidecar/server.mjs';
+
+test('settings store persists atomically, sanitizes bounds, and resolves extra/disable conflicts', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-cu-set-'));
+  try {
+    const filePath = join(dir, 'settings.json');
+    const store = createSettingsStore({ filePath });
+    assert.deepEqual(store.get(), {
+      ...DEFAULT_SETTINGS,
+      extraTools: [],
+      disableTools: [],
+    });
+
+    const updated = store.update({
+      toolProfile: 'minimal',
+      extraTools: ['click', 'bad tool!', 'browser_click'],
+      disableTools: ['browser_click', 'kill_app'],
+      defaultFps: 99,
+      jpegQuality: 10,
+      compactDimension: 100,
+      expandedDimension: 99999,
+      virtualDisplayWidth: 1440,
+      virtualDisplayHeight: 900,
+      virtualDisplayName: 'My Screen',
+      leftSidebarEntry: false,
+    });
+
+    assert.equal(updated.toolProfile, 'minimal');
+    assert.deepEqual(updated.extraTools, ['click']); // browser_click removed because also in disableTools
+    assert.deepEqual(updated.disableTools, ['browser_click', 'kill_app']);
+    assert.equal(updated.defaultFps, 12);
+    assert.equal(updated.jpegQuality, 40);
+    assert.equal(updated.compactDimension, 240);
+    assert.equal(updated.expandedDimension, 2560);
+    assert.equal(updated.leftSidebarEntry, false);
+
+    // Second independent store reads the same file cleanly
+    const reader = createSettingsStore({ filePath });
+    assert.equal(reader.get().toolProfile, 'minimal');
+    assert.equal(reader.get().virtualDisplayName, 'My Screen');
+
+    const reset = store.reset();
+    assert.equal(reset.toolProfile, 'desktop');
+    assert.equal(reset.leftSidebarEntry, true);
+
+    const sanitizedInvalid = sanitizeSettings({ toolProfile: 'bogus', streamFormat: 'bmp' });
+    assert.equal(sanitizedInvalid.toolProfile, 'desktop');
+    assert.equal(sanitizedInvalid.streamFormat, 'jpeg');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('MCP proxy hot-reloads tool profile changes from shared settingsStore without restart', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-cu-proxy-set-'));
+  const filePath = join(dir, 'settings.json');
+  const settingsStore = createSettingsStore({ filePath });
+
+  const clientIn = new PassThrough();
+  const clientOut = new PassThrough();
+  const clientErr = new PassThrough();
+
+  const proxy = createMcpFilterProxy({
+    settingsStore,
+    env: {},
+    binaryPath: '/fake/cua-driver',
+    inStream: clientIn,
+    outStream: clientOut,
+    errStream: clientErr,
+    spawnFn: () => {
+      const proc = new EventEmitter();
+      proc.stdin = new PassThrough();
+      proc.stdout = new PassThrough();
+      proc.stderr = new PassThrough();
+      proc.killed = false;
+      proc.kill = () => {
+        proc.killed = true;
+        proc.emit('exit', 0, 'SIGTERM');
+      };
+      let buf = '';
+      proc.stdin.on('data', (chunk) => {
+        buf += chunk.toString('utf8');
+        let idx;
+        while ((idx = buf.indexOf('\n')) !== -1) {
+          const line = buf.slice(0, idx).trim();
+          buf = buf.slice(idx + 1);
+          if (!line) continue;
+          const msg = JSON.parse(line);
+          if (msg.method === 'initialize') {
+            proc.stdout.write(
+              `${JSON.stringify({
+                jsonrpc: '2.0',
+                id: msg.id,
+                result: { serverInfo: { name: 'cua-driver', version: '0.73.0' }, capabilities: { tools: {} } },
+              })}\n`,
+            );
+          } else if (msg.method === 'tools/list') {
+            proc.stdout.write(
+              `${JSON.stringify({
+                jsonrpc: '2.0',
+                id: msg.id,
+                result: {
+                  tools: [
+                    { name: 'list_windows' },
+                    { name: 'click' },
+                    { name: 'start_recording' },
+                  ],
+                },
+              })}\n`,
+            );
+          }
+        }
+      });
+      return proc;
+    },
+  });
+
+  const waiters = new Map();
+  let outBuf = '';
+  clientOut.on('data', (chunk) => {
+    outBuf += chunk.toString('utf8');
+    let idx;
+    while ((idx = outBuf.indexOf('\n')) !== -1) {
+      const line = outBuf.slice(0, idx).trim();
+      outBuf = outBuf.slice(idx + 1);
+      if (!line) continue;
+      const msg = JSON.parse(line);
+      if (msg.id !== undefined && waiters.has(msg.id)) {
+        waiters.get(msg.id)(msg);
+        waiters.delete(msg.id);
+      }
+    }
+  });
+
+  let nextId = 1;
+  const send = (method, params = {}) =>
+    new Promise((resolve) => {
+      const id = nextId++;
+      waiters.set(id, resolve);
+      clientIn.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+    });
+
+  try {
+    await send('initialize', { protocolVersion: '2024-11-05' });
+    const list1 = await send('tools/list');
+    assert.deepEqual(list1.result.tools.map((t) => t.name), ['list_windows', 'click']);
+
+    // Mutate settings on disk to enable `start_recording` via extraTools
+    settingsStore.update({ extraTools: ['start_recording'] });
+    const list2 = await send('tools/list');
+    assert.deepEqual(list2.result.tools.map((t) => t.name), ['list_windows', 'click', 'start_recording']);
+
+    // Switch to minimal profile -> strips click
+    settingsStore.update({ toolProfile: 'minimal', extraTools: [] });
+    const list3 = await send('tools/list');
+    assert.deepEqual(list3.result.tools.map((t) => t.name), ['list_windows']);
+  } finally {
+    proxy.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('isAllowedOrigin accepts own Antigravity plugin:// origin and rejects foreign plugin/web origins', () => {
+  assert.equal(isAllowedOrigin('plugin://agy-computer-use--live_pane-54267'), true);
+  assert.equal(isAllowedOrigin('vscode-webview://abc123'), true);
+  assert.equal(isAllowedOrigin('http://127.0.0.1:47321'), true);
+  assert.equal(isAllowedOrigin('plugin://other-plugin--pane-12345'), false);
+  assert.equal(isAllowedOrigin('https://evil.example'), false);
+});
+
+test('Sidecar exposes /settings, /api/settings, /api/diagnostics, /api/telemetry, and CDP open-settings with strict scopes', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-cu-srv-set-'));
+  const settingsStore = createSettingsStore({ filePath: join(dir, 'settings.json') });
+  let cdpEnabled = true;
+  let cdpOpened = 0;
+  let telemetryState = 'enabled';
+
+  const mockInjector = {
+    start() {},
+    async stop() {},
+    async setEnabled(v) {
+      cdpEnabled = Boolean(v);
+      return this.getStatus();
+    },
+    async openSettingsInHost() {
+      cdpOpened += 1;
+      return { opened: cdpEnabled };
+    },
+    getStatus() {
+      return { enabled: cdpEnabled, mounted: cdpEnabled, cdpPort: 50011, lastError: '' };
+    },
+  };
+
+  const mockBridge = {
+    getStatus: () => ({
+      binaryFound: true,
+      binaryPath: '/mock/cua-driver',
+      connected: true,
+      serverInfo: { name: 'cua-driver', version: '0.73.0' },
+      consecutiveFailures: 0,
+      stderrTail: [],
+    }),
+    setCustomBinaryPath() {},
+    async listTools() {
+      return [{ name: 'list_windows', inputSchema: {} }, { name: 'browser_click', inputSchema: {} }];
+    },
+    async runCli(args) {
+      if (args[0] === 'telemetry' && args[1] === 'status') {
+        return { stdout: `telemetry is ${telemetryState}`, stderr: '' };
+      }
+      if (args[0] === 'telemetry' && args[1] === 'disable') {
+        telemetryState = 'disabled';
+        return { stdout: 'disabled', stderr: '' };
+      }
+      if (args[0] === '--version') return { stdout: 'cua-driver 0.73.0', stderr: '' };
+      return { stdout: '', stderr: '' };
+    },
+    async callTool(name) {
+      if (name === 'list_windows') return { structuredContent: { windows: [] } };
+      if (name === 'agent_display') return { structuredContent: { displays: [] } };
+      if (name === 'list_sessions') return { structuredContent: { sessions: [] } };
+      if (name === 'check_permissions') return { structuredContent: { accessibility: true, screen_recording: true } };
+      return { structuredContent: {} };
+    },
+    destroy() {},
+  };
+
+  const srv = await createLivePaneServer({
+    port: 0,
+    adminToken: 'admin-tok',
+    viewerToken: 'viewer-tok',
+    settingsStore,
+    bridge: mockBridge,
+    hostInjector: mockInjector,
+    disableHostPreload: true,
+  });
+
+  try {
+    // /settings requires admin token
+    const unauthSettings = await fetch(`${srv.origin}/settings`);
+    assert.equal(unauthSettings.status, 401);
+
+    const authSettings = await fetch(`${srv.origin}/settings?token=admin-tok`);
+    assert.equal(authSettings.status, 200);
+    assert.ok((await authSettings.text()).includes('AGY Computer Use'));
+    const cookie = (authSettings.headers.get('set-cookie') || '').split(';')[0];
+    assert.ok(cookie.startsWith('agy_cu_admin='));
+
+    // Reload /settings using HttpOnly cookie
+    const reloadSettings = await fetch(`${srv.origin}/settings`, { headers: { Cookie: cookie } });
+    assert.equal(reloadSettings.status, 200);
+
+    // GET /api/settings + /api/diagnostics
+    const getSet = await fetch(`${srv.origin}/api/settings`, {
+      headers: { 'X-Sidecar-Token': 'admin-tok', Origin: 'plugin://agy-computer-use--live_pane-54267' },
+    }).then((r) => r.json());
+    assert.equal(getSet.ok, true);
+    assert.equal(getSet.toolsCatalog.length, 2);
+
+    const diag = await fetch(`${srv.origin}/api/diagnostics`, {
+      headers: { 'X-Sidecar-Token': 'admin-tok' },
+    }).then((r) => r.json());
+    assert.equal(diag.ok, true);
+    assert.equal(diag.telemetryEnabled, true);
+    assert.equal(diag.cdp.mounted, true);
+
+    // Viewer token cannot mutate settings
+    const viewerMutate = await fetch(`${srv.origin}/api/settings`, {
+      method: 'POST',
+      headers: { 'X-Sidecar-Token': 'viewer-tok', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ toolProfile: 'full' }),
+    });
+    assert.equal(viewerMutate.status, 403);
+
+    // Admin updates settings -> updates CDP injector live
+    const postSet = await fetch(`${srv.origin}/api/settings`, {
+      method: 'POST',
+      headers: { 'X-Sidecar-Token': 'admin-tok', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ toolProfile: 'minimal', leftSidebarEntry: false }),
+    }).then((r) => r.json());
+    assert.equal(postSet.ok, true);
+    assert.equal(postSet.settings.toolProfile, 'minimal');
+    assert.equal(cdpEnabled, false);
+
+    // Admin toggles telemetry off
+    const teleOff = await fetch(`${srv.origin}/api/telemetry`, {
+      method: 'POST',
+      headers: { 'X-Sidecar-Token': 'admin-tok', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: false }),
+    }).then((r) => r.json());
+    assert.equal(teleOff.ok, true);
+    assert.equal(telemetryState, 'disabled');
+
+    // Re-enable sidebar & openSettingsInHost via API
+    await fetch(`${srv.origin}/api/settings`, {
+      method: 'POST',
+      headers: { 'X-Sidecar-Token': 'admin-tok', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ leftSidebarEntry: true }),
+    });
+    const openHost = await fetch(`${srv.origin}/api/host/open-settings`, {
+      method: 'POST',
+      headers: { 'X-Sidecar-Token': 'admin-tok', 'Content-Type': 'application/json' },
+      body: '{}',
+    }).then((r) => r.json());
+    assert.equal(openHost.ok, true);
+    assert.equal(openHost.openedInHost, true);
+    assert.equal(cdpOpened, 1);
+  } finally {
+    await srv.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CDP host injector reads DevToolsActivePort, mounts hub targets, opens settings, and disposes cleanly', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-cu-cdp-'));
+  const portFile = join(dir, 'DevToolsActivePort');
+  writeFileSync(portFile, '50011\n/devtools/browser/fake\n', 'utf8');
+
+  assert.deepEqual(readCdpPort(portFile), { port: 50011, browserPath: '/devtools/browser/fake' });
+  assert.equal(
+    isHubTarget({
+      type: 'page',
+      title: 'My Task - Antigravity',
+      url: 'https://127.0.0.1:50015/c/abc',
+      webSocketDebuggerUrl: 'ws://127.0.0.1:50011/devtools/page/1',
+    }),
+    true,
+  );
+  assert.equal(
+    isHubTarget({
+      type: 'iframe',
+      title: 'Sidecar',
+      url: 'plugin://agy-computer-use--live_pane-54267/',
+      webSocketDebuggerUrl: 'ws://127.0.0.1:50011/devtools/page/2',
+    }),
+    false,
+  );
+
+  const evals = [];
+  const injector = createHostSidebarInjector({
+    portFilePath: portFile,
+    pollIntervalMs: 0,
+    getServerInfo: () => ({ port: 54267, adminToken: 'secret-tok' }),
+    fetchFn: async () => ({
+      ok: true,
+      async json() {
+        return [
+          {
+            type: 'page',
+            title: 'Task - Antigravity',
+            url: 'https://127.0.0.1:50015/c/123',
+            webSocketDebuggerUrl: 'ws://127.0.0.1:50011/devtools/page/1',
+          },
+        ];
+      },
+    }),
+    connectFn: async () => ({
+      async send(method, params) {
+        evals.push({ method, expression: params.expression });
+        if (params.expression.includes('openSettings?.()')) {
+          return { result: { value: true } };
+        }
+        return { result: { value: { status: 'mounted', version: '0.1.0' } } };
+      },
+      close() {},
+    }),
+  });
+
+  try {
+    const st = await injector.sync();
+    assert.equal(st.mounted, true);
+    assert.equal(st.cdpPort, 50011);
+
+    const openRes = await injector.openSettingsInHost();
+    assert.equal(openRes.opened, true);
+
+    await injector.setEnabled(false);
+    assert.equal(injector.getStatus().mounted, false);
+    assert.ok(evals.some((e) => e.expression.includes('dispose?.()')));
+  } finally {
+    await injector.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

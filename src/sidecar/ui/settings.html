@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AGY Computer Use · 设置与诊断</title>
+    <link rel="icon" type="image/svg+xml" href="/assets/logo.svg" />
+    <link rel="stylesheet" href="/assets/settings.css" />
+    <!--__SIDECAR_BOOT__-->
+  </head>
+  <body>
+    <div class="settings-shell">
+      <aside class="settings-nav">
+        <div class="nav-brand">
+          <img class="nav-logo" src="/assets/logo.svg" alt="AGY Computer Use" />
+          <div class="nav-brand-text">
+            <div class="nav-title">AGY Computer Use</div>
+            <div id="nav-version" class="nav-sub">v0.1.0 · trycua/cua</div>
+          </div>
+        </div>
+
+        <nav class="nav-list" role="tablist" aria-label="设置分区">
+          <button type="button" class="nav-item active" data-tab="overview" role="tab" aria-selected="true">
+            <span class="nav-dot"></span><span>概览与诊断</span>
+          </button>
+          <button type="button" class="nav-item" data-tab="mcp" role="tab" aria-selected="false">
+            <span class="nav-dot"></span><span>MCP 工具精简</span>
+          </button>
+          <button type="button" class="nav-item" data-tab="preview" role="tab" aria-selected="false">
+            <span class="nav-dot"></span><span>实时围观画质</span>
+          </button>
+          <button type="button" class="nav-item" data-tab="host" role="tab" aria-selected="false">
+            <span class="nav-dot"></span><span>虚拟屏与宿主</span>
+          </button>
+        </nav>
+
+        <div class="nav-footer">
+          <button type="button" id="btn-open-aux" class="btn-secondary btn-full">打开右侧实时小窗</button>
+          <button type="button" id="btn-back-host" class="btn-ghost btn-full hidden">← 返回对话</button>
+        </div>
+      </aside>
+
+      <main class="settings-main">
+        <header class="main-header">
+          <div>
+            <h1 id="section-title" class="section-title">概览与诊断</h1>
+            <p id="section-desc" class="section-desc">查看 cua-driver 运行状态、macOS 权限与实时截帧性能统计。</p>
+          </div>
+          <div class="header-actions">
+            <span id="save-badge" class="save-badge hidden">已保存</span>
+            <button type="button" id="btn-refresh-diag" class="btn-secondary">刷新状态</button>
+          </div>
+        </header>
+
+        <div class="main-scroll">
+          <!-- TAB 1: Overview & Diagnostics -->
+          <section id="tab-overview" class="tab-panel">
+            <div class="kpi-grid">
+              <div class="kpi-card">
+                <div class="kpi-label">底层驱动 (trycua/cua)</div>
+                <div id="kpi-driver" class="kpi-value">检测中…</div>
+                <div id="kpi-driver-sub" class="kpi-sub">--</div>
+              </div>
+              <div class="kpi-card">
+                <div class="kpi-label">macOS 系统权限</div>
+                <div id="kpi-perms" class="kpi-value">检测中…</div>
+                <div id="kpi-perms-sub" class="kpi-sub">--</div>
+              </div>
+              <div class="kpi-card">
+                <div class="kpi-label">MCP 工具档位</div>
+                <div id="kpi-profile" class="kpi-value">desktop</div>
+                <div id="kpi-profile-sub" class="kpi-sub">--</div>
+              </div>
+              <div class="kpi-card">
+                <div class="kpi-label">实时流性能 / 省流</div>
+                <div id="kpi-perf" class="kpi-value">--</div>
+                <div id="kpi-perf-sub" class="kpi-sub">--</div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <div class="card-title">权限、遥测与快速运维</div>
+                  <div class="card-sub">直接管理底层 CuaDriver.app 的权限授权、匿名遥测与诊断信息。</div>
+                </div>
+              </div>
+              <div class="row-item">
+                <div class="row-info">
+                  <div class="row-title">macOS 辅助功能与屏幕录制授权</div>
+                  <div id="perm-detail" class="row-desc">启动官方引导程序将系统权限准确绑定至 CuaDriver.app。</div>
+                </div>
+                <button type="button" id="btn-grant-perms" class="btn-secondary">打开权限引导</button>
+              </div>
+              <div class="row-item">
+                <div class="row-info">
+                  <div class="row-title">cua-driver 匿名遥测</div>
+                  <div id="telemetry-detail" class="row-desc">仅含匿名安装 ID 与不含内容的调用计数；可随时在此关闭。</div>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="toggle-telemetry" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+              <div class="row-item">
+                <div class="row-info">
+                  <div class="row-title">左侧栏 CDP 宿主挂载状态</div>
+                  <div id="cdp-detail" class="row-desc">检测中…</div>
+                </div>
+                <span id="cdp-pill" class="status-pill">检查中</span>
+              </div>
+              <div class="row-item">
+                <div class="row-info">
+                  <div class="row-title">复制完整诊断信息</div>
+                  <div class="row-desc">包含版本、权限、工具档位、截帧指标与设置路径（不含屏幕内容或 Token）。</div>
+                </div>
+                <button type="button" id="btn-copy-diag" class="btn-secondary">复制诊断 JSON</button>
+              </div>
+            </div>
+          </section>
+
+          <!-- TAB 2: MCP Tool Profiles -->
+          <section id="tab-mcp" class="tab-panel hidden">
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <div class="card-title">工具精简档位</div>
+                  <div class="card-sub">默认剔除与 Antigravity 内置浏览器冲突的 12 个工具及废弃接口，显著节省每轮上下文 Token。修改后在 MCP 列表刷新即可同步工具面板。</div>
+                </div>
+              </div>
+              <div class="segmented" id="profile-segmented">
+                <button type="button" class="seg-btn" data-profile="minimal">
+                  <strong>极简省流</strong><span>16 工具 · -71%</span>
+                </button>
+                <button type="button" class="seg-btn active" data-profile="desktop">
+                  <strong>桌面精选 (推荐)</strong><span>33 工具 · -38%</span>
+                </button>
+                <button type="button" class="seg-btn" data-profile="full">
+                  <strong>上游全量</strong><span>63 工具 · 0%</span>
+                </button>
+              </div>
+              <div class="budget-bar-wrap">
+                <div class="budget-meta">
+                  <span id="budget-summary">当前已启用 -- / -- 个工具</span>
+                  <span id="budget-savings" class="mono">--</span>
+                </div>
+                <div class="budget-track"><div id="budget-fill" class="budget-fill" style="width: 60%"></div></div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <div class="card-title">单工具精细覆写</div>
+                  <div class="card-sub">可在所选档位基础上单独放行或屏蔽某个工具（自动写入共享 settings.json）。</div>
+                </div>
+                <div class="tool-filter-bar">
+                  <input type="search" id="tool-search" class="text-input" placeholder="搜索工具名（如 recording / browser / kill）…" />
+                  <button type="button" id="btn-clear-overrides" class="btn-ghost">清除覆写</button>
+                </div>
+              </div>
+              <div id="tool-groups" class="tool-groups">
+                <div class="empty-note">正在读取上游工具清单…</div>
+              </div>
+            </div>
+          </section>
+
+          <!-- TAB 3: Live Preview Performance -->
+          <section id="tab-preview" class="tab-panel hidden">
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <div class="card-title">实时围观流与画质设置</div>
+                  <div class="card-sub">控制右侧栏与独立大窗的默认帧率、编码格式与分辨率上限（抓拍 📷 始终按需拉取无损 PNG）。</div>
+                </div>
+              </div>
+              <div class="row-item">
+                <div class="row-info">
+                  <div class="row-title">默认刷新帧率</div>
+                  <div class="row-desc">静止画面会自动走 304 去重零传输；较高帧率适合观察快速连续动作。</div>
+                </div>
+                <select id="set-fps" class="select-field">
+                  <option value="1">1 fps（超省电）</option>
+                  <option value="2">2 fps</option>
+                  <option value="3">3 fps（推荐均衡）</option>
+                  <option value="6">6 fps（流畅）</option>
+                  <option value="10">10 fps（高刷）</option>
+                </select>
+              </div>
+              <div class="row-item">
+                <div class="row-info">
+                  <div class="row-title">实时流图像编码</div>
+                  <div class="row-desc">JPEG 单帧体积比 PNG 小约 3.5–4.3 倍，画质几乎无损；旧版驱动会自动回退 PNG。</div>
+                </div>
+                <select id="set-format" class="select-field">
+                  <option value="jpeg">JPEG（极速低延迟）</option>
+                  <option value="png">PNG（全流程无损）</option>
+                </select>
+              </div>
+              <div class="row-item">
+                <div class="row-info">
+                  <div class="row-title">JPEG 压缩质量</div>
+                  <div class="row-desc">数值越高文字越锐利，推荐 80–88。</div>
+                </div>
+                <div class="range-wrap">
+                  <input type="range" id="set-quality" min="50" max="95" step="1" />
+                  <span id="set-quality-val" class="mono range-val">82</span>
+                </div>
+              </div>
+              <div class="row-item">
+                <div class="row-info">
+                  <div class="row-title">侧栏缩略分辨率上限（长边 px）</div>
+                  <div class="row-desc">右侧栏小窗模式下的最大截帧尺寸。</div>
+                </div>
+                <select id="set-compact-dim" class="select-field">
+                  <option value="480">480 px（极省流）</option>
+                  <option value="680">680 px（推荐）</option>
+                  <option value="960">960 px（高清）</option>
+                  <option value="1280">1280 px（超清）</option>
+                </select>
+              </div>
+              <div class="row-item">
+                <div class="row-info">
+                  <div class="row-title">放大灯箱 / 独立大窗分辨率（长边 px）</div>
+                  <div class="row-desc">点击放大或弹出独立大窗时自动升清到此尺寸。</div>
+                </div>
+                <select id="set-expanded-dim" class="select-field">
+                  <option value="1280">1280 px</option>
+                  <option value="1600">1600 px（推荐 HD）</option>
+                  <option value="1920">1920 px（Full HD）</option>
+                  <option value="2560">2560 px（2.5K 原生级）</option>
+                </select>
+              </div>
+              <div class="row-item">
+                <div class="row-info">
+                  <div class="row-title">默认开启「自动跟随」</div>
+                  <div class="row-desc">优先自动锁定虚拟屏幕内的窗口，其次跟踪活跃后台窗口。</div>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="set-autofollow" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+            </div>
+          </section>
+
+          <!-- TAB 4: Virtual Display & Host Integration -->
+          <section id="tab-host" class="tab-panel hidden">
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <div class="card-title">macOS 虚拟屏幕（agent_display）默认参数</div>
+                  <div class="card-sub">在右侧栏一键「建虚拟屏」时使用的默认分辨率与名称。</div>
+                </div>
+              </div>
+              <div class="row-item">
+                <div class="row-info">
+                  <div class="row-title">默认分辨率预设</div>
+                  <div class="row-desc">虚拟屏按 1:1 像素渲染，1280×800 兼顾清晰度与单帧速度。</div>
+                </div>
+                <select id="set-vdisp-preset" class="select-field">
+                  <option value="1280x800">1280 × 800（默认推荐）</option>
+                  <option value="1440x900">1440 × 900（MacBook 比例）</option>
+                  <option value="1920x1080">1920 × 1080（1080p 大屏）</option>
+                </select>
+              </div>
+              <div class="row-item">
+                <div class="row-info">
+                  <div class="row-title">虚拟显示器名称</div>
+                  <div class="row-desc">会显示在 macOS「系统设置 → 显示器」中。</div>
+                </div>
+                <input type="text" id="set-vdisp-name" class="text-input input-narrow" maxlength="64" placeholder="Agent Desktop" />
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <div class="card-title">Antigravity 宿主集成与高级设置</div>
+                  <div class="card-sub">控制左侧栏原生入口与自定义驱动二进制路径。</div>
+                </div>
+              </div>
+              <div class="row-item">
+                <div class="row-info">
+                  <div class="row-title">在 Antigravity 左侧栏显示「Computer Use」入口</div>
+                  <div class="row-desc">复用本地 CDP 调试端口在左侧栏挂载独立大屏设置入口（与 Powertools 零冲突；关闭后立刻移除）。</div>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="set-left-sidebar" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+              <div class="row-item">
+                <div class="row-info">
+                  <div class="row-title">自定义 cua-driver 路径（可选）</div>
+                  <div class="row-desc">留空则自动探测 ~/.local/bin/cua-driver、/Applications/CuaDriver.app 与 PATH。</div>
+                </div>
+                <div class="inline-form">
+                  <input type="text" id="set-driver-path" class="text-input input-wide" placeholder="留空自动探测" />
+                  <button type="button" id="btn-save-path" class="btn-secondary">应用</button>
+                </div>
+              </div>
+              <div class="row-item">
+                <div class="row-info">
+                  <div class="row-title">恢复全部默认设置</div>
+                  <div id="settings-path-hint" class="row-desc">配置文件：~/.gemini/antigravity/plugin_data/agy-computer-use/settings.json</div>
+                </div>
+                <button type="button" id="btn-reset-all" class="btn-danger">恢复默认</button>
+              </div>
+            </div>
+          </section>
+        </div>
+      </main>
+    </div>
+
+    <div id="toast" class="toast hidden" role="status"></div>
+    <script defer src="/assets/settings.js"></script>
+  </body>
+</html>

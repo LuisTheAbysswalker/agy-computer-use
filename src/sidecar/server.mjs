@@ -3,9 +3,11 @@
 import { createServer } from 'node:http';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHostSidebarInjector } from '../cdp/injector.mjs';
 import { CuaError, CuaMcpBridge, extractStructuredContent } from '../cua/bridge.mjs';
 import { FrameCaptureService } from '../cua/capture.mjs';
 import { DiscoveryService } from '../cua/discovery.mjs';
+import { DESKTOP_CORE_TOOLS, MINIMAL_TOOLS, createToolPolicy } from '../mcp/profiles.mjs';
 import {
   DEFAULT_COMPACT_DIMENSION,
   DEFAULT_JPEG_QUALITY,
@@ -16,6 +18,7 @@ import {
   PLUGIN_VERSION,
   SESSION_LABEL,
 } from '../shared/constants.mjs';
+import { DEFAULT_SETTINGS, createSettingsStore } from '../shared/settings.mjs';
 import {
   ADMIN_PAGE_COOKIE,
   VIEWER_PAGE_COOKIE,
@@ -44,6 +47,8 @@ const STATIC_ALLOWLIST = new Map([
   ['/assets/styles.css', { path: join(UI_DIR, 'styles.css'), contentType: 'text/css; charset=utf-8' }],
   ['/assets/viewport.js', { path: join(UI_DIR, 'viewport.js'), contentType: 'application/javascript; charset=utf-8' }],
   ['/assets/app.js', { path: join(UI_DIR, 'app.js'), contentType: 'application/javascript; charset=utf-8' }],
+  ['/assets/settings.css', { path: join(UI_DIR, 'settings.css'), contentType: 'text/css; charset=utf-8' }],
+  ['/assets/settings.js', { path: join(UI_DIR, 'settings.js'), contentType: 'application/javascript; charset=utf-8' }],
   ['/assets/logo.svg', { path: join(ASSETS_DIR, 'logo.svg'), contentType: 'image/svg+xml' }],
   ['/assets/logo.png', { path: join(ASSETS_DIR, 'logo.png'), contentType: 'image/png' }],
 ]);
@@ -62,12 +67,15 @@ function computeVirtualDisplayFrame(win, targetDisplay) {
 export async function createLivePaneServer(options = {}) {
   const env = options.env || process.env;
   const fileCache = new FileCache();
+  const settingsStore = options.settingsStore || createSettingsStore();
   let capture = null;
 
+  const initialSettings = settingsStore.get();
   const bridge =
     options.bridge ||
     new CuaMcpBridge({
       ...(options.bridgeOptions || {}),
+      binaryPath: options.bridgeOptions?.binaryPath || initialSettings.customDriverPath || null,
       onDisconnect: () => {
         capture?.clearCache();
       },
@@ -92,7 +100,41 @@ export async function createLivePaneServer(options = {}) {
   // Track virtual displays created by this sidecar so we clean them up on shutdown.
   const ownedDisplayIds = new Set();
   let actualOrigin = 'http://127.0.0.1:0';
+  let actualPort = 0;
   let closingPromise = null;
+  let toolsCatalogCache = { tools: [], fetchedAt: 0 };
+
+  const hostInjector =
+    options.hostInjector ||
+    (options.enableHostInjector === true
+      ? createHostSidebarInjector({
+          enabled: initialSettings.leftSidebarEntry,
+          getServerInfo: () => ({ port: actualPort, adminToken: auth.adminToken }),
+        })
+      : null);
+
+  async function getToolsCatalog({ force = false } = {}) {
+    const now = Date.now();
+    if (!force && toolsCatalogCache.tools.length > 0 && now - toolsCatalogCache.fetchedAt < 30_000) {
+      return toolsCatalogCache.tools;
+    }
+    if (typeof bridge.listTools !== 'function') {
+      return toolsCatalogCache.tools;
+    }
+    try {
+      const rawTools = await bridge.listTools({ timeoutMs: 4_000 });
+      const catalog = rawTools
+        .filter((t) => t && typeof t.name === 'string')
+        .map((t) => ({
+          name: t.name,
+          bytes: Buffer.byteLength(JSON.stringify(t)),
+        }));
+      toolsCatalogCache = { tools: catalog, fetchedAt: now };
+      return catalog;
+    } catch {
+      return toolsCatalogCache.tools;
+    }
+  }
 
   function reconcileOwnedDisplays(displays, displaysKnown = true) {
     if (!displaysKnown || !Array.isArray(displays) || ownedDisplayIds.size === 0) return;
@@ -285,6 +327,80 @@ export async function createLivePaneServer(options = {}) {
       return;
     }
 
+    if (pathname === '/api/settings') {
+      const body = await readJsonBody(req);
+      const prev = settingsStore.get();
+      const next = settingsStore.update(body);
+      if (prev.customDriverPath !== next.customDriverPath && typeof bridge.setCustomBinaryPath === 'function') {
+        bridge.setCustomBinaryPath(next.customDriverPath);
+        discovery.invalidate();
+        capture.clearCache();
+        toolsCatalogCache = { tools: [], fetchedAt: 0 };
+      }
+      if (prev.leftSidebarEntry !== next.leftSidebarEntry && hostInjector) {
+        await hostInjector.setEnabled(next.leftSidebarEntry);
+      }
+      sendJson(res, 200, { ok: true, settings: next });
+      return;
+    }
+
+    if (pathname === '/api/settings/reset') {
+      const next = settingsStore.reset();
+      if (typeof bridge.setCustomBinaryPath === 'function') {
+        bridge.setCustomBinaryPath(next.customDriverPath);
+      }
+      if (hostInjector) {
+        await hostInjector.setEnabled(next.leftSidebarEntry);
+      }
+      discovery.invalidate();
+      sendJson(res, 200, { ok: true, settings: next });
+      return;
+    }
+
+    if (pathname === '/api/telemetry') {
+      const body = await readJsonBody(req);
+      if (typeof body.enabled !== 'boolean') {
+        throw new CuaError('INVALID_ARGUMENT', 'enabled must be a boolean');
+      }
+      if (typeof bridge.runCli !== 'function') {
+        throw new CuaError('UNSUPPORTED', 'CLI runner unavailable');
+      }
+      const resCli = await bridge.runCli(['telemetry', body.enabled ? 'enable' : 'disable']);
+      sendJson(res, 200, { ok: true, enabled: body.enabled, output: resCli.stdout });
+      return;
+    }
+
+    if (pathname === '/api/permissions/grant') {
+      if (process.platform !== 'darwin' && !options.allowNonMacDisplay) {
+        sendJson(res, 400, {
+          ok: false,
+          code: 'UNSUPPORTED_PLATFORM',
+          error: 'Permissions grant guide is macOS only',
+        });
+        return;
+      }
+      if (typeof bridge.launchPermissionsGrant !== 'function') {
+        throw new CuaError('UNSUPPORTED', 'Permission grant launcher unavailable');
+      }
+      const resLaunch = bridge.launchPermissionsGrant();
+      sendJson(res, 200, { ok: true, ...resLaunch });
+      return;
+    }
+
+    if (pathname === '/api/host/open-settings') {
+      if (hostInjector) {
+        const resOpen = await hostInjector.openSettingsInHost();
+        if (resOpen.opened) {
+          sendJson(res, 200, { ok: true, openedInHost: true });
+          return;
+        }
+      }
+      const settingsUrl = `${actualOrigin}/settings?token=${encodeURIComponent(auth.adminToken)}`;
+      const launch = popoutLauncher(settingsUrl, { width: 980, height: 700 });
+      sendJson(res, 200, { ok: true, openedInHost: false, ...launch });
+      return;
+    }
+
     sendJson(res, 404, { ok: false, error: 'Not found' });
   }
 
@@ -320,6 +436,36 @@ export async function createLivePaneServer(options = {}) {
             displayName: PLUGIN_DISPLAY_NAME,
             version: PLUGIN_VERSION,
             token: exposedToken,
+            platform: process.platform,
+            origin: actualOrigin,
+          },
+        });
+        const extraHeaders = authenticatedAdmin
+          ? { 'Set-Cookie': buildPageSessionCookie(ADMIN_PAGE_COOKIE, auth.adminToken, '/') }
+          : {};
+        sendHtml(res, html, extraHeaders);
+        return;
+      }
+
+      // Full-Width Settings & Diagnostics Page (requires admin token or HttpOnly reload cookie)
+      if (method === 'GET' && pathname === '/settings') {
+        const authenticatedAdmin = auth.isAdmin(req, url) || auth.hasAdminPageCookie(req);
+        if (auth.hasHostToken && !authenticatedAdmin) {
+          res.writeHead(401, {
+            'Content-Type': 'text/plain; charset=utf-8',
+            'Referrer-Policy': 'no-referrer',
+          });
+          res.end('Unauthorized settings token');
+          return;
+        }
+        const html = renderHtmlPage(fileCache, join(UI_DIR, 'settings.html'), {
+          hostPreload: '',
+          bootPayload: {
+            mode: 'settings',
+            pluginId: PLUGIN_ID,
+            displayName: PLUGIN_DISPLAY_NAME,
+            version: PLUGIN_VERSION,
+            token: auth.adminToken,
             platform: process.platform,
             origin: actualOrigin,
           },
@@ -379,6 +525,65 @@ export async function createLivePaneServer(options = {}) {
             bridge: bridge.getStatus(),
             captureStats: capture.getStats(),
             ownedDisplayIds: [...ownedDisplayIds],
+          });
+          return;
+        }
+
+        if (method === 'GET' && pathname === '/api/settings') {
+          const current = settingsStore.get();
+          const toolsCatalog = await getToolsCatalog();
+          sendJson(res, 200, {
+            ok: true,
+            settings: current,
+            defaults: DEFAULT_SETTINGS,
+            profileSets: {
+              desktop: [...DESKTOP_CORE_TOOLS],
+              minimal: [...MINIMAL_TOOLS],
+            },
+            toolsCatalog,
+          });
+          return;
+        }
+
+        if (method === 'GET' && pathname === '/api/diagnostics') {
+          const current = settingsStore.get();
+          const [snapRes, catalog, telemetryRes, versionRes] = await Promise.all([
+            discovery.getSnapshot().catch(() => null),
+            getToolsCatalog(),
+            typeof bridge.runCli === 'function'
+              ? bridge.runCli(['telemetry', 'status'], { timeoutMs: 2_500 }).catch(() => null)
+              : Promise.resolve(null),
+            typeof bridge.runCli === 'function'
+              ? bridge.runCli(['--version'], { timeoutMs: 2_500 }).catch(() => null)
+              : Promise.resolve(null),
+          ]);
+          const policy = createToolPolicy({
+            profile: current.toolProfile,
+            extraTools: current.extraTools,
+            disableTools: current.disableTools,
+            env,
+          });
+          const enabledCount = catalog.filter((t) => policy.isAllowed(t.name)).length;
+          const teleOut = String(telemetryRes?.stdout || '').toLowerCase();
+          const telemetryEnabled = telemetryRes
+            ? /\benabled\b/.test(teleOut) && !/\bdisabled\b/.test(teleOut)
+            : null;
+          sendJson(res, 200, {
+            ok: true,
+            version: PLUGIN_VERSION,
+            platform: process.platform,
+            settingsPath: settingsStore.filePath,
+            cliVersion: versionRes?.stdout || null,
+            telemetryEnabled,
+            bridge: bridge.getStatus(),
+            permissions: snapRes?.permissions || null,
+            captureStats: capture.getStats(),
+            cdp: hostInjector ? hostInjector.getStatus() : { enabled: current.leftSidebarEntry, mounted: false },
+            policySummary: {
+              profile: policy.profile,
+              enabledCount,
+              totalCount: catalog.length,
+            },
           });
           return;
         }
@@ -480,13 +685,21 @@ export async function createLivePaneServer(options = {}) {
       });
     });
     const addr = server.address();
-    const port = addr && typeof addr === 'object' ? addr.port : listenPort;
-    actualOrigin = `http://127.0.0.1:${port}`;
+    actualPort = addr && typeof addr === 'object' ? addr.port : listenPort;
+    actualOrigin = `http://127.0.0.1:${actualPort}`;
+    hostInjector?.start();
   }
 
   function close() {
     if (closingPromise) return closingPromise;
     closingPromise = (async () => {
+      if (hostInjector) {
+        try {
+          await hostInjector.stop();
+        } catch {
+          // Best-effort CDP cleanup.
+        }
+      }
       for (const displayId of [...ownedDisplayIds]) {
         try {
           await bridge.callTool(
@@ -516,11 +729,14 @@ export async function createLivePaneServer(options = {}) {
   return {
     server,
     origin: actualOrigin,
+    port: actualPort,
     adminToken: auth.adminToken,
     viewerToken: auth.viewerToken,
     bridge,
     discovery,
     capture,
+    settingsStore,
+    hostInjector,
     ownedDisplayIds,
     close,
   };

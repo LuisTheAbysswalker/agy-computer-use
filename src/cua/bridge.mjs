@@ -74,10 +74,59 @@ export class CuaMcpBridge {
   }
 
   getBinaryPath() {
+    if (this.#explicitBinaryPath) {
+      return this.#explicitBinaryPath;
+    }
     if (!this.#binaryPath) {
       this.#binaryPath = this.#resolveBinary();
     }
     return this.#binaryPath;
+  }
+
+  setCustomBinaryPath(nextPath = '') {
+    const cleaned = String(nextPath || '').trim() || null;
+    if (cleaned === this.#explicitBinaryPath) return;
+    this.#explicitBinaryPath = cleaned;
+    this.#binaryPath = cleaned;
+    this.#consecutiveFailures = 0;
+    this.#nextReconnectAt = 0;
+    this.#cleanupProcess();
+  }
+
+  async listTools({ timeoutMs = this.#callTimeoutMs } = {}) {
+    await this.ensureConnected();
+    const res = await this.#sendRaw('tools/list', {}, timeoutMs);
+    return Array.isArray(res?.tools) ? res.tools : [];
+  }
+
+  async runCli(args, { timeoutMs = 6_000 } = {}) {
+    const binaryPath = this.getBinaryPath();
+    if (!binaryPath) {
+      throw new CuaError('BINARY_MISSING', 'cua-driver binary not found');
+    }
+    const { stdout, stderr } = await this.#execFileFn(binaryPath, args, {
+      timeout: timeoutMs,
+      windowsHide: true,
+    });
+    return {
+      stdout: String(stdout || '').trim(),
+      stderr: String(stderr || '').trim(),
+    };
+  }
+
+  launchPermissionsGrant() {
+    const binaryPath = this.getBinaryPath();
+    if (!binaryPath) {
+      throw new CuaError('BINARY_MISSING', 'cua-driver binary not found');
+    }
+    const child = this.#spawnFn(binaryPath, ['permissions', 'grant'], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    child.on?.('error', () => {});
+    child.unref?.();
+    return { launched: true };
   }
 
   getStatus() {

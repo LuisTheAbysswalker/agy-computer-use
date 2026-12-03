@@ -51,6 +51,9 @@ export function isAllowedOrigin(originHeader) {
   if (originHeader === undefined || originHeader === '') return true;
   const trimmed = String(originHeader).trim();
   if (trimmed === 'null') return true;
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith('plugin://agy-computer-use--live_pane-')) return true;
+  if (lower.startsWith('vscode-webview://')) return true;
   try {
     const parsed = new URL(trimmed);
     const isHttp = parsed.protocol === 'http:' || parsed.protocol === 'https:';

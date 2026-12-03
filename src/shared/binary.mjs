@@ -25,10 +25,15 @@ export function resolveCuaDriverBinary({
   env = process.env,
   home = homedir(),
   platform = process.platform,
+  customPath = '',
   checkExecutable = isExecutableFile,
 } = {}) {
   const exeName = platform === 'win32' ? 'cua-driver.exe' : 'cua-driver';
   const candidates = [];
+
+  if (customPath && String(customPath).trim()) {
+    candidates.push(String(customPath).trim());
+  }
 
   if (env.CUA_DRIVER_PATH && env.CUA_DRIVER_PATH.trim()) {
     candidates.push(env.CUA_DRIVER_PATH.trim());
