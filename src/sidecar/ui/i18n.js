@@ -624,11 +624,15 @@
   };
 
   let currentPref = 'auto';
+  let hostLangHint = '';
   let activeLang = 'zh-CN';
   const listeners = new Set();
 
   function detectSystemLang() {
     try {
+      if (hostLangHint) {
+        return /^zh\b/i.test(hostLangHint) ? 'zh-CN' : 'en';
+      }
       const qsLang = new URLSearchParams(window.location.search).get('lang');
       const raw = qsLang || navigator.language || 'en';
       return /^zh\b/i.test(raw) ? 'zh-CN' : 'en';
@@ -674,6 +678,16 @@
     });
   }
 
+  function notifyListeners() {
+    listeners.forEach((fn) => {
+      try {
+        fn(activeLang, currentPref);
+      } catch {
+        // Ignore subscriber errors.
+      }
+    });
+  }
+
   function setLang(pref) {
     const nextPref = pref === 'zh-CN' || pref === 'en' ? pref : 'auto';
     const nextLang = resolveLang(nextPref);
@@ -681,14 +695,21 @@
     currentPref = nextPref;
     activeLang = nextLang;
     applyDom();
-    if (changed) {
-      listeners.forEach((fn) => {
-        try {
-          fn(activeLang, currentPref);
-        } catch {
-          // Ignore subscriber errors.
-        }
-      });
+    if (changed) notifyListeners();
+    return activeLang;
+  }
+
+  function setHostLang(lang) {
+    const nextHint = typeof lang === 'string' ? lang.trim() : '';
+    if (nextHint === hostLangHint) return activeLang;
+    hostLangHint = nextHint;
+    if (currentPref === 'auto') {
+      const nextLang = resolveLang('auto');
+      if (nextLang !== activeLang) {
+        activeLang = nextLang;
+        applyDom();
+        notifyListeners();
+      }
     }
     return activeLang;
   }
@@ -707,7 +728,16 @@
     return () => listeners.delete(fn);
   }
 
-  // Initialize from server-injected boot payload immediately to prevent language flash.
+  // Receive instant host language pushes from Antigravity Hub script (e.g. when toggled in Powertools).
+  window.addEventListener('message', (ev) => {
+    if (ev.data && ev.data.type === 'agy-cu-host-lang' && typeof ev.data.lang === 'string') {
+      setHostLang(ev.data.lang);
+    }
+  });
+
+  // Initialize from URL ?lang= or server-injected boot payload immediately to prevent language flash.
+  const qsLangInit = new URLSearchParams(window.location.search).get('lang') || '';
+  hostLangHint = String(qsLangInit || window.__AGY_CU_BOOT__?.hostLanguage || '').trim();
   const bootPref = window.__AGY_CU_BOOT__?.language || 'auto';
   currentPref = bootPref === 'zh-CN' || bootPref === 'en' ? bootPref : 'auto';
   activeLang = resolveLang(currentPref);
@@ -716,6 +746,7 @@
   window.AgyCuI18n = {
     t,
     setLang,
+    setHostLang,
     applyDom,
     resolveLang,
     formatActionLabel,

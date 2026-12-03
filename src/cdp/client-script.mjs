@@ -1,7 +1,7 @@
 // Self-contained, namespaced DOM script injected into Antigravity's Hub renderer via CDP (`src/cdp/client-script.mjs`).
 // Zero React/router private-symbol monkey-patching — coexists cleanly with agy-powertools and host upgrades.
 
-const HOST_SCRIPT_REV = 4;
+const HOST_SCRIPT_REV = 6;
 
 // Monochrome Material-Symbols-style 16x16 desktop + pointer icon matching Antigravity's native sidebar aesthetic.
 const COMPACT_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true" style="flex-shrink:0"><path d="M340-140v-60h110v-80H180q-33 0-56.5-23.5T100-360v-380q0-33 23.5-56.5T180-820h600q33 0 56.5 23.5T860-740v380q0 33-23.5 56.5T780-280H510v80h110v60H340ZM180-340h600q8 0 14-6t6-14v-380q0-8-6-14t-14-6H180q-8 0-14 6t-6 14v380q0 8 6 14t14 6Zm210-310 215 112-86 24-28 86-101-222Z"/></svg>`;
@@ -46,6 +46,7 @@ export function buildHostClientScript({ port, token, version, pluginId = 'agy-co
     let mainHostEl = null;
     let mainHostOrigPosition = '';
     let lastPath = location.pathname + location.search;
+    let lastHostLang = '';
     let mutationRaf = 0;
     let pathTimer = null;
     let domObserver = null;
@@ -84,12 +85,58 @@ export function buildHostClientScript({ port, token, version, pluginId = 'agy-co
       } catch {}
     }
 
+    function isZhLang(lang) {
+      return String(lang || '').trim().toLowerCase().startsWith('zh');
+    }
+
     function detectHostLanguage() {
-      const customText = document.querySelector('a[href="/customizations"]')?.textContent || '';
-      if (/[\u4e00-\u9fff]/.test(customText)) return 'zh-CN';
+      // 1. Live Powertools localization runtime (updates immediately when toggled in Powertools)
+      const ptLive = globalThis.__agyLocalization?.language;
+      if (typeof ptLive === 'string' && ptLive.trim()) return ptLive.trim();
+      // 2. Persisted Powertools language key in localStorage
+      try {
+        const ptStored = localStorage.getItem('agy-powertools-language');
+        if (typeof ptStored === 'string' && ptStored.trim()) return ptStored.trim();
+      } catch {}
+      // 3. Visible Antigravity sidebar navigation label
+      const customText = (document.querySelector('a[href="/customizations"]')?.textContent || '').trim();
+      if (customText) {
+        if (/[\\u4e00-\\u9fff]/.test(customText)) return 'zh-CN';
+        if (/^[A-Za-z\\s-]+$/.test(customText)) return 'en';
+      }
+      // 4. Browser / OS fallback
       const nav = navigator.language || (Array.isArray(navigator.languages) ? navigator.languages[0] : '') || '';
       if (nav) return nav;
       return document.documentElement.lang || 'en';
+    }
+
+    function pushLangToIframe(langOverride) {
+      const lang = langOverride || detectHostLanguage();
+      lastHostLang = lang;
+      if (navBtn) {
+        navBtn.title = isZhLang(lang) ? 'AGY Computer Use 设置与诊断' : 'AGY Computer Use Settings & Diagnostics';
+      }
+      const msg = { type: 'agy-cu-host-lang', lang };
+      const targets = new Set();
+      if (iframeEl && iframeEl.contentWindow) targets.add(iframeEl.contentWindow);
+      document.querySelectorAll('iframe').forEach((f) => {
+        const src = String(f.getAttribute('src') || '');
+        if (src.includes(CFG.pluginId + '--' + CFG.sidecarId) && f.contentWindow) {
+          targets.add(f.contentWindow);
+        }
+      });
+      targets.forEach((win) => {
+        try {
+          win.postMessage(msg, '*');
+        } catch {}
+      });
+    }
+
+    function syncHostLanguageIfChanged() {
+      const curLang = detectHostLanguage();
+      if (curLang && curLang !== lastHostLang) {
+        pushLangToIframe(curLang);
+      }
     }
 
     function resolveSettingsIframeUrl() {
@@ -185,8 +232,9 @@ export function buildHostClientScript({ port, token, version, pluginId = 'agy-co
       navBtn = document.createElement('button');
       navBtn.type = 'button';
       navBtn.dataset.agyCuNav = 'settings';
-      const isZh = /^zh\b/i.test(detectHostLanguage());
-      navBtn.title = isZh ? 'AGY Computer Use 设置与诊断' : 'AGY Computer Use Settings & Diagnostics';
+      navBtn.title = isZhLang(detectHostLanguage())
+        ? 'AGY Computer Use 设置与诊断'
+        : 'AGY Computer Use Settings & Diagnostics';
       navBtn.className =
         'flex w-full items-center justify-start h-8 min-w-0 gap-1.5 px-2 py-1 rounded-lg text-secondary-foreground hover:bg-sidebar-muted hover:text-foreground transition-colors duration-150 cursor-pointer border-0 bg-transparent';
       navBtn.innerHTML = CFG.iconSvg + '<span data-agy-cu-label="1" class="truncate">Computer Use</span>';
@@ -221,6 +269,7 @@ export function buildHostClientScript({ port, token, version, pluginId = 'agy-co
         overlayOpen = true;
         updateNavButtonState();
         pushThemeToIframe();
+        pushLangToIframe();
         return true;
       }
 
@@ -245,7 +294,11 @@ export function buildHostClientScript({ port, token, version, pluginId = 'agy-co
       iframeEl.style.cssText = 'width:100%;height:100%;border:0;display:block;background:var(--background,#111319);';
       iframeEl.addEventListener('load', () => {
         pushThemeToIframe();
-        setTimeout(pushThemeToIframe, 120);
+        pushLangToIframe();
+        setTimeout(() => {
+          pushThemeToIframe();
+          pushLangToIframe();
+        }, 120);
       });
 
       overlayEl.appendChild(iframeEl);
@@ -310,6 +363,7 @@ export function buildHostClientScript({ port, token, version, pluginId = 'agy-co
       mutationRaf = requestAnimationFrame(() => {
         mutationRaf = 0;
         ensureNavMounted();
+        syncHostLanguageIfChanged();
       });
     }
 
@@ -336,9 +390,11 @@ export function buildHostClientScript({ port, token, version, pluginId = 'agy-co
         lastPath = cur;
         if (overlayOpen) closeSettings();
       }
+      syncHostLanguageIfChanged();
     }, 350);
 
     const mountedNow = ensureNavMounted();
+    pushLangToIframe();
 
     globalThis.__agyComputerUseHost = {
       rev: CFG.rev,

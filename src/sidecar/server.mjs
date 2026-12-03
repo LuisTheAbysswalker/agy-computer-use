@@ -20,7 +20,7 @@ import {
   PLUGIN_VERSION,
   SESSION_LABEL,
 } from '../shared/constants.mjs';
-import { DEFAULT_SETTINGS, createSettingsStore } from '../shared/settings.mjs';
+import { DEFAULT_SETTINGS, createSettingsStore, detectAntigravityHostLanguage } from '../shared/settings.mjs';
 import {
   ADMIN_PAGE_COOKIE,
   VIEWER_PAGE_COOKIE,
@@ -135,6 +135,11 @@ export async function createLivePaneServer(options = {}) {
 
   let passivePipTimer = null;
   let passivePipChecking = false;
+
+  const detectHostLang =
+    typeof options.detectHostLanguage === 'function'
+      ? options.detectHostLanguage
+      : () => detectAntigravityHostLanguage({ env });
 
   function getPipStatus() {
     if (pipManager) return pipManager.getStatus();
@@ -600,6 +605,7 @@ export async function createLivePaneServer(options = {}) {
             platform: process.platform,
             origin: actualOrigin,
             language: settingsStore.get().language,
+            hostLanguage: detectHostLang(),
           },
         });
         const extraHeaders = authenticatedAdmin
@@ -631,6 +637,7 @@ export async function createLivePaneServer(options = {}) {
             platform: process.platform,
             origin: actualOrigin,
             language: settingsStore.get().language,
+            hostLanguage: detectHostLang(),
           },
         });
         const extraHeaders = authenticatedAdmin
@@ -662,6 +669,7 @@ export async function createLivePaneServer(options = {}) {
             platform: process.platform,
             origin: actualOrigin,
             language: settingsStore.get().language,
+            hostLanguage: detectHostLang(),
             initialPid: Number(url.searchParams.get('pid')) || null,
             initialWindowId: Number(url.searchParams.get('window_id')) || null,
           },
@@ -696,6 +704,7 @@ export async function createLivePaneServer(options = {}) {
             platform: process.platform,
             origin: actualOrigin,
             language: settingsStore.get().language,
+            hostLanguage: detectHostLang(),
             initialPid: Number(url.searchParams.get('pid')) || null,
             initialWindowId: Number(url.searchParams.get('window_id')) || null,
           },
@@ -732,6 +741,7 @@ export async function createLivePaneServer(options = {}) {
           sendJson(res, 200, {
             ok: true,
             settings: current,
+            hostLanguage: detectHostLang(),
             defaults: DEFAULT_SETTINGS,
             profileSets: {
               desktop: [...DESKTOP_CORE_TOOLS],
@@ -797,6 +807,7 @@ export async function createLivePaneServer(options = {}) {
             captureStats: capture.getStats(),
             pip: getPipStatus(),
             language: settingsStore.get().language,
+            hostLanguage: detectHostLang(),
           });
           return;
         }

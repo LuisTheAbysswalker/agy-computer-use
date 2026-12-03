@@ -421,6 +421,9 @@
       const diagData = await diagRes.json();
 
       if (setData.ok) {
+        if (typeof setData.hostLanguage === 'string' && setData.hostLanguage) {
+          I18N?.setHostLang(setData.hostLanguage);
+        }
         state.settings = setData.settings;
         state.defaults = setData.defaults;
         state.toolsCatalog = setData.toolsCatalog || [];
@@ -692,6 +695,19 @@
       }
     });
   }
+
+  let renderingLang = false;
+  I18N?.onChange(() => {
+    if (renderingLang) return;
+    renderingLang = true;
+    try {
+      updateSectionHeader();
+      if (state.settings) renderToolsSection();
+      if (state.diagnostics) renderDiagnostics();
+    } finally {
+      renderingLang = false;
+    }
+  });
 
   I18N?.applyDom();
   updateSectionHeader();

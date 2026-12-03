@@ -73,6 +73,46 @@ export function resolveSettingsPath(options = {}) {
   return join(resolvePluginDataDir(options), 'settings.json');
 }
 
+let cachedPtLang = { path: '', mtimeMs: -1, value: '' };
+
+/**
+ * Read-only detection of Antigravity host UI language when agy-powertools localization is installed.
+ * Cached by file mtime so polling endpoints incur zero extra JSON parsing overhead.
+ */
+export function detectAntigravityHostLanguage({
+  home = homedir(),
+  env = process.env,
+  powertoolsSettingsPath = null,
+} = {}) {
+  const appDataDir =
+    (env.ANTIGRAVITY_APP_DATA_DIR && env.ANTIGRAVITY_APP_DATA_DIR.trim()) ||
+    join(home, '.gemini', 'antigravity');
+  const filePath =
+    powertoolsSettingsPath ||
+    (env.AGY_POWERTOOLS_SETTINGS_PATH && env.AGY_POWERTOOLS_SETTINGS_PATH.trim()) ||
+    join(appDataDir, 'plugin_data', 'agy-powertools', 'settings.json');
+  try {
+    if (!existsSync(filePath)) return '';
+    const st = statSync(filePath);
+    if (cachedPtLang.path === filePath && cachedPtLang.mtimeMs === st.mtimeMs) {
+      return cachedPtLang.value;
+    }
+    const raw = JSON.parse(readFileSync(filePath, 'utf8'));
+    let value = '';
+    if (raw && typeof raw === 'object') {
+      if (raw.enabled === false) {
+        value = 'en';
+      } else if (typeof raw.language === 'string' && raw.language.trim()) {
+        value = raw.language.trim();
+      }
+    }
+    cachedPtLang = { path: filePath, mtimeMs: st.mtimeMs, value };
+    return value;
+  } catch {
+    return '';
+  }
+}
+
 function clampInt(val, min, max, fallback) {
   const n = Number(val);
   if (!Number.isFinite(n)) return fallback;

@@ -7,7 +7,12 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { createHostSidebarInjector, isHubTarget, readCdpPort } from '../src/cdp/injector.mjs';
 import { createMcpFilterProxy } from '../src/mcp/proxy.mjs';
-import { createSettingsStore, DEFAULT_SETTINGS, sanitizeSettings } from '../src/shared/settings.mjs';
+import {
+  DEFAULT_SETTINGS,
+  createSettingsStore,
+  detectAntigravityHostLanguage,
+  sanitizeSettings,
+} from '../src/shared/settings.mjs';
 import { isAllowedOrigin } from '../src/sidecar/auth.mjs';
 import { createLivePaneServer } from '../src/sidecar/server.mjs';
 
@@ -437,6 +442,20 @@ test('settings language sanitization and clean UI without trycua/cua noise', asy
     } finally {
       await srv.close();
     }
+
+    // Powertools host language auto-sync detection
+    const ptPath = join(dir, 'pt-settings.json');
+    assert.equal(detectAntigravityHostLanguage({ powertoolsSettingsPath: ptPath }), '');
+    writeFileSync(ptPath, JSON.stringify({ enabled: true, language: 'en' }), 'utf8');
+    assert.equal(detectAntigravityHostLanguage({ powertoolsSettingsPath: ptPath }), 'en');
+    // Touch mtime / change content to zh-CN
+    await new Promise((r) => setTimeout(r, 15));
+    writeFileSync(ptPath, JSON.stringify({ enabled: true, language: 'zh-CN' }), 'utf8');
+    assert.equal(detectAntigravityHostLanguage({ powertoolsSettingsPath: ptPath }), 'zh-CN');
+    // Disabled Powertools -> Antigravity falls back to native English
+    await new Promise((r) => setTimeout(r, 15));
+    writeFileSync(ptPath, JSON.stringify({ enabled: false, language: 'zh-CN' }), 'utf8');
+    assert.equal(detectAntigravityHostLanguage({ powertoolsSettingsPath: ptPath }), 'en');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

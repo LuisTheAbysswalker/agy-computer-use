@@ -189,9 +189,11 @@
       if (!res.ok) return;
       const data = await res.json();
       if (!data.ok) return;
+      if (typeof data.hostLanguage === 'string') {
+        I18N?.setHostLang(data.hostLanguage);
+      }
       if (data.language && I18N && data.language !== I18N.pref) {
         I18N.setLang(data.language);
-        updateHintText();
       }
 
       const pipSt = data.pip || {};
@@ -440,6 +442,10 @@
   };
 
   I18N?.applyDom();
+  I18N?.onChange(() => {
+    updateHintText();
+    updateLabel();
+  });
   wire();
   syncSettings().then(() => pollState()).then(() => scheduleNextFrame(15));
   setInterval(() => {

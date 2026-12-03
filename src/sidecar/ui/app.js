@@ -396,6 +396,9 @@ async function pollState({ force = false } = {}) {
       return;
     }
 
+    if (typeof data.hostLanguage === 'string') {
+      I18N?.setHostLang(data.hostLanguage);
+    }
     if (data.language && I18N && data.language !== I18N.pref) {
       I18N.setLang(data.language);
     }
