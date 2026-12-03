@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Google Antigravity 一体化桌面操控插件 —— 基于开源 <a href="https://github.com/trycua/cua"><code>cua-driver</code>（<code>trycua/cua</code>）</a> 直接封装而成。</strong><br/>
-  零第三方 npm 依赖 · 精简去冗余 MCP 代理（省 38%–71% Schema）· 极速 JPEG 实时围观 + 无损 PNG 抓拍 · 侧栏内放大 + 独立高清大窗
+  零第三方 npm 依赖 · 精简去冗余 MCP 代理（省 38%–71% Schema）· 仿 Codex 自动置顶悬浮 PiP（默认开启）· 极简侧栏伴随视图与全宽设置页
 </p>
 
 <p align="center">
@@ -37,21 +37,18 @@
   - 字节级 NDJSON 帧解析（`src/shared/ndjson.mjs`），杜绝大帧字符串反复拷贝。
   - 档位外或非法工具调用直接在本地拦截；上游进程意外退出时自动拉起并透明重做 MCP `initialize` 握手；未安装驱动时优雅返回安装指引，不导致宿主崩溃循环。
 
-### 2. Codex 风格右侧栏实时围观小窗（`sidecars/live_pane` + `src/sidecar/`）
-- **零干扰实时截帧**：复用单条常驻 `cua-driver mcp` 管道，全程 `display_only: true` + `include_accessibility_tree: false`，不抢焦点，绝不破坏 Agent 的 `element_token` 快照。
-- **极速 JPEG 实时流 + 真高清放大 + 无损 PNG 抓拍**：
-  - 实时预览默认采用 JPEG 流（`q=82`，单帧体积比 PNG **缩小 3.5×–4.3×**），并自动向下兼容不支持扩展截图参数的旧版 `cua-driver`。
-  - 同步传递 `max_image_dimension` 突破全局 `1366px` 限制，放大视图与独立大窗呈现真正 `1600px` 锐利画质。
-  - 点击 **抓拍（`📷`）** 实时模式下按需拉取无损高清 **PNG**，暂停模式下精准保存当前定格画面。
-- **双层放大查看**：
-  1. **侧栏内交互放大灯箱**：单击小窗铺满侧栏并自动升清至 `1600px`，支持滚轮缩放、拖拽平移（`ResizeObserver` + `requestAnimationFrame` 合帧 HiDPI 渲染）、双击重置、`Esc` 退出。
-  2. **独立高清大窗**：点 `⤢` 或「独立大窗」弹出无边框监控窗，使用隔离的**只读 `viewerToken`**（加载后自动从地址栏清除并由 `HttpOnly; SameSite=Strict` 刷新 Cookie 维持重载可用，所有 `/api/*` 仍严格要求显式 Token Header 防 CSRF）。
-- **性能与安全工程**：
-  - **单飞请求合并 + 40 ms 微缓存**：侧栏与独立大窗并发或错峰看同一窗口共享单次截帧；
-  - **SHA-1 内容哈希去重（`304 Not Modified`）**：静止帧跳过图片传输、解码与 Canvas 重绘；
-  - **跨连接全局会话遥测与轻量控制栏**：通过 `cua-driver sessions --json` 实时展示包含 Agent 在内的全部活跃会话，差量更新窗口选择器（不打断下拉操作）、自动跟随虚拟屏/活跃后台窗口、一键建/收 macOS 虚拟屏与移入窗口、帧率切换（`1/3/6/10 fps`）、无损 PNG 抓拍、两段式防误触急停（`cua-driver revoke --all`）。
+### 2. 仿 Codex 自动弹出置顶悬浮 PiP 小窗（macOS 原生，默认开启）（`src/pip/`）
+- **原生非激活 `NSPanel` 浮窗**：使用 Swift + Cocoa + `WKWebView` 原生构建（首次自动编译并按哈希缓存）——无 Dock 图标（`.accessory`）、跨全屏/多桌面空间置顶（`.canJoinAllSpaces`），**绝不抢占当前键鼠焦点**。
+- **自动弹出 + 空闲自动收起**：内置 MCP 代理在 Agent 调用桌面操控工具时非阻塞通知 Sidecar，小窗即刻按目标应用横竖屏比例平滑弹出并展示当前操作状态；任务空闲后按设定秒数（默认 `8s`）淡出收起；手动点击 `✕` 关闭后本次任务内不再重复打扰。
+- **极简 Codex 交互**：无边框圆角毛玻璃画面，任意位置拖拽移动，双击平滑动画放大 ↔ 还原（放大后支持滚轮缩放与拖拽平移），仅在鼠标悬停时浮现 4 个极简控制按钮（放大 / 暂停 / 两段式急停 / 隐藏）。
+- **设置页默认开启（`autoPip: true`）**：可在设置页随时开关自动弹出、配置停靠角落（右上/右下/左上/左下）、小窗尺寸（紧凑/标准/大号）、自动收起延迟或一键弹出测试。
 
-### 3. 仿 Powertools 左侧栏全宽设置与诊断页（`src/cdp/` + `/settings`）
+### 3. 极简右侧栏伴随视图与高速低延迟流（`sidecars/live_pane` + `src/sidecar/`）
+- **极简 Codex 风格侧栏**：单行顶栏（状态指示 + 一键 **悬浮 PiP** 切换 + **`⚙`** 设置入口）+ 无框大占比实时画布（悬停浮现快捷按钮）+ 极简单行底栏（窗口选择含 `✦ 自动跟随`、macOS 虚拟屏一键建收、两段式急停）。
+- **零干扰极速实时流**：复用单条常驻 `cua-driver mcp` 管道，全程 `display_only: true` + `include_accessibility_tree: false`，默认 JPEG 流（`q=82`，单帧体积比 PNG **缩小 3.5×–4.3×**），配合单飞 + 40 ms 微缓存合并、SHA-1 ETag `304` 去重、点击灯箱 `1600px` 真高清放大与按需无损 **PNG** 抓拍。
+- **只读独立高清大窗（`⤢`）**：使用隔离的只读 `viewerToken`（地址栏自动清除 + `HttpOnly; SameSite=Strict` 刷新 Cookie 维持重载可用，API 严格要求 Header Token 防 CSRF）。
+
+### 4. 仿 Powertools 左侧栏全宽设置与诊断页（`src/cdp/` + `/settings`）
 - **原生左侧栏大屏入口**：当 Antigravity 开启本地调试端口（与 `agy-powertools` 共享同一个 `DevToolsActivePort`，纯 DOM 挂载不侵入 React/路由内部符号，与 Powertools 零冲突共存）时，自动在左侧栏挂载 **Computer Use** 按钮，点击即可在主区域铺开全宽设置与诊断大屏。
 - **无调试端口无缝回退**：即使未开启 CDP 调试端口，点击右侧栏顶栏的 **`⚙`** 图标也能直接打开完全一致的设置页。
 - **共享原子配置（`settings.json`）**：配置保存在 `~/.gemini/antigravity/plugin_data/agy-computer-use/settings.json`，**Sidecar 与 MCP 代理实时共享热读取**——可视化切换工具档位（`minimal` / `desktop` / `full`）并按需勾选全部 63 个单工具、调节默认帧率/JPEG 画质/分辨率上限、预设 macOS 虚拟屏规格、一键开关 `cua-driver` 遥测、触发权限引导与复制诊断报告。

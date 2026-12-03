@@ -57,6 +57,8 @@ const state = {
   pendingOptionsRefresh: false,
   snapshotBusy: false,
   lastErrorPollAt: 0,
+  pipVisible: false,
+  pipSupported: BOOT.platform === 'darwin',
   revokeArmed: false,
   revokeTimer: null,
 };
@@ -77,6 +79,9 @@ const el = {
   windowSelect: document.getElementById('window-select'),
   fpsSelect: document.getElementById('fps-select'),
   btnOpenSettings: document.getElementById('btn-open-settings'),
+  btnPipToggle: document.getElementById('btn-pip-toggle'),
+  pipToggleLabel: document.getElementById('pip-toggle-label'),
+  btnPipStage: document.getElementById('btn-pip-stage'),
   btnRefresh: document.getElementById('btn-refresh'),
   btnAutoFollow: document.getElementById('btn-autofollow'),
   btnVdisp: document.getElementById('btn-vdisp'),
@@ -233,8 +238,9 @@ function computeWindowOptionsSignature(windows) {
 
 function renderWindowOptions() {
   if (!el.windowSelect) return;
-  const currentKey = state.selected ? `${state.selected.pid}:${state.selected.windowId}` : '';
-  const signature = computeWindowOptionsSignature(state.windows);
+  const selectedKey = state.selected ? `${state.selected.pid}:${state.selected.windowId}` : '';
+  const currentKey = state.autoFollow ? '__auto__' : selectedKey;
+  const signature = `${state.autoFollow ? 'A' : 'M'}|${selectedKey}|${computeWindowOptionsSignature(state.windows)}`;
 
   // Never rebuild <select> children if unchanged or while the user has the dropdown actively focused.
   if (signature === state.lastOptionsSignature) {
@@ -253,11 +259,21 @@ function renderWindowOptions() {
   state.lastOptionsSignature = signature;
   el.windowSelect.innerHTML = '';
 
+  if (!IS_VIEWER) {
+    const autoOpt = document.createElement('option');
+    autoOpt.value = '__auto__';
+    const win = getSelectedWindow();
+    autoOpt.textContent = win ? `✦ 自动跟随 · ${win.appName}` : '✦ 自动跟随活跃窗口';
+    el.windowSelect.append(autoOpt);
+  }
+
   if (state.windows.length === 0) {
-    const opt = document.createElement('option');
-    opt.value = '';
-    opt.textContent = '暂无可监控窗口';
-    el.windowSelect.append(opt);
+    if (IS_VIEWER) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = '暂无可监控窗口';
+      el.windowSelect.append(opt);
+    }
     return;
   }
 
@@ -314,6 +330,13 @@ function syncControlsUI() {
     el.btnAutoFollow.classList.toggle('active', state.autoFollow);
   }
 
+  if (el.btnPipToggle) {
+    el.btnPipToggle.classList.toggle('active', state.pipVisible);
+    if (el.pipToggleLabel) {
+      el.pipToggleLabel.textContent = state.pipVisible ? '悬浮中' : '悬浮 PiP';
+    }
+  }
+
   if (el.btnVdisp && el.vdispBtnLabel) {
     const isMac = BOOT.platform === 'darwin';
     el.btnVdisp.classList.toggle('hidden', !isMac);
@@ -321,15 +344,15 @@ function syncControlsUI() {
     if (ownedDisplay) {
       el.btnVdisp.classList.add('active');
       el.btnVdisp.disabled = false;
-      el.vdispBtnLabel.textContent = `收虚拟屏 (#${ownedDisplay.displayId})`;
+      el.vdispBtnLabel.textContent = `收屏 #${ownedDisplay.displayId}`;
     } else if (hasDisplay) {
       el.btnVdisp.classList.add('active');
       el.btnVdisp.disabled = true;
-      el.vdispBtnLabel.textContent = `Agent 虚拟屏 (#${state.displays[0].displayId})`;
+      el.vdispBtnLabel.textContent = `虚拟屏 #${state.displays[0].displayId}`;
     } else {
       el.btnVdisp.classList.remove('active');
       el.btnVdisp.disabled = false;
-      el.vdispBtnLabel.textContent = '＋ 建虚拟屏';
+      el.vdispBtnLabel.textContent = '＋ 虚拟屏';
     }
   }
 
@@ -393,6 +416,10 @@ async function pollState({ force = false } = {}) {
     state.sessions = data.sessions || [];
     state.ownedDisplayIds = data.ownedDisplayIds || [];
     state.permissions = data.permissions;
+    if (data.pip) {
+      state.pipVisible = Boolean(data.pip.visible);
+      state.pipSupported = Boolean(data.pip.supported);
+    }
 
     if (data.status === 'binary_missing' || data.status === 'permissions_needed') {
       renderOnboardingPanel(data.status);
@@ -559,6 +586,26 @@ function updateFrameMeta(w, h, latencyMs, was304) {
   }
 }
 
+async function toggleFloatingPip() {
+  try {
+    const payload = state.selected ? { pid: state.selected.pid, windowId: state.selected.windowId } : {};
+    const res = await apiFetch('/api/pip/toggle', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      showToast(data.error || '切换悬浮 PiP 失败');
+      return;
+    }
+    state.pipVisible = Boolean(data.pip?.visible ?? data.visible);
+    syncControlsUI();
+    showToast(state.pipVisible ? '已弹出置顶悬浮 PiP 小窗（不抢焦点）' : '已收起悬浮 PiP 小窗');
+  } catch (err) {
+    showToast(`悬浮 PiP 失败: ${err.message}`);
+  }
+}
+
 async function triggerPopout() {
   try {
     const payload = state.selected ? { pid: state.selected.pid, windowId: state.selected.windowId } : {};
@@ -616,7 +663,7 @@ async function downloadSnapshot() {
       try {
         const { pid, windowId } = state.selected;
         const res = await apiFetch(
-          `/api/frame?pid=${pid}&window_id=${windowId}&dim=${EXPANDED_DIM}&format=png&nocache=1`,
+          `/api/frame?pid=${pid}&window_id=${windowId}&dim=${state.expandedDim}&format=png&nocache=1`,
         );
         if (res.ok) {
           const blob = await res.blob();
@@ -667,6 +714,19 @@ function wireEvents() {
     }
   });
 
+  el.btnPipToggle?.addEventListener('click', toggleFloatingPip);
+  el.btnPipStage?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    toggleFloatingPip();
+  });
+
+  el.livePill?.addEventListener('click', () => {
+    if (IS_VIEWER) return;
+    void loadUserSettings();
+    pollState({ force: true });
+    showToast('已刷新窗口与状态');
+  });
+
   el.btnRefresh?.addEventListener('click', () => {
     void loadUserSettings();
     pollState({ force: true });
@@ -676,6 +736,15 @@ function wireEvents() {
   el.windowSelect?.addEventListener('change', (ev) => {
     const val = ev.target.value;
     if (!val) return;
+    if (val === '__auto__') {
+      state.autoFollow = true;
+      state.lastEtag = '';
+      syncControlsUI();
+      pollState({ force: true });
+      showToast('已切换为自动跟随活跃窗口');
+      el.windowSelect.blur();
+      return;
+    }
     const [pid, wid] = val.split(':').map(Number);
     state.selected = { pid, windowId: wid };
     state.autoFollow = false;

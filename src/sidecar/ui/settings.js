@@ -30,8 +30,8 @@ const TAB_META = {
     desc: '动态裁剪暴露给 Antigravity 的桌面工具集，消除浏览器工具冲突并节省上下文 Token。',
   },
   preview: {
-    title: '实时围观画质',
-    desc: '配置右侧栏小窗与独立高清大窗的默认帧率、JPEG 画质及分辨率上限。',
+    title: '悬浮 PiP 与画质',
+    desc: '配置仿 Codex 原生置顶悬浮 PiP 行为、默认帧率、JPEG 压缩质量与分辨率上限。',
   },
   host: {
     title: '虚拟屏与宿主',
@@ -260,6 +260,16 @@ async function toggleSingleTool(toolName) {
 function renderSettingsControls() {
   if (!state.settings) return;
   const s = state.settings;
+  if ($('toggle-auto-pip-overview')) $('toggle-auto-pip-overview').checked = Boolean(s.autoPip);
+  if ($('set-auto-pip')) $('set-auto-pip').checked = Boolean(s.autoPip);
+  if ($('set-pip-corner')) $('set-pip-corner').value = s.pipCorner || 'top-right';
+  if ($('set-pip-size')) $('set-pip-size').value = s.pipSize || 'medium';
+  if ($('set-pip-autohide')) {
+    const val = String(s.pipAutoHideSec ?? 8);
+    const sel = $('set-pip-autohide');
+    if ([...sel.options].some((o) => o.value === val)) sel.value = val;
+  }
+
   $('set-fps').value = String(s.defaultFps);
   $('set-format').value = s.streamFormat;
   $('set-quality').value = String(s.jpegQuality);
@@ -350,6 +360,19 @@ function renderDiagnostics() {
   if (d.settingsPath) {
     $('settings-path-hint').textContent = `配置文件：${d.settingsPath}`;
   }
+
+  const pip = d.pip || {};
+  const pipDetail = $('pip-status-detail');
+  if (pipDetail) {
+    if (!pip.supported) {
+      pipDetail.textContent = '当前平台非 macOS，将回退为独立浏览器浮窗模式。';
+    } else if (pip.error) {
+      pipDetail.textContent = `原生 PiP 引擎异常：${pip.error}`;
+    } else {
+      const stateText = pip.visible ? '当前悬浮中' : '待命中（Agent 调用桌面工具时自动弹出）';
+      pipDetail.textContent = `${stateText} · 角落 ${pip.corner || 'top-right'} · ${pip.autoHideSec ? `${pip.autoHideSec}s 空闲自动收起` : '手动收起'}`;
+    }
+  }
 }
 
 async function loadAll() {
@@ -386,6 +409,10 @@ async function savePatch(patch, toastMsg = '') {
     const data = await res.json();
     if (!res.ok || !data.ok) throw new Error(data.error || '保存失败');
     state.settings = data.settings;
+    if (data.pip && state.diagnostics) {
+      state.diagnostics.pip = data.pip;
+      renderDiagnostics();
+    }
     renderSettingsControls();
     flashSaved();
     if (toastMsg) showToast(toastMsg);
@@ -487,6 +514,70 @@ function wireEvents() {
 
   $('btn-clear-overrides')?.addEventListener('click', () => {
     savePatch({ extraTools: [], disableTools: [] }, '已清除全部单工具自定义覆写');
+  });
+
+  async function triggerPipShow() {
+    try {
+      const res = await apiFetch('/api/pip/show', {
+        method: 'POST',
+        body: JSON.stringify({ manual: true }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok || !data.shown) {
+        throw new Error(data.error || data.reason || '弹出悬浮 PiP 失败');
+      }
+      showToast('已弹出置顶悬浮 PiP 小窗（可拖拽 / 双击放大）');
+      const diagRes = await apiFetch('/api/diagnostics');
+      const diagData = await diagRes.json();
+      if (diagData.ok) {
+        state.diagnostics = diagData;
+        renderDiagnostics();
+      }
+    } catch (err) {
+      showToast(`弹出 PiP 失败: ${err.message}`);
+    }
+  }
+
+  async function triggerPipHide() {
+    try {
+      await apiFetch('/api/pip/hide', {
+        method: 'POST',
+        body: JSON.stringify({ userDismissed: true }),
+      });
+      showToast('已隐藏悬浮 PiP 小窗');
+      const diagRes = await apiFetch('/api/diagnostics');
+      const diagData = await diagRes.json();
+      if (diagData.ok) {
+        state.diagnostics = diagData;
+        renderDiagnostics();
+      }
+    } catch (err) {
+      showToast(`隐藏 PiP 失败: ${err.message}`);
+    }
+  }
+
+  $('btn-nav-pip')?.addEventListener('click', triggerPipShow);
+  $('btn-overview-pip-test')?.addEventListener('click', triggerPipShow);
+  $('btn-overview-pip-hide')?.addEventListener('click', triggerPipHide);
+  $('btn-pip-test')?.addEventListener('click', triggerPipShow);
+  $('btn-pip-hide')?.addEventListener('click', triggerPipHide);
+
+  const onAutoPipChange = (ev) => {
+    savePatch(
+      { autoPip: ev.target.checked },
+      ev.target.checked ? '已开启自动弹出置顶 PiP' : '已关闭自动弹出 PiP（仍可手动弹出）',
+    );
+  };
+  $('toggle-auto-pip-overview')?.addEventListener('change', onAutoPipChange);
+  $('set-auto-pip')?.addEventListener('change', onAutoPipChange);
+  $('set-pip-corner')?.addEventListener('change', (ev) => {
+    savePatch({ pipCorner: ev.target.value }, '已更新 PiP 停靠角落');
+  });
+  $('set-pip-size')?.addEventListener('change', (ev) => {
+    savePatch({ pipSize: ev.target.value }, '已更新 PiP 小窗尺寸');
+  });
+  $('set-pip-autohide')?.addEventListener('change', (ev) => {
+    savePatch({ pipAutoHideSec: Number(ev.target.value) });
   });
 
   $('set-fps')?.addEventListener('change', (ev) => {

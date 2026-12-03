@@ -9,12 +9,17 @@ import { createLivePaneServer } from '../../src/sidecar/server.mjs';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..', '..');
 const WATCH_FILES = [
+  fileURLToPath(import.meta.url),
   resolve(REPO_ROOT, 'package.json'),
   resolve(REPO_ROOT, 'src', 'sidecar', 'server.mjs'),
   resolve(REPO_ROOT, 'src', 'cdp', 'injector.mjs'),
   resolve(REPO_ROOT, 'src', 'cdp', 'client-script.mjs'),
+  resolve(REPO_ROOT, 'src', 'pip', 'manager.mjs'),
+  resolve(REPO_ROOT, 'src', 'pip', 'macos-pip.swift'),
+  resolve(REPO_ROOT, 'src', 'pip', 'runtime-bridge.mjs'),
 ];
-const DISK_POLL_MS = 3_000;
+const DISK_POLL_MS = 4_000;
+const STABLE_QUIET_CHECKS = 2;
 
 function readMtimeStamp() {
   return WATCH_FILES.map((p) => {
@@ -37,7 +42,11 @@ function isDirectRun() {
 
 if (isDirectRun()) {
   const bootStamp = readMtimeStamp();
-  const instance = await createLivePaneServer({ enableHostInjector: true });
+  const instance = await createLivePaneServer({
+    enableHostInjector: true,
+    enablePipManager: true,
+    enableRuntimeFile: true,
+  });
   console.log(`[agy-computer-use/live_pane] listening on ${instance.origin} (pid=${process.pid})`);
 
   let shuttingDown = false;
@@ -52,10 +61,24 @@ if (isDirectRun()) {
     instance.close().finally(() => process.exit(code));
   };
 
+  let pendingStamp = '';
+  let stableCount = 0;
   watchTimer = setInterval(() => {
     if (shuttingDown) return;
-    if (readMtimeStamp() !== bootStamp) {
-      console.log('[agy-computer-use/live_pane] detected on-disk update; exiting cleanly for host reload');
+    const current = readMtimeStamp();
+    if (current === bootStamp) {
+      pendingStamp = '';
+      stableCount = 0;
+      return;
+    }
+    if (current !== pendingStamp) {
+      pendingStamp = current;
+      stableCount = 0;
+      return;
+    }
+    stableCount += 1;
+    if (stableCount >= STABLE_QUIET_CHECKS) {
+      console.log('[agy-computer-use/live_pane] detected stable on-disk update; exiting cleanly for host reload');
       shutdown(1);
     }
   }, DISK_POLL_MS);

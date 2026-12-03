@@ -19,6 +19,7 @@ const IGNORED_APP_NAMES = new Set([
   'WebThumbnailExtension',
   'WebThumbnailExte',
   'WidgetConfigurationExtension',
+  'agy-pip-helper',
 ]);
 
 function findContainingDisplay(bounds, displays) {

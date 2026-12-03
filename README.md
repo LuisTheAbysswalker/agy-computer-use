@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>All-in-one Computer Use plugin for Google Antigravity — packaged directly on top of the open-source <a href="https://github.com/trycua/cua"><code>cua-driver</code> (<code>trycua/cua</code>)</a> runtime.</strong><br/>
-  Zero npm dependencies · Lean MCP filtering proxy (-38% to -71% schema bloat) · Fast JPEG live preview + lossless PNG snapshots · Dual-layer zoom &amp; HD pop-out
+  Zero npm dependencies · Lean MCP filtering proxy (-38% to -71% schema bloat) · Auto-popup Codex-style floating macOS PiP · Ultra-clean companion pane &amp; full-width Settings
 </p>
 
 <p align="center">
@@ -39,21 +39,18 @@ Raw `cua-driver` exposes **63 MCP tools (~212 KB of JSON schemas)** — includin
   - Automatic upstream crash recovery with transparent MCP `initialize` re-handshake.
   - Missing runtimes degrade gracefully with install instructions instead of crash-looping.
 
-### 2. Codex-Style Live Preview Sidecar (`sidecars/live_pane` + `src/sidecar/`)
-- **Zero-Interference Live Streaming**: Streams over a single persistent `cua-driver mcp` bridge using `display_only: true, include_accessibility_tree: false` — never steals focus and never invalidates active agent `element_token` snapshots.
-- **Fast JPEG Streaming + True HD + Lossless PNG Snapshots**:
-  - Streams live previews in JPEG (`q=82`, **3.5×–4.3× smaller** than PNG) with automatic schema fallback for older `cua-driver` releases.
-  - Passes `max_image_dimension` alongside `max_dimension` so HD views deliver crisp `1600px` resolution beyond the default `1366px` global cap.
-  - Clicking **Snapshot (`📷`)** captures a fresh lossless HD **PNG** while live (or saves the exact frozen frame when paused).
-- **Dual-Layer Expand**:
-  1. **In-Pane Zoom & Pan Lightbox**: Click the preview card to fill the Aux Pane at `1600px` HD, wheel-zoom, drag-pan (`ResizeObserver` + rAF-throttled HiDPI canvas), double-click to reset, `Esc` to exit.
-  2. **Standalone HD Pop-out Window**: Click `⤢` to launch a chromeless monitor window scoped with a **read-only `viewerToken`** (automatically scrubbed from browser history via `history.replaceState`, backed by `HttpOnly; SameSite=Strict` page reload cookies while APIs strictly require header tokens).
-- **Performance & Safety Engineering**:
-  - **Single-flight + 40 ms micro-cache coalescing**: Concurrent or slightly offset requests from the Aux Pane and Pop-out window share one capture call.
-  - **SHA-1 ETag / `304 Not Modified` deduplication**: Unchanged frames skip payload transfer, decode, and canvas repaint.
-  - **Cross-lease session telemetry & lightweight control bar**: Queries daemon-wide active sessions via `cua-driver sessions --json`, diff-updates the window picker without clobbering active dropdowns, auto-follows virtual displays, creates/removes macOS virtual displays & moves windows, switches FPS (`1/3/6/10 fps`), downloads PNG snapshots, and provides two-step armed Emergency Stop (`cua-driver revoke --all`).
+### 2. Automatic Always-on-Top Floating PiP (macOS, Codex-Style, ON by Default) (`src/pip/`)
+- **Native Non-Activating `NSPanel`**: Built directly with Swift + Cocoa + `WKWebView` (auto-compiled & hash-cached on first run) — zero Dock icon (`NSApplication.ActivationPolicy.accessory`), floats across all Spaces (`canJoinAllSpaces`), and **never steals keyboard/mouse focus**.
+- **Automatic Popup & Idle Auto-Hide**: The bundled MCP proxy pushes non-blocking activity signals to the Sidecar whenever Antigravity runs a Computer Use tool; the floating PiP pops up automatically (adaptive portrait/landscape aspect ratio), shows live status badges, and gently fades away after configurable idle seconds (default `8s`). Dismissing with `✕` suppresses re-popping for the current task run.
+- **Minimal Codex Controls**: Edge-to-edge frameless glass card, drag anywhere to reposition, double-click for smooth animated expand ↔ compact (with wheel zoom & drag pan), and hover-only translucent actions (Expand / Pause / 2-step Emergency Stop / Hide).
+- **Configured in Settings (`autoPip: true` by default)**: Toggle auto-popup, choose screen corner (`top-right` / `bottom-right` / `top-left` / `bottom-left`), size (`compact` / `medium` / `large`), auto-hide delay, or test-pop immediately in 1 click.
 
-### 3. Native Left-Sidebar Full-Width Settings & Diagnostics Page (`src/cdp/` + `/settings`)
+### 3. Ultra-Clean Right Aux Pane Companion & Dual-Layer HD View (`sidecars/live_pane` + `src/sidecar/`)
+- **Minimal Companion Layout**: Single-row header with live status + 1-click **Floating PiP** toggle + **`⚙`** Settings shortcut, a frameless preview viewport with hover-only quick buttons (`PiP` / `Pause` / lossless `PNG` snapshot / HD pop-out), and a slim single-row bottom dock (window picker with `✦ Auto-follow`, macOS virtual display toggle, 2-step Emergency Stop).
+- **Zero-Interference Fast Streaming**: Streams over a single persistent `cua-driver mcp` bridge using `display_only: true, include_accessibility_tree: false` in JPEG (`q=82`, **3.5×–4.3× smaller** than PNG) with single-flight + 40 ms micro-cache coalescing, SHA-1 ETag `304` deduplication, `max_image_dimension` `1600px` HD zoom, and on-demand lossless **PNG** snapshots.
+- **Read-Only Standalone HD Pop-out (`⤢`)**: Launches a chromeless monitor window scoped with a read-only `viewerToken` (scrubbed from browser history, backed by `HttpOnly; SameSite=Strict` reload cookies while APIs strictly enforce header tokens).
+
+### 4. Native Left-Sidebar Full-Width Settings & Diagnostics Page (`src/cdp/` + `/settings`)
 - **Powertools-Style Left-Sidebar Entry**: When Antigravity runs with `--remote-debugging-port` (reusing the same local `DevToolsActivePort` alongside `agy-powertools` with zero React/router patching and zero conflicts), a native **Computer Use** button mounts directly in Antigravity's left sidebar and opens a full-width Settings & Diagnostics view inside the main canvas.
 - **Graceful Fallback**: Even without a CDP debug port, clicking the **`⚙`** icon in the right Aux Pane opens the exact same Settings page cleanly in a standalone window.
 - **Shared Atomic Config (`settings.json`)**: Stored at `~/.gemini/antigravity/plugin_data/agy-computer-use/settings.json` and hot-read by **both** the Sidecar and the MCP proxy — visually switch tool profiles (`minimal` / `desktop` / `full`), toggle any of the 63 individual tools, tune FPS/JPEG quality/resolution, pick macOS virtual-display presets, toggle `cua-driver` telemetry, launch macOS permission grants, or copy full diagnostics JSON.
@@ -104,10 +101,12 @@ agy-computer-use/
 ├── skills/agy-computer-use/
 │   └── SKILL.md                 # Declarative GUI workflow & live preview skill
 ├── src/
-│   ├── shared/                  # Constants, cua-driver discovery, byte-exact NDJSON framer, child cleanup
+│   ├── shared/                  # Constants, cua-driver discovery, atomic settings, NDJSON framer, child cleanup
 │   ├── mcp/                     # Curated tool profiles & crash-recovering fail-closed MCP proxy
 │   ├── cua/                     # Persistent MCP bridge, target discovery, coalesced JPEG/PNG ETag capture
-│   └── sidecar/                 # Loopback auth, HTTP asset cache, popout launcher, server, modular UI
+│   ├── pip/                     # Native macOS always-on-top NSPanel PiP helper, lifecycle manager & activity bridge
+│   ├── cdp/                     # Antigravity left-sidebar CDP settings entry injector (coexists with Powertools)
+│   └── sidecar/                 # Loopback auth, HTTP asset cache, popout launcher, server, PiP/Settings/Companion UI
 └── tests/                       # Built-in `node --test` unit & integration suite
 ```
 

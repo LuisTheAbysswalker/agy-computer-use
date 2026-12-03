@@ -17,6 +17,8 @@ import {
 
 const VALID_PROFILES = new Set(['desktop', 'minimal', 'full']);
 const VALID_FORMATS = new Set(['jpeg', 'png']);
+const VALID_PIP_CORNERS = new Set(['top-right', 'bottom-right', 'top-left', 'bottom-left']);
+const VALID_PIP_SIZES = new Set(['compact', 'medium', 'large']);
 const TOOL_NAME_RE = /^[a-z][a-z0-9_]{0,63}$/;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 
@@ -26,6 +28,11 @@ export const DEFAULT_SETTINGS = Object.freeze({
   toolProfile: 'desktop',
   extraTools: Object.freeze([]),
   disableTools: Object.freeze([]),
+  // Floating Always-on-Top PiP (Codex-style, ON by default)
+  autoPip: true,
+  pipCorner: 'top-right',
+  pipSize: 'medium',
+  pipAutoHideSec: 8,
   // Live Preview Performance
   defaultFps: 3,
   streamFormat: DEFAULT_STREAM_FORMAT,
@@ -132,11 +139,31 @@ export function sanitizeSettings(patch = {}, base = DEFAULT_SETTINGS) {
     '',
   );
 
+  const pipCorner = VALID_PIP_CORNERS.has(String(input.pipCorner ?? current.pipCorner))
+    ? String(input.pipCorner ?? current.pipCorner)
+    : DEFAULT_SETTINGS.pipCorner;
+
+  const pipSize = VALID_PIP_SIZES.has(String(input.pipSize ?? current.pipSize))
+    ? String(input.pipSize ?? current.pipSize)
+    : DEFAULT_SETTINGS.pipSize;
+
   return {
     schemaVersion: 1,
     toolProfile,
     extraTools: cleanExtra,
     disableTools,
+    autoPip:
+      typeof input.autoPip === 'boolean'
+        ? input.autoPip
+        : Boolean(current.autoPip ?? DEFAULT_SETTINGS.autoPip),
+    pipCorner,
+    pipSize,
+    pipAutoHideSec: clampInt(
+      input.pipAutoHideSec ?? current.pipAutoHideSec,
+      0,
+      120,
+      DEFAULT_SETTINGS.pipAutoHideSec,
+    ),
     defaultFps: clampInt(input.defaultFps ?? current.defaultFps, 1, 12, DEFAULT_SETTINGS.defaultFps),
     streamFormat,
     jpegQuality: clampInt(input.jpegQuality ?? current.jpegQuality, 40, 95, DEFAULT_SETTINGS.jpegQuality),

@@ -27,7 +27,7 @@
             <span class="nav-dot"></span><span>MCP 工具精简</span>
           </button>
           <button type="button" class="nav-item" data-tab="preview" role="tab" aria-selected="false">
-            <span class="nav-dot"></span><span>实时围观画质</span>
+            <span class="nav-dot"></span><span>悬浮 PiP 与画质</span>
           </button>
           <button type="button" class="nav-item" data-tab="host" role="tab" aria-selected="false">
             <span class="nav-dot"></span><span>虚拟屏与宿主</span>
@@ -35,6 +35,7 @@
         </nav>
 
         <div class="nav-footer">
+          <button type="button" id="btn-nav-pip" class="btn-primary btn-full">弹出悬浮 PiP</button>
           <button type="button" id="btn-open-aux" class="btn-secondary btn-full">打开右侧实时小窗</button>
           <button type="button" id="btn-back-host" class="btn-ghost btn-full hidden">← 返回对话</button>
         </div>
@@ -75,6 +76,29 @@
                 <div class="kpi-label">实时流性能 / 省流</div>
                 <div id="kpi-perf" class="kpi-value">--</div>
                 <div id="kpi-perf-sub" class="kpi-sub">--</div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <div class="card-title">悬浮置顶 PiP 小窗（仿 Codex，默认开启）</div>
+                  <div class="card-sub">Agent 操控桌面应用时自动在屏幕角落弹出置顶无边框小窗，不抢焦点、无 Dock 图标、悬停显示极简控制。</div>
+                </div>
+                <div class="inline-form">
+                  <button type="button" id="btn-overview-pip-test" class="btn-primary">立即测试弹出 PiP</button>
+                  <button type="button" id="btn-overview-pip-hide" class="btn-secondary">隐藏</button>
+                </div>
+              </div>
+              <div class="row-item">
+                <div class="row-info">
+                  <div class="row-title">Agent 操作时自动弹出置顶 PiP 小窗</div>
+                  <div id="pip-status-detail" class="row-desc">默认开启 · macOS 原生非激活 NSPanel（支持拖拽、双击放大、空闲自动收起）。</div>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="toggle-auto-pip-overview" checked />
+                  <span class="slider"></span>
+                </label>
               </div>
             </div>
 
@@ -165,13 +189,72 @@
             </div>
           </section>
 
-          <!-- TAB 3: Live Preview Performance -->
+          <!-- TAB 3: Floating PiP & Live Preview Performance -->
           <section id="tab-preview" class="tab-panel hidden">
             <div class="card">
               <div class="card-head">
                 <div>
+                  <div class="card-title">悬浮置顶 PiP 小窗（仿 Codex）</div>
+                  <div class="card-sub">独立于侧边栏的原生置顶浮窗；支持跨桌面空间显示、自适应目标窗口横竖比例、单击拖拽与双击动画放大。</div>
+                </div>
+                <div class="inline-form">
+                  <button type="button" id="btn-pip-test" class="btn-primary">弹出测试 PiP</button>
+                  <button type="button" id="btn-pip-hide" class="btn-secondary">收起</button>
+                </div>
+              </div>
+              <div class="row-item">
+                <div class="row-info">
+                  <div class="row-title">自动弹出置顶 PiP 小窗</div>
+                  <div class="row-desc">当 Agent 调用 Computer Use 桌面工具时自动弹出，并在任务空闲后自动收起（手动点 ✕ 关闭不会在本次任务反复打扰）。</div>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="set-auto-pip" checked />
+                  <span class="slider"></span>
+                </label>
+              </div>
+              <div class="row-item">
+                <div class="row-info">
+                  <div class="row-title">默认停靠角落</div>
+                  <div class="row-desc">弹出时的默认屏幕位置；手动拖动小窗后会记住当前位置，切换角落立即平滑归位。</div>
+                </div>
+                <select id="set-pip-corner" class="select-field">
+                  <option value="top-right">右上角（推荐）</option>
+                  <option value="bottom-right">右下角</option>
+                  <option value="top-left">左上角</option>
+                  <option value="bottom-left">左下角</option>
+                </select>
+              </div>
+              <div class="row-item">
+                <div class="row-info">
+                  <div class="row-title">小窗默认尺寸</div>
+                  <div class="row-desc">会自动贴合目标 App 的横屏或竖屏比例（如计算器竖屏 / 编辑器横屏）。</div>
+                </div>
+                <select id="set-pip-size" class="select-field">
+                  <option value="compact">紧凑（约 320px）</option>
+                  <option value="medium">标准（约 380px，推荐）</option>
+                  <option value="large">大号（约 460px）</option>
+                </select>
+              </div>
+              <div class="row-item">
+                <div class="row-info">
+                  <div class="row-title">任务空闲后自动收起</div>
+                  <div class="row-desc">Agent 停止操作达到指定秒数后淡出收起；处于放大浏览状态时不会打断收起。</div>
+                </div>
+                <select id="set-pip-autohide" class="select-field">
+                  <option value="0">不自动收起（手动关闭）</option>
+                  <option value="5">5 秒后收起</option>
+                  <option value="8">8 秒后收起（推荐）</option>
+                  <option value="15">15 秒后收起</option>
+                  <option value="30">30 秒后收起</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div>
                   <div class="card-title">实时围观流与画质设置</div>
-                  <div class="card-sub">控制右侧栏与独立大窗的默认帧率、编码格式与分辨率上限（抓拍 📷 始终按需拉取无损 PNG）。</div>
+                  <div class="card-sub">控制悬浮 PiP、右侧栏与独立大窗的默认帧率、编码格式与分辨率上限（抓拍 📷 始终按需拉取无损 PNG）。</div>
                 </div>
               </div>
               <div class="row-item">

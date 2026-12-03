@@ -7,8 +7,8 @@ description: Operate native desktop applications in the background (or inside a 
 
 `agy-computer-use` is packaged directly on top of the open-source [`cua-driver` (`trycua/cua`)](https://github.com/trycua/cua) runtime and bundles two tightly integrated capabilities:
 
-1. **Lean Desktop MCP (`agy-computer-use_desktop`)**: Curated 33-tool desktop profile (strips 30 browser-conflicting, deprecated, and vanity cursor tools to cut 38% schema tokens; hot-reads `~/.gemini/antigravity/plugin_data/agy-computer-use/settings.json` so changes in Settings take effect without editing env vars).
-2. **Codex-Style Live Preview Sidecar & Full-Width Settings**: Real-time zero-interference monitor in Antigravity's right Aux Pane with in-pane zoom/pan, standalone HD pop-out, and a native left-sidebar **Computer Use** Settings & Diagnostics page (also reachable via the `⚙` icon in the right Aux Pane).
+1. **Lean Desktop MCP (`agy-computer-use_desktop`)**: Curated 33-tool desktop profile (strips 30 browser-conflicting, deprecated, and vanity cursor tools to cut 38% schema tokens; hot-reads `~/.gemini/antigravity/plugin_data/agy-computer-use/settings.json` and notifies the local Sidecar on GUI tool activity).
+2. **Auto-Popup Always-on-Top Floating PiP & Minimal Companion Pane**: On macOS, a native non-activating Codex-style floating PiP window automatically pops up when GUI tools run (`autoPip: true` by default in Settings), never steals focus, and auto-hides when idle. Users can also open the simplified right Aux Pane companion or the left-sidebar **Computer Use** full-width Settings & Diagnostics page.
 
 ## Opening the Live Preview Panel
 

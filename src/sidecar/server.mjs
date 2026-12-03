@@ -8,6 +8,8 @@ import { CuaError, CuaMcpBridge, extractStructuredContent } from '../cua/bridge.
 import { FrameCaptureService } from '../cua/capture.mjs';
 import { DiscoveryService } from '../cua/discovery.mjs';
 import { DESKTOP_CORE_TOOLS, MINIMAL_TOOLS, createToolPolicy } from '../mcp/profiles.mjs';
+import { createPipManager } from '../pip/manager.mjs';
+import { clearRuntimeEndpoint, writeRuntimeEndpoint } from '../pip/runtime-bridge.mjs';
 import {
   DEFAULT_COMPACT_DIMENSION,
   DEFAULT_JPEG_QUALITY,
@@ -49,6 +51,8 @@ const STATIC_ALLOWLIST = new Map([
   ['/assets/app.js', { path: join(UI_DIR, 'app.js'), contentType: 'application/javascript; charset=utf-8' }],
   ['/assets/settings.css', { path: join(UI_DIR, 'settings.css'), contentType: 'text/css; charset=utf-8' }],
   ['/assets/settings.js', { path: join(UI_DIR, 'settings.js'), contentType: 'application/javascript; charset=utf-8' }],
+  ['/assets/pip.css', { path: join(UI_DIR, 'pip.css'), contentType: 'text/css; charset=utf-8' }],
+  ['/assets/pip.js', { path: join(UI_DIR, 'pip.js'), contentType: 'application/javascript; charset=utf-8' }],
   ['/assets/logo.svg', { path: join(ASSETS_DIR, 'logo.svg'), contentType: 'image/svg+xml' }],
   ['/assets/logo.png', { path: join(ASSETS_DIR, 'logo.png'), contentType: 'image/png' }],
 ]);
@@ -112,6 +116,82 @@ export async function createLivePaneServer(options = {}) {
           getServerInfo: () => ({ port: actualPort, adminToken: auth.adminToken }),
         })
       : null);
+
+  const pipManager =
+    options.pipManager ||
+    (options.enablePipManager === true
+      ? createPipManager({
+          getServerInfo: () => ({
+            origin: actualOrigin,
+            port: actualPort,
+            adminToken: auth.adminToken,
+          }),
+          settingsStore,
+          discovery,
+          fallbackLauncher: popoutLauncher,
+        })
+      : null);
+
+  let passivePipTimer = null;
+  let passivePipChecking = false;
+
+  function getPipStatus() {
+    if (pipManager) return pipManager.getStatus();
+    const s = settingsStore.get();
+    return {
+      supported: process.platform === 'darwin',
+      autoPip: s.autoPip,
+      corner: s.pipCorner,
+      size: s.pipSize,
+      autoHideSec: s.pipAutoHideSec,
+      visible: false,
+      expanded: false,
+      activeTarget: null,
+      actionLabel: '',
+      lastActivityAt: 0,
+      helperReady: false,
+      error: null,
+    };
+  }
+
+  async function pollPassiveExternalSession() {
+    if (!pipManager || passivePipChecking || closingPromise) return;
+    const s = settingsStore.get();
+    if (!s.autoPip) return;
+    const st = pipManager.getStatus();
+    if (st.visible || Date.now() - st.lastActivityAt < 4_500) return;
+    if (typeof bridge.listDaemonSessions !== 'function') return;
+
+    passivePipChecking = true;
+    try {
+      const sessions = await bridge.listDaemonSessions();
+      const activeExt = (sessions || []).find(
+        (sess) =>
+          sess &&
+          sess.state === 'active' &&
+          sess.session &&
+          sess.session !== SESSION_LABEL &&
+          Number(sess.idle_seconds ?? 99) <= 10,
+      );
+      if (!activeExt) return;
+      const snap = await discovery.getSnapshot({ force: true }).catch(() => null);
+      const target =
+        snap?.windows?.find((w) => w.inVirtualDisplay && !w.isHostApp) ||
+        snap?.windows?.find((w) => !w.isHostApp) ||
+        null;
+      await pipManager.reportActivity({
+        pid: target?.pid || null,
+        windowId: target?.windowId || null,
+        app: target?.appName || '',
+        tool: 'session_active',
+        session: String(activeExt.session || ''),
+      });
+    } catch {
+      // Passive observer must never crash sidecar.
+    } finally {
+      passivePipChecking = false;
+    }
+  }
 
   async function getToolsCatalog({ force = false } = {}) {
     const now = Date.now();
@@ -340,7 +420,14 @@ export async function createLivePaneServer(options = {}) {
       if (prev.leftSidebarEntry !== next.leftSidebarEntry && hostInjector) {
         await hostInjector.setEnabled(next.leftSidebarEntry);
       }
-      sendJson(res, 200, { ok: true, settings: next });
+      if (
+        pipManager &&
+        pipManager.getStatus().visible &&
+        (prev.pipCorner !== next.pipCorner || prev.pipSize !== next.pipSize)
+      ) {
+        await pipManager.show({ manual: false });
+      }
+      sendJson(res, 200, { ok: true, settings: next, pip: getPipStatus() });
       return;
     }
 
@@ -353,7 +440,77 @@ export async function createLivePaneServer(options = {}) {
         await hostInjector.setEnabled(next.leftSidebarEntry);
       }
       discovery.invalidate();
-      sendJson(res, 200, { ok: true, settings: next });
+      sendJson(res, 200, { ok: true, settings: next, pip: getPipStatus() });
+      return;
+    }
+
+    if (pathname === '/api/pip/show') {
+      const body = await readJsonBody(req);
+      const pid = Number(body.pid);
+      const windowId = Number(body.windowId ?? body.window_id);
+      const appName = typeof body.appName === 'string' ? body.appName : typeof body.app === 'string' ? body.app : '';
+      const manual = body.manual !== false;
+      if (!pipManager) {
+        sendJson(res, 200, { ok: true, shown: false, reason: 'pip_disabled', pip: getPipStatus() });
+        return;
+      }
+      const result = await pipManager.show({
+        pid: Number.isInteger(pid) && pid > 0 ? pid : null,
+        windowId: Number.isInteger(windowId) && windowId > 0 ? windowId : null,
+        appName,
+        manual,
+      });
+      sendJson(res, 200, { ok: true, ...result, pip: getPipStatus() });
+      return;
+    }
+
+    if (pathname === '/api/pip/hide') {
+      const body = await readJsonBody(req);
+      const userDismissed = Boolean(body.userDismissed);
+      const result = pipManager ? pipManager.hide({ userDismissed }) : { hidden: true };
+      sendJson(res, 200, { ok: true, ...result, pip: getPipStatus() });
+      return;
+    }
+
+    if (pathname === '/api/pip/toggle') {
+      const body = await readJsonBody(req);
+      if (!pipManager) {
+        sendJson(res, 200, { ok: true, visible: false, reason: 'pip_disabled', pip: getPipStatus() });
+        return;
+      }
+      if (pipManager.getStatus().visible) {
+        const result = pipManager.hide({ userDismissed: true });
+        sendJson(res, 200, { ok: true, ...result, visible: false, pip: getPipStatus() });
+        return;
+      }
+      const pid = Number(body.pid);
+      const windowId = Number(body.windowId ?? body.window_id);
+      const result = await pipManager.show({
+        pid: Number.isInteger(pid) && pid > 0 ? pid : null,
+        windowId: Number.isInteger(windowId) && windowId > 0 ? windowId : null,
+        manual: true,
+      });
+      sendJson(res, 200, { ok: true, ...result, visible: Boolean(result.shown), pip: getPipStatus() });
+      return;
+    }
+
+    if (pathname === '/api/pip/activity') {
+      const body = await readJsonBody(req);
+      if (!pipManager) {
+        sendJson(res, 200, { ok: true, autoPopped: false, reason: 'pip_disabled', pip: getPipStatus() });
+        return;
+      }
+      const pid = Number(body.pid);
+      const windowId = Number(body.windowId ?? body.window_id);
+      const result = await pipManager.reportActivity({
+        pid: Number.isInteger(pid) && pid > 0 ? pid : null,
+        windowId: Number.isInteger(windowId) && windowId > 0 ? windowId : null,
+        app: typeof body.app === 'string' ? body.app : '',
+        tool: typeof body.tool === 'string' ? body.tool : '',
+        session: typeof body.session === 'string' ? body.session : '',
+        ended: Boolean(body.ended),
+      });
+      sendJson(res, 200, { ok: true, ...result, pip: getPipStatus() });
       return;
     }
 
@@ -477,6 +634,38 @@ export async function createLivePaneServer(options = {}) {
         return;
       }
 
+      // Always-on-Top Native Floating PiP HTML (requires admin token or HttpOnly reload cookie)
+      if (method === 'GET' && pathname === '/pip') {
+        const authenticatedAdmin = auth.isAdmin(req, url) || auth.hasAdminPageCookie(req);
+        if (auth.hasHostToken && !authenticatedAdmin) {
+          res.writeHead(401, {
+            'Content-Type': 'text/plain; charset=utf-8',
+            'Referrer-Policy': 'no-referrer',
+          });
+          res.end('Unauthorized PiP token');
+          return;
+        }
+        const html = renderHtmlPage(fileCache, join(UI_DIR, 'pip.html'), {
+          hostPreload: '',
+          bootPayload: {
+            mode: 'pip',
+            pluginId: PLUGIN_ID,
+            displayName: PLUGIN_DISPLAY_NAME,
+            version: PLUGIN_VERSION,
+            token: auth.adminToken,
+            platform: process.platform,
+            origin: actualOrigin,
+            initialPid: Number(url.searchParams.get('pid')) || null,
+            initialWindowId: Number(url.searchParams.get('window_id')) || null,
+          },
+        });
+        const extraHeaders = authenticatedAdmin
+          ? { 'Set-Cookie': buildPageSessionCookie(ADMIN_PAGE_COOKIE, auth.adminToken, '/') }
+          : {};
+        sendHtml(res, html, extraHeaders);
+        return;
+      }
+
       // Standalone HD Pop-out Viewer HTML (requires viewer or admin token, or HttpOnly reload cookie)
       if (method === 'GET' && pathname === '/viewer') {
         const authenticatedViewer =
@@ -579,6 +768,7 @@ export async function createLivePaneServer(options = {}) {
             permissions: snapRes?.permissions || null,
             captureStats: capture.getStats(),
             cdp: hostInjector ? hostInjector.getStatus() : { enabled: current.leftSidebarEntry, mounted: false },
+            pip: getPipStatus(),
             policySummary: {
               profile: policy.profile,
               enabledCount,
@@ -597,6 +787,7 @@ export async function createLivePaneServer(options = {}) {
             ...snapshot,
             ownedDisplayIds: [...ownedDisplayIds],
             captureStats: capture.getStats(),
+            pip: getPipStatus(),
           });
           return;
         }
@@ -687,12 +878,32 @@ export async function createLivePaneServer(options = {}) {
     const addr = server.address();
     actualPort = addr && typeof addr === 'object' ? addr.port : listenPort;
     actualOrigin = `http://127.0.0.1:${actualPort}`;
+    if (options.enableRuntimeFile === true) {
+      writeRuntimeEndpoint({
+        origin: actualOrigin,
+        port: actualPort,
+        token: auth.adminToken,
+        filePath: options.runtimeFilePath,
+      });
+    }
+    if (pipManager && options.enablePassivePipObserver !== false) {
+      passivePipTimer = setInterval(pollPassiveExternalSession, 5_000);
+      passivePipTimer.unref?.();
+    }
     hostInjector?.start();
   }
 
   function close() {
     if (closingPromise) return closingPromise;
     closingPromise = (async () => {
+      if (passivePipTimer) {
+        clearInterval(passivePipTimer);
+        passivePipTimer = null;
+      }
+      pipManager?.destroy();
+      if (options.enableRuntimeFile === true) {
+        clearRuntimeEndpoint({ filePath: options.runtimeFilePath });
+      }
       if (hostInjector) {
         try {
           await hostInjector.stop();
@@ -737,6 +948,7 @@ export async function createLivePaneServer(options = {}) {
     capture,
     settingsStore,
     hostInjector,
+    pipManager,
     ownedDisplayIds,
     close,
   };

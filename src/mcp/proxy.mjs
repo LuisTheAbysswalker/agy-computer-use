@@ -10,10 +10,11 @@ import {
 } from '../shared/constants.mjs';
 import { NdjsonLineFramer } from '../shared/ndjson.mjs';
 import { terminateChildProcess } from '../shared/process.mjs';
+import { extractActivityFromToolCall } from '../pip/runtime-bridge.mjs';
 import { createToolPolicy } from './profiles.mjs';
 
 const PREVIEW_HINT =
-  `\nLive Preview Sidecar: surface [${SIDECAR_URI}](${SIDECAR_URI}) when running multi-step GUI tasks so the user can watch live in Antigravity's right Aux Pane.`;
+  `\nLive Preview: an always-on-top floating PiP window opens automatically when auto-PiP is enabled, and you can also surface [${SIDECAR_URI}](${SIDECAR_URI}) for the Antigravity side pane.`;
 
 const MISSING_BINARY_INSTRUCTIONS =
   'Open-source cua-driver (https://github.com/trycua/cua) runtime is not installed yet. Install it via: /bin/bash -c "$(curl -fsSL https://cua.ai/driver/install.sh)" -- --no-connect, then grant macOS Accessibility & Screen Recording permissions via ~/.local/bin/cua-driver permissions grant.';
@@ -44,6 +45,7 @@ export function createMcpFilterProxy({
   inStream = process.stdin,
   outStream = process.stdout,
   errStream = process.stderr,
+  onToolActivity = null,
   onClose = null,
 } = {}) {
   const staticPolicy = createToolPolicy({ profile, extraTools, disableTools, env });
@@ -71,6 +73,44 @@ export function createMcpFilterProxy({
 
   // Map upstream request id -> metadata so we know how to post-process its response.
   const inflightMeta = new Map();
+
+  function emitActivity(payload) {
+    if (!payload || typeof onToolActivity !== 'function') return;
+    try {
+      onToolActivity(payload);
+    } catch {
+      // Never disrupt MCP JSON-RPC flow on PiP notification failures.
+    }
+  }
+
+  function extractResultTarget(result) {
+    let sc = result?.structuredContent;
+    if (!sc && Array.isArray(result?.content)) {
+      for (const item of result.content) {
+        if (item?.type === 'text' && typeof item.text === 'string') {
+          try {
+            const parsed = JSON.parse(item.text);
+            if (parsed && typeof parsed === 'object') {
+              sc = parsed;
+              break;
+            }
+          } catch {
+            // Non-JSON text content.
+          }
+        }
+      }
+    }
+    if (!sc || typeof sc !== 'object') return null;
+    const pid = Number(sc.pid ?? sc.window?.pid ?? sc.windows?.[0]?.pid);
+    const windowId = Number(
+      sc.window_id ?? sc.windowId ?? sc.window?.window_id ?? sc.windows?.[0]?.window_id,
+    );
+    const app = String(sc.app_name ?? sc.app ?? sc.window?.app_name ?? '').trim();
+    if (!Number.isInteger(pid) || pid <= 0 || !Number.isInteger(windowId) || windowId <= 0) {
+      return null;
+    }
+    return { pid, windowId, app };
+  }
 
   function logErr(text) {
     if (closed || !errStream || errStream.destroyed) return;
@@ -288,6 +328,22 @@ export function createMcpFilterProxy({
               version: PLUGIN_VERSION,
             },
           };
+        } else if (
+          meta.method === 'tools/call' &&
+          !msg.result.isError &&
+          (meta.toolName === 'launch_app' || meta.toolName === 'get_window_state')
+        ) {
+          const hit = extractResultTarget(msg.result);
+          if (hit) {
+            emitActivity({
+              tool: meta.toolName,
+              pid: hit.pid,
+              windowId: hit.windowId,
+              app: hit.app || String(meta.toolArgs?.app || meta.toolArgs?.name || '').trim(),
+              session: typeof meta.toolArgs?.session === 'string' ? meta.toolArgs.session : '',
+              ended: false,
+            });
+          }
         }
       }
     }
@@ -334,7 +390,11 @@ export function createMcpFilterProxy({
 
   function forwardToUpstream(msg) {
     if (hasRequestId(msg)) {
-      inflightMeta.set(msg.id, { method: msg.method });
+      inflightMeta.set(msg.id, {
+        method: msg.method,
+        toolName: msg.method === 'tools/call' ? msg.params?.name || '' : '',
+        toolArgs: msg.method === 'tools/call' ? msg.params?.arguments || null : null,
+      });
     }
     if (!writeUpstream(msg) && hasRequestId(msg)) {
       inflightMeta.delete(msg.id);
@@ -388,6 +448,7 @@ export function createMcpFilterProxy({
         }
         return;
       }
+      emitActivity(extractActivityFromToolCall(toolName, msg.params?.arguments));
     }
 
     if (msg.method === 'initialize') {

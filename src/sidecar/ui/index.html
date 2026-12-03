@@ -13,109 +13,86 @@
       <header class="topbar">
         <div class="brand">
           <img class="brand-icon" src="/assets/logo.svg" alt="AGY Computer Use" />
-          <div class="brand-text">
-            <span class="brand-title">AGY Computer Use</span>
-            <span id="status-sub" class="brand-sub">连接中…</span>
-          </div>
-        </div>
-        <div class="topbar-actions">
-          <span id="live-pill" class="pill pill-idle">
+          <span class="brand-title">Computer Use</span>
+          <span id="live-pill" class="pill pill-idle" title="点击刷新状态">
             <span class="dot"></span>
             <span id="live-pill-text">IDLE</span>
           </span>
+        </div>
+        <div class="topbar-actions">
+          <button id="btn-pip-toggle" class="pip-toggle-btn" title="弹出 / 收起原生置顶悬浮 PiP 小窗（仿 Codex）">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45">
+              <rect x="1.8" y="2.6" width="12.4" height="10.8" rx="2.2" />
+              <rect x="7.8" y="7.4" width="4.8" height="4.2" rx="1" fill="currentColor" fill-opacity="0.22" />
+            </svg>
+            <span id="pip-toggle-label">悬浮 PiP</span>
+          </button>
           <button id="btn-open-settings" class="icon-btn" title="打开设置与诊断页" aria-label="设置">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45">
               <circle cx="8" cy="8" r="2.3"/>
               <path d="M8 1.8v1.5M8 12.7v1.5M1.8 8h1.5M12.7 8h1.5M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1" stroke-linecap="round"/>
             </svg>
           </button>
-          <button id="btn-refresh" class="icon-btn" title="刷新窗口与状态" aria-label="刷新">
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
-              <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6M13.5 2.5v2.9h-2.9" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
-          </button>
         </div>
       </header>
 
       <main class="main">
-        <!-- State: Loading / Onboarding / Error -->
+        <!-- State: Onboarding / Error -->
         <section id="state-panel" class="state-card hidden" aria-live="polite"></section>
 
-        <!-- Primary Codex-style Live Preview Card -->
+        <!-- Primary Frameless Codex-Minimal Preview Stage -->
         <section id="preview-card" class="preview-card">
           <div id="stage-wrap" class="stage-wrap" tabindex="0" role="button" aria-label="点击放大实时画面">
             <canvas id="preview-canvas" class="preview-canvas"></canvas>
             <div id="stage-empty" class="stage-empty">
               <div class="shimmer-ring"></div>
-              <p id="stage-empty-text">正在等待可监控的后台窗口…</p>
+              <p id="stage-empty-text">等待可监控的后台窗口…</p>
             </div>
+
+            <!-- Subtle Codex-style floating top-left badge -->
+            <div class="stage-badge">
+              <span id="caption-app" class="caption-app">未选择窗口</span>
+              <span id="caption-vdisp" class="vdisp-tag hidden">虚拟屏</span>
+            </div>
+
+            <!-- Hover-only translucent controls -->
             <div class="stage-hover-bar">
-              <span class="hover-hint">点击放大查看 · 滚轮缩放</span>
               <div class="stage-quick-btns">
+                <button id="btn-pip-stage" class="glass-btn glass-btn-accent" title="弹出置顶悬浮 PiP" aria-label="悬浮 PiP">
+                  PiP
+                </button>
                 <button id="btn-pause" class="glass-btn" title="暂停 / 恢复实时刷新" aria-label="暂停或恢复">
                   <span id="pause-icon">⏸</span>
                 </button>
-                <button id="btn-snapshot" class="glass-btn" title="下载当前画面 PNG" aria-label="抓拍">
+                <button id="btn-snapshot" class="glass-btn" title="下载当前画面无损 PNG" aria-label="抓拍">
                   📷
                 </button>
-                <button id="btn-popout" class="glass-btn glass-btn-accent" title="弹出独立高清大窗" aria-label="弹出大窗">
+                <button id="btn-popout" class="glass-btn" title="独立高清大窗" aria-label="独立大窗">
                   ⤢
                 </button>
               </div>
             </div>
-            <div class="stage-caption">
-              <div class="caption-left">
-                <span id="caption-app" class="caption-app">未选择窗口</span>
-                <span id="caption-vdisp" class="vdisp-tag hidden">虚拟屏</span>
-              </div>
-              <div class="caption-right">
-                <span id="caption-meta" class="caption-meta">--</span>
-              </div>
+
+            <!-- Hover-only subtle bottom-right latency hint -->
+            <div class="stage-hover-meta">
+              <span class="hover-hint-plain">点击放大 · 悬浮不抢焦点</span>
+              <span id="caption-meta" class="caption-meta">--</span>
             </div>
           </div>
         </section>
 
-        <!-- Lightweight Control Bar -->
-        <section class="controls-card">
-          <div class="control-row">
-            <select id="window-select" class="select-input" aria-label="选择监控窗口">
-              <option value="">正在扫描窗口…</option>
-            </select>
-            <button id="btn-autofollow" class="chip-btn active" title="自动跟踪虚拟屏或活跃后台窗口">
-              自动跟随
-            </button>
-          </div>
-
-          <div class="control-row control-row-wrap">
-            <button id="btn-vdisp" class="action-btn" title="创建或回收 macOS 独立虚拟屏幕">
-              <span id="vdisp-btn-label">＋ 建虚拟屏</span>
-            </button>
-            <button id="btn-move-vdisp" class="action-btn hidden" title="将当前监控窗口移入虚拟屏幕">
-              移入虚拟屏
-            </button>
-            <select id="fps-select" class="select-compact" title="刷新帧率" aria-label="刷新帧率">
-              <option value="1">1 fps</option>
-              <option value="3" selected>3 fps</option>
-              <option value="6">6 fps</option>
-              <option value="10">10 fps</option>
-            </select>
-            <button id="btn-popout-row" class="action-btn" title="打开独立高清大窗">
-              独立大窗
-            </button>
-            <button id="btn-revoke" class="action-btn action-danger" title="立即终止并撤销全部 Cua 权限会话">
-              急停
-            </button>
-          </div>
+        <!-- Ultra-Minimal Single-Row Bottom Dock -->
+        <section class="compact-dock">
+          <select id="window-select" class="select-input" aria-label="选择监控窗口">
+            <option value="">正在扫描窗口…</option>
+          </select>
+          <button id="btn-vdisp" class="dock-btn" title="创建或回收 macOS 独立虚拟屏幕">
+            <span id="vdisp-btn-label">虚拟屏</span>
+          </button>
+          <button id="btn-revoke" class="dock-btn dock-danger" title="立即终止并撤销全部 Cua 会话">
+            急停
+          </button>
         </section>
-
-        <!-- Compact Telemetry Footer -->
-        <footer class="telemetry-bar">
-          <span id="tele-sessions">会话: 0</span>
-          <span class="sep">·</span>
-          <span id="tele-vdisp">虚拟屏: 0</span>
-          <span class="sep">·</span>
-          <span id="tele-perf">延迟: --</span>
-        </footer>
       </main>
     </div>
 
