@@ -1,7 +1,9 @@
 // Modular loopback HTTP server for AGY Computer Use Sidecar (`src/sidecar/server.mjs`).
 
 import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHostSidebarInjector } from '../cdp/injector.mjs';
@@ -50,6 +52,7 @@ const ASSETS_DIR = join(REPO_ROOT, 'assets');
 
 const STATIC_ALLOWLIST = new Map([
   ['/assets/styles.css', { path: join(UI_DIR, 'styles.css'), contentType: 'text/css; charset=utf-8' }],
+  ['/assets/tool-docs-zh.js', { path: join(UI_DIR, 'tool-docs-zh.js'), contentType: 'application/javascript; charset=utf-8' }],
   ['/assets/i18n.js', { path: join(UI_DIR, 'i18n.js'), contentType: 'application/javascript; charset=utf-8' }],
   ['/assets/viewport.js', { path: join(UI_DIR, 'viewport.js'), contentType: 'application/javascript; charset=utf-8' }],
   ['/assets/app.js', { path: join(UI_DIR, 'app.js'), contentType: 'application/javascript; charset=utf-8' }],
@@ -60,6 +63,26 @@ const STATIC_ALLOWLIST = new Map([
   ['/assets/logo.svg', { path: join(ASSETS_DIR, 'logo.svg'), contentType: 'image/svg+xml' }],
   ['/assets/logo.png', { path: join(ASSETS_DIR, 'logo.png'), contentType: 'image/png' }],
 ]);
+
+function resolveMacAppBundlePath(kind, bridgeStatus = null) {
+  const home = homedir();
+  const candidates = [];
+  if (kind === 'cua') {
+    const binPath = String(bridgeStatus?.binaryPath || '');
+    const appIdx = binPath.indexOf('.app/');
+    if (appIdx > 0) candidates.push(binPath.slice(0, appIdx + 4));
+    candidates.push('/Applications/CuaDriver.app', join(home, 'Applications', 'CuaDriver.app'));
+  } else if (kind === 'antigravity') {
+    const execPath = String(process.execPath || '');
+    const appIdx = execPath.indexOf('.app/');
+    if (appIdx > 0) candidates.push(execPath.slice(0, appIdx + 4));
+    candidates.push('/Applications/Antigravity.app', join(home, 'Applications', 'Antigravity.app'));
+  }
+  for (const p of candidates) {
+    if (p && existsSync(p)) return p;
+  }
+  return candidates[0] || '';
+}
 
 function summarizeToolDescription(rawDesc) {
   const text = String(rawDesc || '').trim();
@@ -188,6 +211,43 @@ export async function createLivePaneServer(options = {}) {
   let passivePipChecking = false;
   let conversationWatchTimer = null;
   let conversationChecking = false;
+  let latestUpdateNotice = null;
+  let updateStartupTimer = null;
+  let updatePeriodicTimer = null;
+  let backgroundUpdateInFlight = false;
+
+  function publishUpdateNotice(info) {
+    if (!info || typeof info !== 'object') return null;
+    latestUpdateNotice = {
+      hasUpdate: Boolean(info.hasUpdate),
+      latestVersion: String(info.latestVersion || ''),
+      currentVersion: String(info.currentVersion || PLUGIN_VERSION),
+      commitSha: String(info.commitSha || ''),
+      commitMessage: String(info.commitMessage || ''),
+      dirty: Boolean(info.dirty),
+      installMode: String(info.installMode || ''),
+      checkedAt: Number(info.checkedAt || Date.now()),
+    };
+    try {
+      void hostInjector?.setUpdateNotice?.(latestUpdateNotice);
+    } catch {
+      // Best-effort sidebar badge push.
+    }
+    return latestUpdateNotice;
+  }
+
+  async function runBackgroundUpdateCheck() {
+    if (backgroundUpdateInFlight || closingPromise || !pluginUpdater) return;
+    backgroundUpdateInFlight = true;
+    try {
+      const checkRes = await pluginUpdater.checkForUpdate({ force: false });
+      if (!closingPromise) publishUpdateNotice(checkRes);
+    } catch {
+      // Silent background check: ignore offline/rate-limit errors cleanly.
+    } finally {
+      backgroundUpdateInFlight = false;
+    }
+  }
 
   const detectHostLang =
     typeof options.detectHostLanguage === 'function'
@@ -673,28 +733,65 @@ export async function createLivePaneServer(options = {}) {
       return;
     }
 
-    if (pathname === '/api/permissions/screen-recording') {
+    if (pathname === '/api/permissions/open' || pathname === '/api/permissions/screen-recording') {
       if (process.platform !== 'darwin' && !options.allowNonMacDisplay) {
         sendJson(res, 400, {
           ok: false,
           code: 'UNSUPPORTED_PLATFORM',
-          error: 'Screen Recording settings are macOS only',
+          error: 'macOS privacy settings are macOS only',
         });
         return;
       }
-      let requested = false;
-      try {
-        requested = Boolean(pipManager?.requestNativeScreenCaptureAccess?.()?.requested);
-      } catch {
-        // Best-effort TCC registration before opening System Settings.
+      const body = pathname === '/api/permissions/screen-recording' ? { target: 'antigravity_screen_recording' } : await readJsonBody(req);
+      const target = String(body.target || '').trim();
+      const DEEP_LINKS = {
+        accessibility: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
+        screen_recording: 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture',
+        antigravity_screen_recording:
+          'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture',
+      };
+      const isReveal = target === 'reveal_cua_app' || target === 'reveal_antigravity_app';
+      if (!(target in DEEP_LINKS) && !isReveal) {
+        sendJson(res, 400, { ok: false, code: 'INVALID_TARGET', error: 'Unknown permission target' });
+        return;
       }
-      const child = spawn(
-        'open',
-        ['x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture'],
-        { detached: true, stdio: 'ignore' },
-      );
-      child.unref?.();
-      sendJson(res, 200, { ok: true, opened: true, requested });
+      if (typeof options.openPermissionTarget === 'function') {
+        const customRes = await options.openPermissionTarget(target);
+        sendJson(res, 200, { ok: true, target, ...customRes });
+        return;
+      }
+      if (target in DEEP_LINKS) {
+        let requested = false;
+        if (target === 'antigravity_screen_recording') {
+          try {
+            requested = Boolean(pipManager?.requestNativeScreenCaptureAccess?.()?.requested);
+          } catch {
+            // Best-effort TCC registration before opening System Settings.
+          }
+        }
+        const child = spawn('open', [DEEP_LINKS[target]], { detached: true, stdio: 'ignore' });
+        child.unref?.();
+        sendJson(res, 200, { ok: true, opened: true, target, requested });
+        return;
+      }
+      if (isReveal) {
+        const appPath = resolveMacAppBundlePath(
+          target === 'reveal_cua_app' ? 'cua' : 'antigravity',
+          bridge.getStatus(),
+        );
+        if (!appPath || !existsSync(appPath)) {
+          sendJson(res, 404, {
+            ok: false,
+            code: 'APP_NOT_FOUND',
+            error: `Application bundle not found (${appPath || target})`,
+          });
+          return;
+        }
+        const child = spawn('open', ['-R', appPath], { detached: true, stdio: 'ignore' });
+        child.unref?.();
+        sendJson(res, 200, { ok: true, revealed: true, target, path: appPath });
+        return;
+      }
       return;
     }
 
@@ -767,6 +864,7 @@ export async function createLivePaneServer(options = {}) {
       const body = await readJsonBody(req);
       const force = Boolean(body.force);
       const checkRes = await pluginUpdater.checkForUpdate({ force });
+      publishUpdateNotice(checkRes);
       sendJson(res, 200, { ok: true, ...checkRes });
       return;
     }
@@ -775,6 +873,13 @@ export async function createLivePaneServer(options = {}) {
       const body = await readJsonBody(req);
       const autoRefresh = body.autoRefresh !== false;
       const applyRes = await pluginUpdater.applyUpdate();
+      if (applyRes.updated || applyRes.alreadyLatest) {
+        publishUpdateNotice({
+          hasUpdate: false,
+          latestVersion: applyRes.newVersion || PLUGIN_VERSION,
+          currentVersion: applyRes.newVersion || PLUGIN_VERSION,
+        });
+      }
       const canReloadHost = Boolean(
         applyRes.updated &&
           autoRefresh &&
@@ -1016,6 +1121,9 @@ export async function createLivePaneServer(options = {}) {
           const telemetryEnabled = telemetryRes
             ? /\benabled\b/.test(teleOut) && !/\bdisabled\b/.test(teleOut)
             : null;
+          if (process.platform === 'darwin' && pipManager?.getStatus?.()?.nativeScreenCaptureAccess === null) {
+            pipManager?.probeNativeScreenCaptureAccess?.();
+          }
           sendJson(res, 200, {
             ok: true,
             version: PLUGIN_VERSION,
@@ -1028,6 +1136,7 @@ export async function createLivePaneServer(options = {}) {
             captureStats: capture.getStats(),
             cdp: hostInjector ? hostInjector.getStatus() : { enabled: current.leftSidebarEntry, mounted: false },
             pip: getPipStatus(),
+            updateNotice: latestUpdateNotice,
             policySummary: {
               profile: policy.profile,
               enabledCount,
@@ -1156,12 +1265,37 @@ export async function createLivePaneServer(options = {}) {
       conversationWatchTimer = setInterval(pollActiveConversation, 650);
       conversationWatchTimer.unref?.();
     }
+    if (options.enableAutoUpdateCheck !== false && pluginUpdater) {
+      const startupDelayMs = Number.isFinite(Number(options.updateCheckStartupDelayMs))
+        ? Math.max(0, Number(options.updateCheckStartupDelayMs))
+        : 15_000;
+      const periodicMs = Number.isFinite(Number(options.updateCheckIntervalMs))
+        ? Math.max(60_000, Number(options.updateCheckIntervalMs))
+        : 6 * 3600_000;
+      updateStartupTimer = setTimeout(() => {
+        updateStartupTimer = null;
+        void runBackgroundUpdateCheck();
+      }, startupDelayMs);
+      updateStartupTimer.unref?.();
+      updatePeriodicTimer = setInterval(() => {
+        void runBackgroundUpdateCheck();
+      }, periodicMs);
+      updatePeriodicTimer.unref?.();
+    }
     hostInjector?.start();
   }
 
   function close() {
     if (closingPromise) return closingPromise;
     closingPromise = (async () => {
+      if (updateStartupTimer) {
+        clearTimeout(updateStartupTimer);
+        updateStartupTimer = null;
+      }
+      if (updatePeriodicTimer) {
+        clearInterval(updatePeriodicTimer);
+        updatePeriodicTimer = null;
+      }
       if (passivePipTimer) {
         clearInterval(passivePipTimer);
         passivePipTimer = null;

@@ -29,7 +29,7 @@
               <div class="cu-brand">
                 <img class="cu-brand-logo" src="/assets/logo.svg" alt="AGY Computer Use" />
                 <h1 class="cu-brand-title">Computer Use</h1>
-                <span id="nav-version" class="cu-version-pill">v0.2.1</span>
+                <span id="nav-version" class="cu-version-pill">v0.2.2</span>
                 <button type="button" id="nav-update-pill" class="cu-update-pill hidden"></button>
               </div>
             </div>
@@ -171,6 +171,73 @@
               </div>
             </div>
 
+            <!-- macOS Permissions Quick-Jump Card -->
+            <div id="card-permissions" class="card">
+              <div class="card-head">
+                <div>
+                  <div class="card-title" data-i18n="perm.card.title">macOS 系统权限快速定位</div>
+                  <div class="card-sub" data-i18n="perm.card.sub">
+                    按需直达系统设置对应页面，支持一键注册并定位 App 位置，无需手动逐层翻找。
+                  </div>
+                </div>
+                <button type="button" id="btn-grant-perms" class="btn-secondary" data-i18n="ops.perm.btn">
+                  打开权限引导
+                </button>
+              </div>
+              <div class="row-item">
+                <div class="row-info">
+                  <div class="row-title-inline">
+                    <span class="row-title" data-i18n="perm.acc.title">CuaDriver · 辅助功能（Accessibility）</span>
+                    <span id="perm-acc-pill" class="status-pill" data-i18n="common.detecting">检测中…</span>
+                  </div>
+                  <div class="row-desc" data-i18n="perm.acc.desc">
+                    后台点击、输入、读取无障碍控件树与调用菜单栏所必需。
+                  </div>
+                </div>
+                <div class="inline-form">
+                  <button type="button" id="btn-perm-acc" class="btn-secondary" data-i18n="perm.acc.btn">
+                    打开辅助功能设置
+                  </button>
+                  <button type="button" id="btn-reveal-cua" class="btn-ghost" data-i18n="perm.reveal.cua">
+                    在 Finder 定位 CuaDriver
+                  </button>
+                </div>
+              </div>
+              <div class="row-item">
+                <div class="row-info">
+                  <div class="row-title-inline">
+                    <span class="row-title" data-i18n="perm.scr.title">CuaDriver · 屏幕录制（Screen Recording）</span>
+                    <span id="perm-scr-pill" class="status-pill" data-i18n="common.detecting">检测中…</span>
+                  </div>
+                  <div class="row-desc" data-i18n="perm.scr.desc">
+                    后台窗口截屏、视觉校验与通用预览抓帧所必需。
+                  </div>
+                </div>
+                <button type="button" id="btn-perm-scr" class="btn-secondary" data-i18n="perm.scr.btn">
+                  打开屏幕录制设置
+                </button>
+              </div>
+              <div class="row-item">
+                <div class="row-info">
+                  <div class="row-title-inline">
+                    <span class="row-title" data-i18n="perm.agy.title">Antigravity · 屏幕录制（60 fps 原生 GPU 流）</span>
+                    <span id="perm-agy-pill" class="status-pill" data-i18n="common.detecting">检测中…</span>
+                  </div>
+                  <div class="row-desc" data-i18n="perm.agy.desc">
+                    解锁悬浮 PiP 60 fps 零拷贝硬件视频流（点右侧按钮自动把 Antigravity 注册进系统列表）。
+                  </div>
+                </div>
+                <div class="inline-form">
+                  <button type="button" id="btn-perm-agy" class="btn-primary" data-i18n="perm.agy.btn">
+                    解锁 60fps 录屏权限
+                  </button>
+                  <button type="button" id="btn-reveal-agy" class="btn-ghost" data-i18n="perm.reveal.agy">
+                    在 Finder 定位 Antigravity
+                  </button>
+                </div>
+              </div>
+            </div>
+
             <div class="card">
               <div class="card-head">
                 <div>
@@ -180,7 +247,7 @@
                   </div>
                 </div>
               </div>
-              <div class="row-item">
+              <div id="row-update-section" class="row-item">
                 <div class="row-info">
                   <div class="row-title" data-i18n="ops.update.title">插件版本与自动更新</div>
                   <div id="update-detail" class="row-desc" data-i18n="ops.update.idle">
@@ -205,17 +272,6 @@
                 </div>
                 <button type="button" id="btn-reload-plugin" class="btn-secondary" data-i18n="ops.reload.btn">
                   重载插件
-                </button>
-              </div>
-              <div class="row-item">
-                <div class="row-info">
-                  <div class="row-title" data-i18n="ops.perm.title">macOS 辅助功能与屏幕录制授权</div>
-                  <div id="perm-detail" class="row-desc" data-i18n="ops.perm.desc">
-                    启动官方引导程序将系统权限准确绑定至 CuaDriver.app。
-                  </div>
-                </div>
-                <button type="button" id="btn-grant-perms" class="btn-secondary" data-i18n="ops.perm.btn">
-                  打开权限引导
                 </button>
               </div>
               <div class="row-item">
@@ -615,8 +671,12 @@
         <div class="tool-modal-body">
           <div id="tool-modal-summary-callout" class="tool-modal-summary hidden"></div>
           <div class="tool-modal-sec">
-            <div class="tool-modal-sec-title" data-i18n="mcp.detail.desc_title">工具说明</div>
+            <div class="tool-modal-sec-title" data-i18n="mcp.detail.desc_title">完整功能说明</div>
             <div id="tool-modal-desc" class="tool-modal-desc">--</div>
+            <details id="tool-modal-raw-wrap" class="tool-raw-details hidden">
+              <summary data-i18n="mcp.detail.raw_toggle">查看上游英文原版文档</summary>
+              <div id="tool-modal-raw-desc" class="tool-raw-desc"></div>
+            </details>
           </div>
           <div class="tool-modal-sec">
             <div id="tool-modal-params-title" class="tool-modal-sec-title" data-i18n="mcp.detail.params_title">输入参数</div>
@@ -636,6 +696,7 @@
     </div>
 
     <div id="toast" class="toast hidden" role="status"></div>
+    <script defer src="/assets/tool-docs-zh.js"></script>
     <script defer src="/assets/i18n.js"></script>
     <script defer src="/assets/settings.js"></script>
   </body>

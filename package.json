@@ -1,6 +1,6 @@
 {
   "name": "agy-computer-use",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": false,
   "type": "module",
   "description": "AGY Computer Use — All-in-one Google Antigravity plugin packaged directly on top of open-source cua-driver (trycua/cua): lean desktop MCP proxy + Codex-style live desktop & virtual-display preview Sidecar.",

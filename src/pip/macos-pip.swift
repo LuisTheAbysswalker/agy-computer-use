@@ -719,6 +719,13 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     }
 }
 
+if CommandLine.arguments.contains("--check-screen-access") {
+    let granted = CGPreflightScreenCaptureAccess()
+    let line = "{\"nativeScreenCaptureAccess\":\(granted ? "true" : "false")}\n"
+    FileHandle.standardOutput.write(Data(line.utf8))
+    exit(0)
+}
+
 let app = NSApplication.shared
 let delegate = PipController()
 app.delegate = delegate

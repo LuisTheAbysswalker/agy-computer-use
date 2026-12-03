@@ -173,6 +173,7 @@ export function createHostSidebarInjector({
   let stopped = false;
   let pollTimer = null;
   let inFlight = null;
+  let currentUpdateNotice = null;
 
   const resolvedPortFile = portFilePath || resolveDevToolsActivePortPath();
   const initialPortInfo = readCdpPort(resolvedPortFile);
@@ -249,6 +250,7 @@ export function createHostSidebarInjector({
           pluginId: PLUGIN_ID,
           sidecarId: SIDECAR_ID,
           displayName: PLUGIN_DISPLAY_NAME,
+          updateNotice: currentUpdateNotice,
         });
 
         const results = await evaluateOnHubTargets(script);
@@ -459,6 +461,28 @@ export function createHostSidebarInjector({
     }
   }
 
+  async function setUpdateNotice(next) {
+    if (!next || typeof next !== 'object') {
+      currentUpdateNotice = null;
+    } else {
+      currentUpdateNotice = {
+        hasUpdate: Boolean(next.hasUpdate),
+        latestVersion: String(next.latestVersion || ''),
+        currentVersion: String(next.currentVersion || PLUGIN_VERSION),
+      };
+    }
+    if (stopped || !isEnabled) return { pushed: false, notice: currentUpdateNotice };
+    try {
+      const payload = JSON.stringify(currentUpdateNotice);
+      const results = await evaluateOnHubTargets(
+        `try { globalThis.__agyComputerUseHost?.setUpdateNotice?.(${payload}); } catch {}`,
+      );
+      return { pushed: results.length > 0, notice: currentUpdateNotice };
+    } catch {
+      return { pushed: false, notice: currentUpdateNotice };
+    }
+  }
+
   async function setEnabled(next) {
     isEnabled = Boolean(next);
     state.enabled = isEnabled;
@@ -499,6 +523,7 @@ export function createHostSidebarInjector({
     stop,
     sync,
     setEnabled,
+    setUpdateNotice,
     openSettingsInHost,
     openAuxPaneInHost,
     reloadHostTargets,

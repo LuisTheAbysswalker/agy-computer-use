@@ -188,10 +188,14 @@
       const displaySummary = I18N?.toolSummary
         ? I18N.toolSummary(item.name, item.summary)
         : item.summary || '';
+      const displayDesc = I18N?.toolDescription
+        ? I18N.toolDescription(item.name, item.description)
+        : item.description || '';
       if (
         q &&
         !item.name.toLowerCase().includes(q) &&
         !displaySummary.toLowerCase().includes(q) &&
+        !displayDesc.toLowerCase().includes(q) &&
         !String(item.description || '').toLowerCase().includes(q)
       ) {
         continue;
@@ -352,8 +356,11 @@
 
     const summaryCallout = $('tool-modal-summary-callout');
     const localSummary = I18N?.toolSummary ? I18N.toolSummary(item.name, item.summary) : item.summary || '';
+    const localDesc = I18N?.toolDescription
+      ? I18N.toolDescription(item.name, item.description)
+      : item.description || '';
     if (summaryCallout) {
-      if (localSummary && I18N?.lang === 'zh-CN' && localSummary !== item.description) {
+      if (localSummary && localSummary !== localDesc) {
         summaryCallout.textContent = localSummary;
         summaryCallout.classList.remove('hidden');
       } else {
@@ -361,7 +368,17 @@
       }
     }
 
-    $('tool-modal-desc').textContent = item.description || localSummary || t('mcp.detail.no_desc');
+    $('tool-modal-desc').textContent = localDesc || localSummary || t('mcp.detail.no_desc');
+
+    const rawWrap = $('tool-modal-raw-wrap');
+    const rawDescEl = $('tool-modal-raw-desc');
+    if (rawWrap && rawDescEl) {
+      const upstreamRaw = String(item.description || '').trim();
+      const showRawToggle = Boolean(upstreamRaw && I18N?.lang === 'zh-CN' && upstreamRaw !== localDesc);
+      rawWrap.classList.toggle('hidden', !showRawToggle);
+      rawWrap.open = false;
+      rawDescEl.textContent = showRawToggle ? upstreamRaw : '';
+    }
 
     const params = Array.isArray(item.params) ? item.params : [];
     $('tool-modal-params-title').textContent = t('mcp.detail.params_title', { count: params.length });
@@ -405,10 +422,13 @@
         }
 
         row.append(top);
-        if (p.description) {
+        const paramDescText = I18N?.toolParamDesc
+          ? I18N.toolParamDesc(p.name, p.description)
+          : p.description || '';
+        if (paramDescText) {
           const desc = document.createElement('div');
           desc.className = 'tool-param-desc';
-          desc.textContent = p.description;
+          desc.textContent = paramDescText;
           row.append(desc);
         }
         paramsEl.append(row);
@@ -512,7 +532,7 @@
     if (!d) return;
 
     if ($('nav-version')) {
-      $('nav-version').textContent = `v${d.version || BOOT.version || '0.2.1'}`;
+      $('nav-version').textContent = `v${d.version || BOOT.version || '0.2.2'}`;
     }
 
     // Driver KPI
@@ -527,26 +547,58 @@
       $('kpi-driver-dot').className = `status-dot ${drv.binaryFound ? 'dot-ok' : 'dot-warn'}`;
     }
 
-    // Permissions KPI
+    // Permissions KPI + Quick-Jump Card
     const perms = d.permissions;
+    const pip = d.pip || {};
     const permDot = $('kpi-perms-dot');
+    const permCard = $('card-permissions');
+    const setPermPill = (elId, stateKind, text) => {
+      const el = $(elId);
+      if (!el) return;
+      el.textContent = text;
+      el.className = `status-pill${stateKind ? ` ${stateKind}` : ''}`;
+    };
+
     if (d.platform !== 'darwin') {
       $('kpi-perms').textContent = t('kpi.perms_not_needed');
       $('kpi-perms-sub').textContent = d.platform;
-      $('btn-grant-perms').disabled = true;
+      if ($('btn-grant-perms')) $('btn-grant-perms').disabled = true;
+      if (permCard) permCard.classList.add('hidden');
       if (permDot) permDot.className = 'status-dot dot-ok';
-    } else if (perms) {
-      const bothOk = perms.accessibility && perms.screenRecording;
-      $('kpi-perms').textContent = bothOk ? t('kpi.perms_ready') : t('kpi.perms_missing');
-      $('kpi-perms-sub').textContent = t('kpi.perms_sub', {
-        acc: perms.accessibility ? t('kpi.perms_on') : t('kpi.perms_off'),
-        scr: perms.screenRecording ? t('kpi.perms_on') : t('kpi.perms_off'),
-      });
-      if (permDot) permDot.className = `status-dot ${bothOk ? 'dot-ok' : 'dot-warn'}`;
     } else {
-      $('kpi-perms').textContent = t('common.unknown');
-      $('kpi-perms-sub').textContent = t('kpi.perms_unconnected');
-      if (permDot) permDot.className = 'status-dot';
+      if (permCard) permCard.classList.remove('hidden');
+      if (perms) {
+        const bothOk = perms.accessibility && perms.screenRecording;
+        $('kpi-perms').textContent = bothOk ? t('kpi.perms_ready') : t('kpi.perms_missing');
+        $('kpi-perms-sub').textContent = t('kpi.perms_sub', {
+          acc: perms.accessibility ? t('kpi.perms_on') : t('kpi.perms_off'),
+          scr: perms.screenRecording ? t('kpi.perms_on') : t('kpi.perms_off'),
+        });
+        if (permDot) permDot.className = `status-dot ${bothOk ? 'dot-ok' : 'dot-warn'}`;
+        setPermPill(
+          'perm-acc-pill',
+          perms.accessibility ? 'ok' : 'warn',
+          perms.accessibility ? t('perm.status.granted') : t('perm.status.missing'),
+        );
+        setPermPill(
+          'perm-scr-pill',
+          perms.screenRecording ? 'ok' : 'warn',
+          perms.screenRecording ? t('perm.status.granted') : t('perm.status.missing'),
+        );
+      } else {
+        $('kpi-perms').textContent = t('common.unknown');
+        $('kpi-perms-sub').textContent = t('kpi.perms_unconnected');
+        if (permDot) permDot.className = 'status-dot';
+        setPermPill('perm-acc-pill', '', t('perm.status.unknown'));
+        setPermPill('perm-scr-pill', '', t('perm.status.unknown'));
+      }
+      if (pip.nativeScreenCaptureAccess === true) {
+        setPermPill('perm-agy-pill', 'ok', t('perm.status.gpu_ready'));
+      } else if (pip.nativeScreenCaptureAccess === false) {
+        setPermPill('perm-agy-pill', 'warn', t('perm.status.missing'));
+      } else {
+        setPermPill('perm-agy-pill', '', t('perm.status.unknown'));
+      }
     }
 
     // Profile KPI
@@ -590,7 +642,6 @@
       $('settings-path-hint').textContent = t('host.reset.path', { path: d.settingsPath });
     }
 
-    const pip = d.pip || {};
     const pipDetail = $('pip-status-detail');
     if (pipDetail) {
       if (!pip.supported) {
@@ -625,7 +676,31 @@
         if (screenRecBtn) screenRecBtn.classList.remove('hidden');
       }
     }
+    if (d.updateNotice && !state.updateInfo) {
+      state.updateInfo = d.updateNotice;
+    }
     renderUpdateState();
+  }
+
+  function notifyHostUpdateNotice(info) {
+    if (!IS_EMBEDDED_HOST) return;
+    try {
+      window.parent?.postMessage(
+        {
+          type: 'agy-cu-update-notice',
+          notice: info
+            ? {
+                hasUpdate: Boolean(info.hasUpdate),
+                latestVersion: String(info.latestVersion || ''),
+                currentVersion: String(info.currentVersion || ''),
+              }
+            : null,
+        },
+        '*',
+      );
+    } catch {
+      // Ignore cross-frame messaging errors.
+    }
   }
 
   function renderUpdateState() {
@@ -717,6 +792,7 @@
       const data = await res.json();
       if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
       state.updateInfo = data;
+      notifyHostUpdateNotice(data);
       if (!silent) {
         if (data.hasUpdate) {
           showToast(t('ops.update.badge', { ver: data.latestVersion }));
@@ -754,6 +830,7 @@
       if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
       if (data.alreadyLatest) {
         state.updateInfo = { ...(state.updateInfo || {}), hasUpdate: false, currentVersion: data.newVersion };
+        notifyHostUpdateNotice(state.updateInfo);
         showToast(t('ops.update.latest', { cur: data.newVersion, sha: '' }));
         return;
       }
@@ -763,6 +840,7 @@
       state.updateNotice = msg;
       showToast(msg);
       state.updateInfo = { ...(state.updateInfo || {}), hasUpdate: false, currentVersion: data.newVersion };
+      notifyHostUpdateNotice(state.updateInfo);
       if ($('nav-version')) $('nav-version').textContent = `v${data.newVersion}`;
       if (!data.hostReloadCapable) {
         setTimeout(() => window.location.reload(), 1600);
@@ -970,15 +1048,37 @@
       }
     });
 
-    $('btn-open-screen-rec')?.addEventListener('click', async () => {
+    async function openPermissionTarget(target, successToastKey) {
       try {
-        const res = await apiFetch('/api/permissions/screen-recording', { method: 'POST', body: '{}' });
+        const res = await apiFetch('/api/permissions/open', {
+          method: 'POST',
+          body: JSON.stringify({ target }),
+        });
         const data = await res.json();
         if (!res.ok || !data.ok) throw new Error(data.error || 'failed');
-        showToast(t('stream.native_gpu.opened'));
+        showToast(t(successToastKey));
       } catch (err) {
         showToast(err.message);
       }
+    }
+
+    $('btn-open-screen-rec')?.addEventListener('click', () => {
+      void openPermissionTarget('antigravity_screen_recording', 'perm.toast.opened_agy');
+    });
+    $('btn-perm-acc')?.addEventListener('click', () => {
+      void openPermissionTarget('accessibility', 'perm.toast.opened_acc');
+    });
+    $('btn-perm-scr')?.addEventListener('click', () => {
+      void openPermissionTarget('screen_recording', 'perm.toast.opened_scr');
+    });
+    $('btn-perm-agy')?.addEventListener('click', () => {
+      void openPermissionTarget('antigravity_screen_recording', 'perm.toast.opened_agy');
+    });
+    $('btn-reveal-cua')?.addEventListener('click', () => {
+      void openPermissionTarget('reveal_cua_app', 'perm.toast.revealed');
+    });
+    $('btn-reveal-agy')?.addEventListener('click', () => {
+      void openPermissionTarget('reveal_antigravity_app', 'perm.toast.revealed');
     });
 
     $('btn-grant-perms')?.addEventListener('click', async () => {
@@ -1171,6 +1271,22 @@
       renderUpdateState();
     } finally {
       renderingLang = false;
+    }
+  });
+
+  function focusUpdateSection() {
+    switchTab('overview');
+    const row = $('row-update-section');
+    if (row) {
+      row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      row.classList.add('row-highlight');
+      setTimeout(() => row.classList.remove('row-highlight'), 1800);
+    }
+  }
+
+  window.addEventListener('message', (ev) => {
+    if (ev.data && ev.data.type === 'agy-cu-focus-update') {
+      focusUpdateSection();
     }
   });
 

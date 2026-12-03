@@ -1162,6 +1162,38 @@ export function createPipManager({
     expanded = false;
   }
 
+  function probeNativeScreenCaptureAccess({ force = false } = {}) {
+    if (destroyed || platform !== 'darwin') {
+      return nativeScreenCaptureAccess;
+    }
+    if (!force && typeof nativeScreenCaptureAccess === 'boolean') {
+      return nativeScreenCaptureAccess;
+    }
+    try {
+      if (!helperBin) {
+        const built = ensureBinary({ dataDir, platform });
+        if (!built.available) {
+          compileError = built.reason || 'pip_helper_unavailable';
+          return nativeScreenCaptureAccess;
+        }
+        helperBin = built.binaryPath;
+        compileError = '';
+      }
+      const out = execFileSync(helperBin, ['--check-screen-access'], {
+        encoding: 'utf8',
+        timeout: 2_500,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim();
+      const parsed = JSON.parse(out || '{}');
+      if (typeof parsed.nativeScreenCaptureAccess === 'boolean') {
+        nativeScreenCaptureAccess = parsed.nativeScreenCaptureAccess;
+      }
+    } catch {
+      // Non-fatal; helper runtime events will still report access when spawned.
+    }
+    return nativeScreenCaptureAccess;
+  }
+
   function requestNativeScreenCaptureAccess() {
     if (destroyed || platform !== 'darwin') {
       return { requested: false, nativeScreenCaptureAccess };
@@ -1180,6 +1212,7 @@ export function createPipManager({
     reportActivity,
     setActiveConversation,
     hasActiveRuns,
+    probeNativeScreenCaptureAccess,
     requestNativeScreenCaptureAccess,
     getStatus,
     destroy,

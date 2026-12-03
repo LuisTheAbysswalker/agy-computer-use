@@ -198,7 +198,8 @@
       'mcp.overrides.empty': '未获取到上游工具列表，请确认 cua-driver 已安装并点击右上角「刷新状态」。',
       'mcp.overrides.no_match': '未找到匹配 "{query}" 的工具。',
       'mcp.card.details': '详情 ›',
-      'mcp.detail.desc_title': '上游工具完整说明',
+      'mcp.detail.desc_title': '完整功能说明',
+      'mcp.detail.raw_toggle': '查看上游英文原版文档',
       'mcp.detail.params_title': '输入参数（{count}）',
       'mcp.detail.params_empty': '此工具无需传入参数。',
       'mcp.detail.required': '必填',
@@ -207,6 +208,28 @@
       'mcp.detail.reset_default': '恢复档位默认',
       'mcp.detail.sync_hint': '修改后刷新 MCP 或在概览页点「重载插件」立即生效',
       'mcp.detail.no_desc': '暂无上游说明文档。',
+      'perm.card.title': 'macOS 系统权限快速定位',
+      'perm.card.sub': '按需直达系统设置对应页面，支持一键注册并定位 App 位置，无需手动逐层翻找。',
+      'perm.acc.title': 'CuaDriver · 辅助功能（Accessibility）',
+      'perm.acc.desc': '后台点击、输入、读取无障碍控件树与调用菜单栏所必需。',
+      'perm.acc.btn': '打开辅助功能设置',
+      'perm.scr.title': 'CuaDriver · 屏幕录制（Screen Recording）',
+      'perm.scr.desc': '后台窗口截屏、视觉校验与通用预览抓帧所必需。',
+      'perm.scr.btn': '打开屏幕录制设置',
+      'perm.agy.title': 'Antigravity · 屏幕录制（60 fps 原生 GPU 流）',
+      'perm.agy.desc': '解锁悬浮 PiP 60 fps 零拷贝硬件视频流（点右侧按钮自动把 Antigravity 注册进系统列表）。',
+      'perm.agy.btn': '解锁 60fps 录屏权限',
+      'perm.reveal.cua': '在 Finder 定位 CuaDriver',
+      'perm.reveal.agy': '在 Finder 定位 Antigravity',
+      'perm.status.granted': '已授权',
+      'perm.status.missing': '未授权',
+      'perm.status.gpu_ready': '已就绪 · 60fps',
+      'perm.status.unknown': '待检测',
+      'perm.toast.opened_acc': '已直达 macOS「隐私与安全性 → 辅助功能」',
+      'perm.toast.opened_scr': '已直达 macOS「隐私与安全性 → 屏幕与系统音频录制」',
+      'perm.toast.opened_agy': '已注册 Antigravity 并打开录屏设置：勾选后重启即可解锁 60fps 原生流',
+      'perm.toast.revealed': '已在 Finder 中高亮定位目标应用',
+      'perm.non_mac': '当前系统无需 macOS TCC 权限配置。',
       'aux.toast.fps_auto': '刷新率已切换为 Auto 自适应最高帧率',
       'mcp.cat.windows': '窗口与虚拟屏',
       'mcp.cat.observe': '观察与校验',
@@ -575,6 +598,7 @@
       'mcp.overrides.no_match': 'No tools matching "{query}".',
       'mcp.card.details': 'Details ›',
       'mcp.detail.desc_title': 'Full Documentation',
+      'mcp.detail.raw_toggle': 'View Raw Upstream Spec',
       'mcp.detail.params_title': 'Parameters ({count})',
       'mcp.detail.params_empty': 'This tool takes no input parameters.',
       'mcp.detail.required': 'required',
@@ -583,6 +607,28 @@
       'mcp.detail.reset_default': 'Reset to Profile Default',
       'mcp.detail.sync_hint': 'Refresh MCP or click Reload Plugin in Overview to apply',
       'mcp.detail.no_desc': 'No upstream description available.',
+      'perm.card.title': 'macOS Permission Quick-Jump',
+      'perm.card.sub': 'Jump directly to each exact System Settings privacy pane or reveal the target app bundle in Finder.',
+      'perm.acc.title': 'CuaDriver · Accessibility',
+      'perm.acc.desc': 'Required for background clicking, typing, reading AX trees, and native menu invocation.',
+      'perm.acc.btn': 'Open Accessibility',
+      'perm.scr.title': 'CuaDriver · Screen Recording',
+      'perm.scr.desc': 'Required for background window screenshots, visual checks, and fallback live streaming.',
+      'perm.scr.btn': 'Open Screen Recording',
+      'perm.agy.title': 'Antigravity · Screen Recording (60 fps GPU Stream)',
+      'perm.agy.desc': 'Unlocks zero-copy 60 fps native ScreenCaptureKit GPU streaming in Floating PiP.',
+      'perm.agy.btn': 'Unlock 60fps Access',
+      'perm.reveal.cua': 'Reveal CuaDriver in Finder',
+      'perm.reveal.agy': 'Reveal Antigravity in Finder',
+      'perm.status.granted': 'Granted',
+      'perm.status.missing': 'Missing',
+      'perm.status.gpu_ready': 'Ready · 60fps',
+      'perm.status.unknown': 'Pending',
+      'perm.toast.opened_acc': 'Opened macOS Privacy & Security → Accessibility',
+      'perm.toast.opened_scr': 'Opened macOS Privacy & Security → Screen Recording',
+      'perm.toast.opened_agy': 'Registered Antigravity and opened Screen Recording — enable & restart for 60fps',
+      'perm.toast.revealed': 'Revealed app bundle in Finder',
+      'perm.non_mac': 'macOS TCC permissions are not required on this platform.',
       'aux.toast.fps_auto': 'Switched frame rate to Auto adaptive',
       'mcp.cat.windows': 'Windows & Virtual Display',
       'mcp.cat.observe': 'Inspection & Verification',
@@ -846,55 +892,32 @@
     return activeLang;
   }
 
-  const TOOL_SUMMARIES_ZH = {
-    list_apps: '列出当前运行或已安装的桌面应用及其 PID / Bundle ID。',
-    list_windows: '枚举所有可见或后台桌面窗口的 PID、窗口 ID、标题与坐标尺寸。',
-    launch_app: '在后台或指定显示器启动目标应用（不抢占当前键鼠焦点）。',
-    kill_app: '终止或退出指定 PID / 应用进程。',
-    bring_to_front: '将目标应用或窗口前置激活到屏幕最前端。',
-    set_window_frame: '精确移动或调整目标窗口的位置与宽高（可移入虚拟屏幕）。',
-    agent_display: '创建、查看或移除 macOS 独立虚拟显示器，实现纯后台隔离操作。',
-    get_window_state: '读取目标窗口的无障碍控件树（生成 element_token）与可选窗口截图。',
-    get_desktop_state: '获取当前桌面全局概览、活跃窗口与全屏状态快照。',
-    verify_state: '断言校验窗口控件状态或文本是否达到预期结果（支持稳定采样）。',
-    zoom: '对屏幕或窗口指定局部区域进行高清放大截帧，便于辨认细小元素。',
-    get_screen_size: '查询主屏幕及多显示器的逻辑分辨率与缩放信息。',
-    run_steps: '按顺序批量执行多步点击/输入/按键动作，并在结束时顺带观测结果。',
-    run_script: '执行多步骤自动化脚本流，减少多轮工具调用往返开销。',
-    click: '对指定 element_token 控件或坐标执行后台/前台单击操作。',
-    double_click: '对目标控件或指定坐标执行双击操作。',
-    right_click: '对目标控件或坐标触发右键上下文菜单。',
-    drag: '从起点拖曳到终点（支持滑块调节、文件拖拽与画布平移）。',
-    type_text: '向目标窗口或聚焦输入框输入文本内容。',
-    press_key: '发送单个键盘按键（如 Return、Escape、Tab、方向键）。',
-    hotkey: '发送组合快捷键（如 Cmd+C、Cmd+V、Cmd+L 等）。',
-    set_value: '通过无障碍接口直接写入输入框或表单控件的值。',
-    scroll: '在目标窗口或指定坐标区域执行上下/左右滚动。',
-    invoke_menu: '直接调用 macOS 原生顶部菜单栏命令（无需模拟点击展开菜单）。',
-    clipboard_read: '读取系统剪贴板当前文本内容。',
-    clipboard_write: '将指定文本写入系统剪贴板。',
-    start_session: '显式初始化并命名一个新的桌面操控会话。',
-    end_session: '结束指定会话并释放相关后台句柄与状态。',
-    get_session: '查看单个活跃会话的运行状态与元数据。',
-    list_sessions: '列出 cua-driver 守护进程中全部活跃会话。',
-    check_permissions: '检查 macOS 辅助功能与屏幕录制权限是否已就绪。',
-    health_report: '输出本地 cua-driver 运行时健康诊断与版本报告。',
-    get_guide: '获取 cua-driver 内置操控指南与最佳实践说明。',
-    page: '操作内置浏览器页面（默认裁剪，避免与 Antigravity /browser 冲突）。',
-    get_browser_state: '读取浏览器页面 DOM/状态（默认裁剪，防浏览器工具冲突）。',
-    start_recording: '开始录制桌面操控轨迹与视频回放。',
-    stop_recording: '停止当前桌面轨迹录制并保存产出。',
-    get_recording_state: '查询当前录制任务状态与进度。',
-    replay_trajectory: '回放已录制的桌面操作轨迹。',
-    move_cursor: '移动代理光标位置（默认裁剪以节省 Schema Token）。',
-    get_cursor_position: '查询当前光标屏幕坐标（默认裁剪）。',
-  };
+  function getZhDocs() {
+    return window.AgyCuToolDocsZh || { tools: {}, params: {} };
+  }
 
   function toolSummary(name, upstreamSummary = '') {
-    if (activeLang === 'zh-CN' && TOOL_SUMMARIES_ZH[name]) {
-      return TOOL_SUMMARIES_ZH[name];
+    const zh = getZhDocs().tools[name];
+    if (activeLang === 'zh-CN' && zh?.summary) {
+      return zh.summary;
     }
-    return String(upstreamSummary || '').trim() || TOOL_SUMMARIES_ZH[name] || '';
+    return String(upstreamSummary || '').trim() || zh?.summary || '';
+  }
+
+  function toolDescription(name, upstreamDesc = '') {
+    const zh = getZhDocs().tools[name];
+    if (activeLang === 'zh-CN' && zh?.description) {
+      return zh.description;
+    }
+    return String(upstreamDesc || '').trim() || zh?.description || '';
+  }
+
+  function toolParamDesc(paramName, upstreamDesc = '') {
+    const zhParams = getZhDocs().params || {};
+    if (activeLang === 'zh-CN' && zhParams[paramName]) {
+      return zhParams[paramName];
+    }
+    return String(upstreamDesc || '').trim() || zhParams[paramName] || '';
   }
 
   function formatActionLabel(tool, app, ended) {
@@ -934,6 +957,8 @@
     resolveLang,
     formatActionLabel,
     toolSummary,
+    toolDescription,
+    toolParamDesc,
     onChange,
     get lang() {
       return activeLang;

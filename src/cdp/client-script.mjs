@@ -1,7 +1,7 @@
 // Self-contained, namespaced DOM script injected into Antigravity's Hub renderer via CDP (`src/cdp/client-script.mjs`).
 // Zero React/router private-symbol monkey-patching — coexists cleanly with agy-powertools and host upgrades.
 
-const HOST_SCRIPT_REV = 10;
+const HOST_SCRIPT_REV = 11;
 
 // Monochrome Material-Symbols-style 16x16 desktop + pointer icon matching Antigravity's native sidebar aesthetic.
 const COMPACT_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true" style="flex-shrink:0"><path d="M340-140v-60h110v-80H180q-33 0-56.5-23.5T100-360v-380q0-33 23.5-56.5T180-820h600q33 0 56.5 23.5T860-740v380q0 33-23.5 56.5T780-280H510v80h110v60H340ZM180-340h600q8 0 14-6t6-14v-380q0-8-6-14t-14-6H180q-8 0-14 6t-6 14v380q0 8 6 14t14 6Zm210-310 215 112-86 24-28 86-101-222Z"/></svg>`;
@@ -162,16 +162,18 @@ export function buildHostClientScript({
   pluginId = 'agy-computer-use',
   sidecarId = 'live_pane',
   displayName = 'AGY Computer Use',
+  updateNotice = null,
 }) {
   const cfg = JSON.stringify({
     rev: HOST_SCRIPT_REV,
     port: Number(port),
     token: String(token || ''),
-    version: String(version || '0.2.1'),
+    version: String(version || '0.2.2'),
     pluginId: String(pluginId),
     sidecarId: String(sidecarId),
     displayName: String(displayName),
     iconSvg: COMPACT_ICON_SVG,
+    updateNotice: updateNotice && typeof updateNotice === 'object' ? updateNotice : null,
   });
 
   return `(() => {
@@ -179,6 +181,7 @@ export function buildHostClientScript({
     const prev = globalThis.__agyComputerUseHost;
     if (prev && prev.rev === CFG.rev && prev.version === CFG.version && prev.port === CFG.port && prev.token === CFG.token && prev.isAlive?.()) {
       prev.ensureMounted?.();
+      if (CFG.updateNotice) prev.setUpdateNotice?.(CFG.updateNotice);
       return { status: 'already_mounted', version: CFG.version, rev: CFG.rev };
     }
     try { prev?.dispose?.(); } catch {}
@@ -199,6 +202,9 @@ export function buildHostClientScript({
     let overlayOpen = false;
     let navWrap = null;
     let navBtn = null;
+    let updatePillEl = null;
+    let updateNotice = CFG.updateNotice || null;
+    let pendingFocusUpdate = false;
     let overlayEl = null;
     let iframeEl = null;
     let mainHostEl = null;
@@ -274,6 +280,7 @@ export function buildHostClientScript({
       lastHostLang = lang;
       if (navBtn) {
         navBtn.title = isZhLang(lang) ? 'AGY Computer Use 设置与诊断' : 'AGY Computer Use Settings & Diagnostics';
+        updateNavButtonState();
       }
       const msg = { type: 'agy-cu-host-lang', lang };
       const targets = new Set();
@@ -390,24 +397,52 @@ export function buildHostClientScript({
       navBtn.style.background = active ? 'var(--sidebar-muted, rgba(148,163,184,0.16))' : '';
       navBtn.style.color = active ? 'var(--foreground)' : '';
       const rect = navBtn.getBoundingClientRect();
+      const collapsed = rect.width > 0 && rect.width < 96;
       const labelEl = navBtn.querySelector('[data-agy-cu-label]');
       if (labelEl) {
-        const collapsed = rect.width > 0 && rect.width < 96;
         labelEl.style.display = collapsed ? 'none' : '';
         navBtn.style.justifyContent = collapsed ? 'center' : 'flex-start';
       }
+      if (updatePillEl) {
+        const hasUpd = Boolean(updateNotice && updateNotice.hasUpdate && updateNotice.latestVersion);
+        if (hasUpd && !collapsed) {
+          const zh = isZhLang(detectHostLanguage());
+          updatePillEl.textContent = zh ? '新版' : 'New';
+          updatePillEl.title = zh
+            ? '发现新版本 v' + updateNotice.latestVersion + '，点击前往更新'
+            : 'Update v' + updateNotice.latestVersion + ' available. Click to open updates.';
+          updatePillEl.style.display = 'inline-flex';
+        } else {
+          updatePillEl.style.display = 'none';
+        }
+      }
+    }
+
+    function setUpdateNotice(next) {
+      if (!next || typeof next !== 'object') {
+        updateNotice = null;
+      } else {
+        updateNotice = {
+          hasUpdate: Boolean(next.hasUpdate),
+          latestVersion: String(next.latestVersion || ''),
+          currentVersion: String(next.currentVersion || CFG.version),
+        };
+      }
+      updateNavButtonState();
+      return updateNotice;
     }
 
     function ensureSidebarOrderStyle() {
       if (document.querySelector('style[data-agy-cu-root="' + STYLE_ATTR + '"]')) return;
       const style = document.createElement('style');
       style.dataset.agyCuRoot = STYLE_ATTR;
-      // Plugin-agnostic structural CSS: keep all single-row nav links/buttons grouped above any multi-item section/widget blocks
-      // inside the same flex-col sidebar container without mutating any other element's DOM order.
+      // Plugin-agnostic structural CSS + native-harmonious sidebar update badge (matching Antigravity & Powertools).
       style.textContent =
         'div:has(> [data-agy-cu-root="' +
         NAV_ATTR +
-        '"]) > :not([data-agy-cu-root]):has(> section, > div, > ul, > nav) { order: 10; }';
+        '"]) > :not([data-agy-cu-root]):has(> section, > div, > ul, > nav) { order: 10; }' +
+        '.agy-cu-sidebar-update-pill{margin-left:auto;flex:none;display:inline-flex;align-items:center;height:16px;padding:0 6px;border-radius:9999px;font-size:10px;line-height:1;font-weight:var(--agy-fw-semibold,600);white-space:nowrap;cursor:pointer;background:color-mix(in srgb,var(--primary,#8b5cf6) 15%,transparent);color:var(--primary,#a78bfa);border:1px solid color-mix(in srgb,var(--primary,#8b5cf6) 28%,transparent);transition:background 120ms ease,border-color 120ms ease}' +
+        '.agy-cu-sidebar-update-pill:hover{background:color-mix(in srgb,var(--primary,#8b5cf6) 24%,transparent);border-color:color-mix(in srgb,var(--primary,#8b5cf6) 42%,transparent)}';
       (document.head || document.documentElement).appendChild(style);
     }
 
@@ -439,6 +474,24 @@ export function buildHostClientScript({
       navBtn.className =
         'flex w-full items-center justify-start h-8 min-w-0 gap-1.5 px-2 py-1 rounded-lg text-secondary-foreground hover:bg-sidebar-muted hover:text-foreground transition-colors duration-150 cursor-pointer border-0 bg-transparent';
       navBtn.innerHTML = CFG.iconSvg + '<span data-agy-cu-label="1" class="truncate">Computer Use</span>';
+
+      updatePillEl = document.createElement('span');
+      updatePillEl.dataset.agyCuUpdatePill = '1';
+      updatePillEl.setAttribute('role', 'button');
+      updatePillEl.tabIndex = 0;
+      updatePillEl.className = 'agy-cu-sidebar-update-pill';
+      updatePillEl.style.display = 'none';
+      const jumpToUpdate = (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        openSettings({ focusUpdate: true });
+      };
+      updatePillEl.addEventListener('click', jumpToUpdate);
+      updatePillEl.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') jumpToUpdate(ev);
+      });
+      navBtn.appendChild(updatePillEl);
+
       navBtn.addEventListener('click', (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
@@ -452,8 +505,17 @@ export function buildHostClientScript({
       return true;
     }
 
-    function openSettings() {
+    function sendFocusUpdateToIframe() {
+      if (!pendingFocusUpdate || !iframeEl || !iframeEl.contentWindow) return;
+      pendingFocusUpdate = false;
+      try {
+        iframeEl.contentWindow.postMessage({ type: 'agy-cu-focus-update' }, '*');
+      } catch {}
+    }
+
+    function openSettings(opts = {}) {
       if (disposed) return false;
+      if (opts && opts.focusUpdate) pendingFocusUpdate = true;
       lastPath = location.pathname + location.search;
       ensureNavMounted();
       const host = findMainContentHost();
@@ -467,6 +529,7 @@ export function buildHostClientScript({
         updateNavButtonState();
         pushThemeToIframe();
         pushLangToIframe();
+        sendFocusUpdateToIframe();
         return true;
       }
 
@@ -493,10 +556,12 @@ export function buildHostClientScript({
         pushThemeToIframe();
         pushLangToIframe();
         pushHostContextToIframes(true);
+        sendFocusUpdateToIframe();
         setTimeout(() => {
           pushThemeToIframe();
           pushLangToIframe();
           pushHostContextToIframes(true);
+          sendFocusUpdateToIframe();
         }, 120);
       });
 
@@ -699,6 +764,8 @@ export function buildHostClientScript({
       if (!ev.data || typeof ev.data !== 'object') return;
       if (ev.data.type === 'agy-cu-close-settings') {
         closeSettings();
+      } else if (ev.data.type === 'agy-cu-update-notice') {
+        setUpdateNotice(ev.data.notice || null);
       } else if (ev.data.type === 'agy-cu-open-aux-pane') {
         const toggleBtn = document.querySelector('[data-testid="toggle-aux-sidebar"]');
         if (!toggleBtn) {
@@ -766,6 +833,7 @@ export function buildHostClientScript({
       isMounted: () => Boolean(navWrap && navWrap.isConnected),
       isOpen: () => isOverlayActuallyVisible(),
       ensureMounted: ensureNavMounted,
+      setUpdateNotice,
       openSettings,
       closeSettings,
       openAuxPane: openAuxLivePane,

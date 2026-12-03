@@ -460,16 +460,22 @@ test('CDP host injector reads DevToolsActivePort, mounts hub targets, opens sett
     const activeConv = await injector.getActiveConversationId();
     assert.equal(activeConv, '123');
 
+    // Sidebar update badge push via CDP
+    const updPush = await injector.setUpdateNotice({ hasUpdate: true, latestVersion: '0.9.0', currentVersion: '0.2.2' });
+    assert.equal(updPush.pushed, true);
+    assert.ok(evals.some((e) => e.expression.includes('setUpdateNotice') && e.expression.includes('0.9.0')));
+
     await injector.setEnabled(false);
     assert.equal(injector.getStatus().mounted, false);
     assert.ok(evals.some((e) => e.expression.includes('dispose?.()')));
 
     // Verify injected host script uses native monochrome currentColor icon, plugin-agnostic structural ordering,
-    // content-area bounds reporting, and aria-expanded Aux Pane activation.
+    // Powertools-harmonious sidebar update badge, content-area bounds reporting, and aria-expanded Aux Pane activation.
     const mountScript = evals.find((e) => e.expression.includes('data-agy-cu-root'))?.expression || '';
     assert.match(mountScript, /viewBox=\\"0 -960 960 960\\"/);
     assert.match(mountScript, /fill=\\"currentColor\\"/);
     assert.match(mountScript, /:has\(> section, > div, > ul, > nav\)/);
+    assert.match(mountScript, /agy-cu-sidebar-update-pill/);
     assert.doesNotMatch(mountScript, /data-agy-powertools-root/);
     assert.match(mountScript, /isOverlayActuallyVisible/);
     assert.match(mountScript, /getContentScreenBounds/);
@@ -478,7 +484,17 @@ test('CDP host injector reads DevToolsActivePort, mounts hub targets, opens sett
     assert.match(mountScript, /plugins-submenu-item/);
 
     // Guard against template-literal escape regressions across all generated CDP scripts.
-    assert.doesNotThrow(() => new Function(buildHostClientScript({ port: 54267, token: 'secret', version: '0.1.0' })));
+    assert.doesNotThrow(
+      () =>
+        new Function(
+          buildHostClientScript({
+            port: 54267,
+            token: 'secret',
+            version: '0.2.2',
+            updateNotice: { hasUpdate: true, latestVersion: '0.9.0' },
+          }),
+        ),
+    );
     assert.doesNotThrow(() => new Function(buildOpenAuxPaneScript()));
     assert.doesNotThrow(() => new Function(buildContentBoundsProbeScript()));
   } finally {
@@ -514,11 +530,25 @@ test('settings language sanitization and clean UI without trycua/cua noise', asy
     try {
       const i18nRes = await fetch(`${srv.origin}/assets/i18n.js`);
       assert.equal(i18nRes.status, 200);
+      const toolDocsRes = await fetch(`${srv.origin}/assets/tool-docs-zh.js`);
+      assert.equal(toolDocsRes.status, 200);
+      const toolDocsSrc = await toolDocsRes.text();
+      const fakeWin = {};
+      new Function('window', toolDocsSrc)(fakeWin);
+      assert.equal(Object.keys(fakeWin.AgyCuToolDocsZh.tools).length, 63);
+      assert.ok(fakeWin.AgyCuToolDocsZh.tools.get_window_state.description.length > 40);
+      assert.ok(fakeWin.AgyCuToolDocsZh.params.element_token.length > 10);
+
       const html = await (await fetch(`${srv.origin}/settings?token=adm`)).text();
       assert.match(html, /id="btn-back-top"/);
       assert.match(html, /id="btn-close-header"/);
       assert.match(html, /id="header-lang-switch"/);
+      assert.match(html, /src="\/assets\/tool-docs-zh\.js"/);
       assert.match(html, /src="\/assets\/i18n\.js"/);
+      assert.match(html, /id="card-permissions"/);
+      assert.match(html, /id="btn-perm-acc"/);
+      assert.match(html, /id="btn-perm-scr"/);
+      assert.match(html, /id="btn-perm-agy"/);
       assert.doesNotMatch(html, /trycua\/cua/i);
     } finally {
       await srv.close();
@@ -538,6 +568,107 @@ test('settings language sanitization and clean UI without trycua/cua noise', asy
     writeFileSync(ptPath, JSON.stringify({ enabled: false, language: 'zh-CN' }), 'utf8');
     assert.equal(detectAntigravityHostLanguage({ powertoolsSettingsPath: ptPath }), 'en');
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Sidecar /api/permissions/open dispatches allowlisted targets and auto-update check pushes sidebar notice', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-cu-perm-upd-'));
+  const store = createSettingsStore({ filePath: join(dir, 'settings.json') });
+  const openedTargets = [];
+  const pushedNotices = [];
+
+  const srv = await createLivePaneServer({
+    port: 0,
+    adminToken: 'adm',
+    viewerToken: 'view',
+    settingsStore: store,
+    allowNonMacDisplay: true,
+    enablePassivePipObserver: false,
+    enableConversationWatcher: false,
+    disableHostPreload: true,
+    updateCheckStartupDelayMs: 25,
+    bridge: {
+      getStatus: () => ({ binaryFound: true, binaryPath: '/Applications/CuaDriver.app/Contents/MacOS/cua-driver' }),
+      listTools: async () => [],
+      callTool: async () => ({ structuredContent: {} }),
+      destroy: () => {},
+    },
+    hostInjector: {
+      start() {},
+      async stop() {},
+      getStatus: () => ({ enabled: true, mounted: true, cdpPort: 50011, lastError: '' }),
+      async setUpdateNotice(n) {
+        pushedNotices.push(n);
+        return { pushed: true, notice: n };
+      },
+    },
+    pluginUpdater: {
+      async checkForUpdate() {
+        return {
+          hasUpdate: true,
+          currentVersion: '0.2.2',
+          latestVersion: '0.3.0',
+          commitSha: 'abc1234',
+          commitMessage: 'New features',
+          dirty: false,
+          installMode: 'git',
+        };
+      },
+      async applyUpdate() {
+        return { updated: true, newVersion: '0.3.0' };
+      },
+    },
+    openPermissionTarget: async (target) => {
+      openedTargets.push(target);
+      return { opened: true };
+    },
+  });
+
+  try {
+    // Wait briefly for startup background update check (25ms)
+    await new Promise((r) => setTimeout(r, 90));
+    assert.ok(pushedNotices.length >= 1);
+    assert.equal(pushedNotices[0].hasUpdate, true);
+    assert.equal(pushedNotices[0].latestVersion, '0.3.0');
+
+    const diag = await fetch(`${srv.origin}/api/diagnostics`, {
+      headers: { 'X-Sidecar-Token': 'adm' },
+    }).then((r) => r.json());
+    assert.equal(diag.updateNotice?.hasUpdate, true);
+    assert.equal(diag.updateNotice?.latestVersion, '0.3.0');
+
+    // Valid permission quick-jump targets
+    for (const target of [
+      'accessibility',
+      'screen_recording',
+      'antigravity_screen_recording',
+      'reveal_cua_app',
+      'reveal_antigravity_app',
+    ]) {
+      const res = await fetch(`${srv.origin}/api/permissions/open`, {
+        method: 'POST',
+        headers: { 'X-Sidecar-Token': 'adm', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target }),
+      });
+      assert.equal(res.status, 200);
+    }
+    assert.deepEqual(openedTargets, [
+      'accessibility',
+      'screen_recording',
+      'antigravity_screen_recording',
+      'reveal_cua_app',
+      'reveal_antigravity_app',
+    ]);
+
+    const badPerm = await fetch(`${srv.origin}/api/permissions/open`, {
+      method: 'POST',
+      headers: { 'X-Sidecar-Token': 'adm', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target: 'bogus_target' }),
+    });
+    assert.equal(badPerm.status, 400);
+  } finally {
+    await srv.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
