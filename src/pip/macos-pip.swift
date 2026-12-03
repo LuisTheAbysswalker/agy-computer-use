@@ -51,11 +51,14 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
     private weak var targetLayer: CALayer?
     private var stream: SCStream?
     private var activeWindowId: CGWindowID = 0
-    private var activeFps: Int = 30
+    private var activeFps: Int = 60
+    private var autoFpsMode: Bool = true
     private var activeExpanded: Bool = false
     private var paused: Bool = false
     private var deliveredFirstFrame: Bool = false
     private var streamEpoch: Int = 0
+    private var lastLowPowerCheckAt: TimeInterval = 0
+    private var lastConfig: SCStreamConfiguration? = nil
     private let outputQueue = DispatchQueue(label: "agy.cu.pip.sck", qos: .userInteractive)
 
     var onStateChange: ((Bool, Int) -> Void)?
@@ -73,8 +76,18 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
         paused = next
     }
 
-    func start(windowId: CGWindowID, fps: Int, expanded: Bool) {
-        let clampedFps = max(1, min(60, fps))
+    private func computeAutoGear() -> Int {
+        if ProcessInfo.processInfo.thermalState == .serious || ProcessInfo.processInfo.thermalState == .critical {
+            return 20
+        }
+        if ProcessInfo.processInfo.isLowPowerModeEnabled {
+            return 30
+        }
+        return 60
+    }
+
+    func start(windowId: CGWindowID, fps: Int, autoFps: Bool, expanded: Bool) {
+        let clampedFps = autoFps ? computeAutoGear() : max(1, min(60, fps))
         guard windowId > 0, Self.hasPermission() else {
             stop()
             return
@@ -82,6 +95,7 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
         if stream != nil,
            activeWindowId == windowId,
            activeFps == clampedFps,
+           autoFpsMode == autoFps,
            activeExpanded == expanded {
             return
         }
@@ -91,8 +105,10 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
         let myEpoch = streamEpoch
         activeWindowId = windowId
         activeFps = clampedFps
+        autoFpsMode = autoFps
         activeExpanded = expanded
         deliveredFirstFrame = false
+        lastLowPowerCheckAt = ProcessInfo.processInfo.systemUptime
 
         SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: false) { [weak self] content, error in
             guard let self = self else { return }
@@ -133,6 +149,7 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
                     return
                 }
 
+                self.lastConfig = cfg
                 self.stream = nextStream
                 nextStream.startCapture { [weak self] startErr in
                     guard let self = self else { return }
@@ -155,6 +172,7 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
         streamEpoch += 1
         let prev = stream
         stream = nil
+        lastConfig = nil
         activeWindowId = 0
         let wasActive = deliveredFirstFrame
         deliveredFirstFrame = false
@@ -197,6 +215,18 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
             if !self.deliveredFirstFrame {
                 self.deliveredFirstFrame = true
                 self.onStateChange?(true, fps)
+            } else if self.autoFpsMode {
+                let uptime = ProcessInfo.processInfo.systemUptime
+                if uptime - self.lastLowPowerCheckAt >= 4.0 {
+                    self.lastLowPowerCheckAt = uptime
+                    let desired = self.computeAutoGear()
+                    if desired != self.activeFps, let cfg = self.lastConfig {
+                        self.activeFps = desired
+                        cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(desired))
+                        stream.updateConfiguration(cfg) { _ in }
+                        self.onStateChange?(true, desired)
+                    }
+                }
             }
         }
     }
@@ -217,7 +247,8 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     private var webView: WKWebView!
     private var currentUrl: String = ""
     private var currentWindowId: CGWindowID = 0
-    private var currentFps: Int = 30
+    private var currentFps: Int = 60
+    private var currentAutoFps: Bool = true
     private var nativeStreamActive: Bool = false
     private var expanded: Bool = false
     private var compactSize: NSSize = NSSize(width: 360, height: 240)
@@ -333,7 +364,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         #if canImport(ScreenCaptureKit)
         if #available(macOS 12.3, *), let streamer = nativeStreamerAny as? NativeWindowStreamer {
             if panel.isVisible, currentWindowId > 0, hasNativeScreenAccess() {
-                streamer.start(windowId: currentWindowId, fps: currentFps, expanded: expanded)
+                streamer.start(windowId: currentWindowId, fps: currentFps, autoFps: currentAutoFps, expanded: expanded)
             } else {
                 streamer.stop()
             }
@@ -477,6 +508,9 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             if let wid = (msg["windowId"] as? NSNumber)?.uint32Value, wid > 0 {
                 currentWindowId = wid
             }
+            if let autoVal = msg["autoFps"] as? Bool {
+                currentAutoFps = autoVal
+            }
             if let fpsVal = (msg["fps"] as? NSNumber)?.intValue, fpsVal > 0 {
                 currentFps = max(1, min(60, fpsVal))
             }
@@ -539,6 +573,9 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         case "target":
             if let wid = (msg["windowId"] as? NSNumber)?.uint32Value {
                 currentWindowId = wid
+            }
+            if let autoVal = msg["autoFps"] as? Bool {
+                currentAutoFps = autoVal
             }
             if let fpsVal = (msg["fps"] as? NSNumber)?.intValue, fpsVal > 0 {
                 currentFps = max(1, min(60, fpsVal))

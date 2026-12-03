@@ -595,11 +595,13 @@ export function createPipManager({
       }
       if (bounds) run.lastBounds = bounds;
       const dims = computePipDimensions(s.pipSize, bounds);
+      const isAutoFps = s.defaultFps === 'auto' || Number(s.defaultFps) === 0;
       sendHelper({
         cmd: 'show',
         url,
         windowId: run.activeTarget?.windowId || 0,
-        fps: Number(s.defaultFps) || 10,
+        fps: isAutoFps ? 60 : Number(s.defaultFps) || 30,
+        autoFps: isAutoFps,
         corner: s.pipCorner,
         width: dims.width,
         height: dims.height,

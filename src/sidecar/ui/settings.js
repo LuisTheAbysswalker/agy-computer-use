@@ -37,6 +37,7 @@
     updateError: '',
     updateNotice: '',
     searchQuery: '',
+    selectedToolName: '',
   };
 
   const $ = (id) => document.getElementById(id);
@@ -184,10 +185,20 @@
     const q = state.searchQuery.trim().toLowerCase();
     const grouped = new Map();
     for (const item of catalog) {
-      if (q && !item.name.toLowerCase().includes(q)) continue;
+      const displaySummary = I18N?.toolSummary
+        ? I18N.toolSummary(item.name, item.summary)
+        : item.summary || '';
+      if (
+        q &&
+        !item.name.toLowerCase().includes(q) &&
+        !displaySummary.toLowerCase().includes(q) &&
+        !String(item.description || '').toLowerCase().includes(q)
+      ) {
+        continue;
+      }
       const cat = classifyToolCategory(item.name);
       if (!grouped.has(cat)) grouped.set(cat, []);
-      grouped.get(cat).push(item);
+      grouped.get(cat).push({ ...item, displaySummary });
     }
 
     if (grouped.size === 0) {
@@ -209,57 +220,230 @@
       for (const item of list) {
         const enabled = policy.isEnabled(item.name);
         const overridden = policy.isOverridden(item.name);
-        const chip = document.createElement('button');
-        chip.type = 'button';
-        chip.className = `tool-chip${enabled ? ' enabled' : ''}${overridden ? ' overridden' : ''}`;
-        chip.title = `${item.name} (${((item.bytes || 0) / 1024).toFixed(1)} KB)`;
+        const card = document.createElement('div');
+        card.className = `tool-card${enabled ? ' enabled' : ''}${overridden ? ' overridden' : ''}`;
+        card.setAttribute('role', 'button');
+        card.tabIndex = 0;
+
+        const main = document.createElement('div');
+        main.className = 'tool-card-main';
+
+        const head = document.createElement('div');
+        head.className = 'tool-card-head';
 
         const nameEl = document.createElement('span');
         nameEl.className = 'tool-name';
         nameEl.textContent = item.name;
+        head.append(nameEl);
 
-        const stateEl = document.createElement('span');
-        stateEl.className = 'tool-state';
-        stateEl.textContent = enabled
-          ? overridden
-            ? t('common.custom_on')
-            : t('common.enabled')
-          : overridden
-            ? t('common.custom_off')
-            : t('common.disabled');
+        const kbEl = document.createElement('span');
+        kbEl.className = 'tool-kb-pill';
+        kbEl.textContent = `${((item.bytes || 0) / 1024).toFixed(1)} KB`;
+        head.append(kbEl);
 
-        chip.append(nameEl, stateEl);
-        chip.addEventListener('click', () => toggleSingleTool(item.name));
-        grid.append(chip);
+        if (overridden) {
+          const ovEl = document.createElement('span');
+          ovEl.className = 'tool-override-pill';
+          ovEl.textContent = enabled ? t('common.custom_on') : t('common.custom_off');
+          head.append(ovEl);
+        }
+
+        const sumEl = document.createElement('div');
+        sumEl.className = 'tool-summary';
+        sumEl.textContent = item.displaySummary || t('mcp.detail.no_desc');
+
+        main.append(head, sumEl);
+
+        const ctrl = document.createElement('div');
+        ctrl.className = 'tool-card-ctrl';
+
+        const swLabel = document.createElement('label');
+        swLabel.className = 'switch switch-sm';
+        swLabel.title = enabled ? t('common.enabled') : t('common.disabled');
+        swLabel.addEventListener('click', (ev) => ev.stopPropagation());
+
+        const swInput = document.createElement('input');
+        swInput.type = 'checkbox';
+        swInput.checked = enabled;
+        swInput.setAttribute('aria-label', item.name);
+        swInput.addEventListener('click', (ev) => ev.stopPropagation());
+        swInput.addEventListener('change', (ev) => {
+          ev.stopPropagation();
+          void setSingleToolEnabled(item.name, swInput.checked);
+        });
+
+        const swSlider = document.createElement('span');
+        swSlider.className = 'slider';
+        swLabel.append(swInput, swSlider);
+
+        const cue = document.createElement('span');
+        cue.className = 'tool-detail-cue';
+        cue.textContent = t('mcp.card.details');
+
+        ctrl.append(swLabel, cue);
+        card.append(main, ctrl);
+
+        card.addEventListener('click', () => openToolModal(item.name));
+        card.addEventListener('keydown', (ev) => {
+          if (ev.target !== card) return;
+          if (ev.key === 'Enter' || ev.key === ' ') {
+            ev.preventDefault();
+            openToolModal(item.name);
+          }
+        });
+        grid.append(card);
       }
 
       sec.append(h, grid);
       container.append(sec);
     }
+
+    if (state.selectedToolName) {
+      renderToolModal();
+    }
   }
 
-  async function toggleSingleTool(toolName) {
+  function openToolModal(toolName) {
+    state.selectedToolName = toolName;
+    renderToolModal();
+    $('tool-modal-backdrop')?.classList.remove('hidden');
+  }
+
+  function closeToolModal() {
+    state.selectedToolName = '';
+    $('tool-modal-backdrop')?.classList.add('hidden');
+  }
+
+  function renderToolModal() {
+    const backdrop = $('tool-modal-backdrop');
+    if (!backdrop || !state.selectedToolName || !state.settings) return;
+    const item = (state.toolsCatalog || []).find((x) => x.name === state.selectedToolName);
+    if (!item) {
+      closeToolModal();
+      return;
+    }
+    const policy = computeEffectiveToolSet(state.settings);
+    const enabled = policy.isEnabled(item.name);
+    const baseAllowed = policy.isBaseAllowed(item.name);
+    const overridden = policy.isOverridden(item.name);
+    const cat = classifyToolCategory(item.name);
+
+    $('tool-modal-name').textContent = item.name;
+    $('tool-modal-size').textContent = `${((item.bytes || 0) / 1024).toFixed(1)} KB`;
+    $('tool-modal-meta').textContent = `${cat} · ${
+      baseAllowed ? t('mcp.detail.profile_default_on') : t('mcp.detail.profile_default_off')
+    }`;
+
+    const badge = $('tool-modal-badge');
+    if (badge) {
+      if (overridden) {
+        badge.textContent = enabled ? t('common.custom_on') : t('common.custom_off');
+        badge.classList.remove('hidden');
+      } else {
+        badge.classList.add('hidden');
+      }
+    }
+
+    const sw = $('tool-modal-switch');
+    if (sw) sw.checked = enabled;
+
+    const resetBtn = $('tool-modal-reset');
+    if (resetBtn) resetBtn.classList.toggle('hidden', !overridden);
+
+    const summaryCallout = $('tool-modal-summary-callout');
+    const localSummary = I18N?.toolSummary ? I18N.toolSummary(item.name, item.summary) : item.summary || '';
+    if (summaryCallout) {
+      if (localSummary && I18N?.lang === 'zh-CN' && localSummary !== item.description) {
+        summaryCallout.textContent = localSummary;
+        summaryCallout.classList.remove('hidden');
+      } else {
+        summaryCallout.classList.add('hidden');
+      }
+    }
+
+    $('tool-modal-desc').textContent = item.description || localSummary || t('mcp.detail.no_desc');
+
+    const params = Array.isArray(item.params) ? item.params : [];
+    $('tool-modal-params-title').textContent = t('mcp.detail.params_title', { count: params.length });
+    const paramsEl = $('tool-modal-params');
+    paramsEl.innerHTML = '';
+    if (params.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-note';
+      empty.textContent = t('mcp.detail.params_empty');
+      paramsEl.append(empty);
+    } else {
+      for (const p of params) {
+        const row = document.createElement('div');
+        row.className = 'tool-param-item';
+
+        const top = document.createElement('div');
+        top.className = 'tool-param-top';
+
+        const pn = document.createElement('span');
+        pn.className = 'tool-param-name';
+        pn.textContent = p.name;
+        top.append(pn);
+
+        const pt = document.createElement('span');
+        pt.className = 'tool-param-type';
+        pt.textContent = p.type || 'any';
+        top.append(pt);
+
+        if (p.required) {
+          const req = document.createElement('span');
+          req.className = 'tool-param-req';
+          req.textContent = t('mcp.detail.required');
+          top.append(req);
+        }
+
+        if (Array.isArray(p.enumValues) && p.enumValues.length > 0) {
+          const en = document.createElement('span');
+          en.className = 'tool-kb-pill';
+          en.textContent = p.enumValues.join(' | ');
+          top.append(en);
+        }
+
+        row.append(top);
+        if (p.description) {
+          const desc = document.createElement('div');
+          desc.className = 'tool-param-desc';
+          desc.textContent = p.description;
+          row.append(desc);
+        }
+        paramsEl.append(row);
+      }
+    }
+  }
+
+  async function setSingleToolEnabled(toolName, wantEnabled) {
     if (!state.settings) return;
     const s = state.settings;
     const policy = computeEffectiveToolSet(s);
-    const currentlyEnabled = policy.isEnabled(toolName);
     const baseAllowed = policy.isBaseAllowed(toolName);
 
     const extra = new Set(s.extraTools || []);
     const disabled = new Set(s.disableTools || []);
 
-    if (currentlyEnabled) {
-      extra.delete(toolName);
-      if (baseAllowed) disabled.add(toolName);
-    } else {
+    if (wantEnabled) {
       disabled.delete(toolName);
       if (!baseAllowed) extra.add(toolName);
+    } else {
+      extra.delete(toolName);
+      if (baseAllowed) disabled.add(toolName);
     }
 
     await savePatch({
       extraTools: [...extra],
       disableTools: [...disabled],
     });
+  }
+
+  async function resetSingleToolOverride(toolName) {
+    if (!state.settings) return;
+    const extra = (state.settings.extraTools || []).filter((n) => n !== toolName);
+    const disabled = (state.settings.disableTools || []).filter((n) => n !== toolName);
+    await savePatch({ extraTools: extra, disableTools: disabled });
   }
 
   function renderLangControls(langPref) {
@@ -295,11 +479,11 @@
 
     const fpsSel = $('set-fps');
     if (fpsSel) {
-      const targetVal = String(s.defaultFps);
+      const targetVal = s.defaultFps === 'auto' || Number(s.defaultFps) === 0 ? 'auto' : String(s.defaultFps);
       if ([...fpsSel.options].some((o) => o.value === targetVal)) {
         fpsSel.value = targetVal;
       } else {
-        fpsSel.value = '30';
+        fpsSel.value = 'auto';
       }
     }
     $('set-format').value = s.streamFormat;
@@ -328,7 +512,7 @@
     if (!d) return;
 
     if ($('nav-version')) {
-      $('nav-version').textContent = `v${d.version || BOOT.version || '0.1.5'}`;
+      $('nav-version').textContent = `v${d.version || BOOT.version || '0.2.0'}`;
     }
 
     // Driver KPI
@@ -642,6 +826,7 @@
         }
       }
     } catch (err) {
+      renderSettingsControls();
       showToast(t('toast.save_failed', { err: err.message }));
     }
   }
@@ -671,15 +856,36 @@
       $('btn-close-header')?.addEventListener('click', closeHostOverlay);
     }
 
-    // Pressing Esc inside the embedded iframe also closes Settings cleanly!
+    // Pressing Esc closes the Tool Detail Modal first, then closes embedded Settings cleanly!
     window.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Escape' && IS_EMBEDDED_HOST) {
+      if (ev.key !== 'Escape') return;
+      if (state.selectedToolName) {
+        closeToolModal();
+        return;
+      }
+      if (IS_EMBEDDED_HOST) {
         const activeTag = document.activeElement?.tagName;
         if (activeTag === 'INPUT' || activeTag === 'SELECT' || activeTag === 'TEXTAREA') {
           document.activeElement.blur();
           return;
         }
         closeHostOverlay();
+      }
+    });
+
+    $('tool-modal-close')?.addEventListener('click', closeToolModal);
+    $('tool-modal-done')?.addEventListener('click', closeToolModal);
+    $('tool-modal-backdrop')?.addEventListener('click', (ev) => {
+      if (ev.target === $('tool-modal-backdrop')) closeToolModal();
+    });
+    $('tool-modal-switch')?.addEventListener('change', (ev) => {
+      if (state.selectedToolName) {
+        void setSingleToolEnabled(state.selectedToolName, ev.target.checked);
+      }
+    });
+    $('tool-modal-reset')?.addEventListener('click', () => {
+      if (state.selectedToolName) {
+        void resetSingleToolOverride(state.selectedToolName);
       }
     });
 
@@ -900,7 +1106,8 @@
     });
 
     $('set-fps')?.addEventListener('change', (ev) => {
-      savePatch({ defaultFps: Number(ev.target.value) });
+      const v = ev.target.value;
+      savePatch({ defaultFps: v === 'auto' ? 'auto' : Number(v) });
     });
     $('set-format')?.addEventListener('change', (ev) => {
       savePatch({ streamFormat: ev.target.value });

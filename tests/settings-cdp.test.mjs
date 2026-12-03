@@ -73,12 +73,16 @@ test('settings store persists atomically, sanitizes bounds, and resolves extra/d
     assert.equal(sanitizedInvalid.toolProfile, 'desktop');
     assert.equal(sanitizedInvalid.streamFormat, 'jpeg');
 
-    // Schema v1 legacy defaultFps=3 migrates cleanly to v2 default (30 fps), while explicit custom choices are preserved
+    // Schema v1/v2 legacy defaultFps migrates cleanly to v3 'auto', while explicit custom choices are preserved
     const migratedV1 = sanitizeSettings({ schemaVersion: 1, defaultFps: 3 });
-    assert.equal(migratedV1.schemaVersion, 2);
-    assert.equal(migratedV1.defaultFps, 30);
-    const preservedCustom = sanitizeSettings({ schemaVersion: 1, defaultFps: 6 });
+    assert.equal(migratedV1.schemaVersion, 3);
+    assert.equal(migratedV1.defaultFps, 'auto');
+    const migratedV2 = sanitizeSettings({ schemaVersion: 2, defaultFps: 30 });
+    assert.equal(migratedV2.defaultFps, 'auto');
+    const preservedCustom = sanitizeSettings({ schemaVersion: 2, defaultFps: 6 });
     assert.equal(preservedCustom.defaultFps, 6);
+    assert.equal(sanitizeSettings({ defaultFps: 'auto' }).defaultFps, 'auto');
+    assert.equal(sanitizeSettings({ defaultFps: 0 }).defaultFps, 'auto');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -235,7 +239,21 @@ test('Sidecar exposes /settings, /api/settings, /api/diagnostics, /api/telemetry
     }),
     setCustomBinaryPath() {},
     async listTools() {
-      return [{ name: 'list_windows', inputSchema: {} }, { name: 'browser_click', inputSchema: {} }];
+      return [
+        {
+          name: 'list_windows',
+          description: 'List visible desktop windows.\n\nReturns PIDs, titles, and frames.',
+          inputSchema: {
+            type: 'object',
+            required: ['scope'],
+            properties: {
+              scope: { type: 'string', enum: ['all', 'visible'], description: 'Window scope filter' },
+              pid: { type: 'integer', description: 'Optional process ID' },
+            },
+          },
+        },
+        { name: 'browser_click', description: 'Click an element in browser.', inputSchema: {} },
+      ];
     },
     async runCli(args) {
       if (args[0] === 'telemetry' && args[1] === 'status') {
@@ -289,6 +307,17 @@ test('Sidecar exposes /settings, /api/settings, /api/diagnostics, /api/telemetry
     }).then((r) => r.json());
     assert.equal(getSet.ok, true);
     assert.equal(getSet.toolsCatalog.length, 2);
+    const listWinTool = getSet.toolsCatalog.find((t) => t.name === 'list_windows');
+    assert.equal(listWinTool.summary, 'List visible desktop windows.');
+    assert.match(listWinTool.description, /Returns PIDs/);
+    assert.equal(listWinTool.params.length, 2);
+    assert.deepEqual(listWinTool.params[0], {
+      name: 'scope',
+      type: 'string',
+      required: true,
+      description: 'Window scope filter',
+      enumValues: ['all', 'visible'],
+    });
 
     const diag = await fetch(`${srv.origin}/api/diagnostics`, {
       headers: { 'X-Sidecar-Token': 'admin-tok' },

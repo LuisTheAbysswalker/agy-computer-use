@@ -90,7 +90,8 @@
   - 档位外或非法工具调用直接在本地拦截；上游进程意外退出时自动拉起并透明重做 MCP `initialize` 握手；未安装驱动时优雅返回安装指引，不导致宿主崩溃循环。
 
 ### 2. 仿 Codex 自动弹出置顶悬浮 PiP 小窗（macOS 原生，默认开启）（`src/pip/`）
-- **原生非激活 `NSPanel` 浮窗**：使用 Swift + Cocoa + `WKWebView` 原生构建（首次自动编译并按哈希缓存）——无 Dock 图标（`.accessory`）、跨全屏/多桌面空间置顶（`.canJoinAllSpaces`），**绝不抢占当前键鼠焦点**。
+- **原生非激活 `NSPanel` + 60 fps `ScreenCaptureKit` GPU 硬件流**：使用 Swift + Cocoa + `ScreenCaptureKit` + `WKWebView` 原生构建（首次自动编译并按哈希缓存）——无 Dock 图标（`.accessory`）、跨全屏/多桌面空间置顶（`.canJoinAllSpaces`），零拷贝 `IOSurface` GPU 直出最高 **60 fps**，**绝不抢占当前键鼠焦点**。
+- **默认 `Auto` 自适应帧率调控**：默认按当前引擎最高流畅度运行（macOS 原生 GPU 流起跑 60 fps，通用回退流满速追帧），在温控升温、低电量模式、采集延迟升高或静止画面（连续 `304`）时平滑自动降档省电，画面一动立即回弹满速（也可手动锁定 `60 / 30 / 15 / 10 / 6 / 3 fps`）。
 - **锚定在 Antigravity 主内容区**：默认停靠主对话区域左上角（不遮挡左侧栏与顶栏），随窗口移动、缩放与多屏自动适配，手动拖拽后记住位置，切换角落立即平滑归位。
 - **精准目标追踪、多会话隔离与防闪烁保活**：内置 MCP 代理成对上报 `start`/`finish` 在途状态，解析 `pid`、`window_id`、`element_token` 快照句柄、`run_steps` 嵌套步骤以及中英文应用别名（如 `Calculator` ↔ `计算器`），并结合显式 `conversation_id` 与本地会话日志精确归因——切换不同 Antigravity 对话时自动隐藏/切换对应会话的 PiP，彻底杜绝并发串窗与执行中闪烁。
 - **跨平台自动兜底**：在 Windows / Linux（或 macOS 缺少 Swift 编译环境）下，自动兜底展开 Antigravity 右侧分屏控制台（同一任务最多兜底拉起一次，无 CDP 时手动点击退回独立大窗）。
@@ -102,9 +103,9 @@
 
 ### 4. 原生左侧栏单栏设置、诊断与一键更新（`src/cdp/` + `/settings`）
 - **原生单栏大屏设置**：当 Antigravity 开启本地调试端口时，使用与特定插件解耦的纯结构化 CSS 零冲突挂载单色 **Computer Use** 入口，点击在主区域展开单栏吸顶设置大屏，并支持 **中英双语自动实时同步**。
-- **内置检查更新与自动刷新 Antigravity**：设置页支持一键检查 GitHub 最新版本并原地更新（兼容 `git clone` 无损 fast-forward 拉取与脏工作区保护，以及 AGY Market / 压缩包安装模式）；更新完成后自动通过 CDP 刷新 Antigravity 宿主并重启 Sidecar 立即生效。
+- **内置检查更新、一键重载插件与自动刷新 Antigravity**：设置页支持一键检查 GitHub 最新版本并原地更新（兼容 `git clone` 无损 fast-forward 拉取与脏工作区保护，以及 AGY Market / 压缩包安装模式），并提供**重载插件**按钮热重启 Sidecar 并通过 CDP 自动刷新 Antigravity，无需重启整个应用。
 - **无调试端口无缝回退**：即使未开启 CDP 调试端口，点击右侧控制台顶栏的 **`⚙`** 图标也能直接打开完全一致的设置页。
-- **共享原子配置（`settings.json`）**：配置保存在 `~/.gemini/antigravity/plugin_data/agy-computer-use/settings.json`，**Sidecar 与 MCP 代理实时共享热读取**——可视化切换工具档位（`minimal` / `desktop` / `full`）并按需勾选全部 63 个单工具、配置悬浮 PiP 角落/尺寸/收起延迟、调节帧率画质、预设 macOS 虚拟屏规格、开关遥测、触发权限引导与复制诊断报告。
+- **共享原子配置（`settings.json`）与交互式 MCP 工具明细卡片**：配置保存在 `~/.gemini/antigravity/plugin_data/agy-computer-use/settings.json`，**Sidecar 与 MCP 代理实时共享热读取**——可视化切换工具档位（`minimal` / `desktop` / `full`），两列卡片展示全部 63 个工具的一句话中文简介与右侧独立开关，点击卡片弹窗查看上游完整文档与结构化参数表；支持配置 `Auto` 帧率、PiP、虚拟屏、遥测、权限引导与诊断导出。
 
 ---
 

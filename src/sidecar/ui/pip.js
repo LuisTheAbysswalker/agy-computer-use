@@ -34,8 +34,11 @@
     expanded: false,
     paused: false,
     nativeStream: false,
-    nativeFps: 30,
+    nativeFps: 60,
+    fpsMode: 'auto',
     fps: 30,
+    effectiveFps: 30,
+    ewmaLatencyMs: 0,
     consecutive304: 0,
     streamFormat: 'jpeg',
     jpegQuality: 82,
@@ -123,7 +126,10 @@
       if (frameAbort) frameAbort.abort();
       if (el.empty) el.empty.classList.add('hidden');
       setDot(state.paused ? 'paused' : 'live');
-      if (el.meta) el.meta.textContent = `${state.nativeFps || state.fps} fps · GPU`;
+      if (el.meta) {
+        const prefix = state.fpsMode === 'auto' ? 'Auto · ' : '';
+        el.meta.textContent = `${prefix}${state.nativeFps || state.fps} fps · GPU`;
+      }
     } else if (changed && !panelHidden && !state.paused) {
       state.lastEtag = '';
       scheduleNextFrame(10);
@@ -208,7 +214,14 @@
       const data = await res.json();
       const s = data?.settings;
       if (!s) return;
-      state.fps = Math.max(1, Math.min(60, Number(s.defaultFps) || 30));
+      if (s.defaultFps === 'auto' || Number(s.defaultFps) === 0) {
+        state.fpsMode = 'auto';
+        state.fps = 30;
+      } else {
+        state.fpsMode = 'manual';
+        state.fps = Math.max(1, Math.min(60, Number(s.defaultFps) || 30));
+        state.effectiveFps = state.fps;
+      }
       state.streamFormat = s.streamFormat || 'jpeg';
       state.jpegQuality = Number(s.jpegQuality) || 82;
       state.compactDim = Math.max(360, Number(s.compactDimension) || 680);
@@ -283,10 +296,34 @@
     }
   }
 
+  function computeAdaptiveDelay(elapsedMs, wasStatic) {
+    if (state.fpsMode !== 'auto') {
+      const idleFps = wasStatic && state.consecutive304 >= 3 ? Math.min(state.fps, 3) : state.fps;
+      state.effectiveFps = idleFps;
+      return Math.max(0, Math.round(1000 / idleFps) - elapsedMs);
+    }
+    if (wasStatic && state.consecutive304 >= 3) {
+      state.effectiveFps = state.consecutive304 >= 8 ? 2 : 3;
+      return Math.max(0, Math.round(1000 / state.effectiveFps) - elapsedMs);
+    }
+    const avg = state.ewmaLatencyMs || elapsedMs || 90;
+    // Start at max sustainable rate; if host/driver slows down (>240ms), step down smoothly with breathing room.
+    if (avg <= 160) {
+      state.effectiveFps = Math.max(6, Math.min(30, Math.round(1000 / Math.max(33, avg))));
+      return Math.max(0, Math.round(1000 / 30) - elapsedMs);
+    }
+    if (avg <= 260) {
+      state.effectiveFps = Math.max(4, Math.round(900 / avg));
+      return Math.max(20, Math.round(1000 / state.effectiveFps) - elapsedMs);
+    }
+    state.effectiveFps = Math.max(2, Math.floor(800 / avg));
+    return Math.max(60, Math.round(1000 / state.effectiveFps) - elapsedMs);
+  }
+
   function scheduleNextFrame(delayMs = null) {
     clearTimeout(frameTimer);
     if (state.nativeStream) return;
-    const ms = delayMs !== null ? Math.max(0, Math.round(delayMs)) : Math.max(16, Math.round(1000 / state.fps));
+    const ms = delayMs !== null ? Math.max(0, Math.round(delayMs)) : Math.max(16, Math.round(1000 / state.effectiveFps));
     frameTimer = setTimeout(fetchFrame, ms);
   }
 
@@ -333,14 +370,16 @@
 
       const latency = Number(res.headers.get('X-Frame-Latency-Ms') || 0);
       const elapsed = performance.now() - startedAt;
+      state.ewmaLatencyMs = state.ewmaLatencyMs ? state.ewmaLatencyMs * 0.7 + elapsed * 0.3 : elapsed;
       if (res.status === 304) {
         state.consecutive304 += 1;
         setDot('live');
-        if (el.meta) el.meta.textContent = `${latency}ms · 304`;
-        // Back off gently on completely static windows; snap right back on first motion frame.
-        const idleFps = state.consecutive304 >= 3 ? Math.min(state.fps, 3) : state.fps;
-        const targetMs = Math.max(16, Math.round(1000 / idleFps));
-        scheduleNextFrame(Math.max(0, targetMs - elapsed));
+        const nextDelay = computeAdaptiveDelay(elapsed, true);
+        if (el.meta) {
+          const modeTag = state.fpsMode === 'auto' ? `Auto ${state.effectiveFps}fps · ` : '';
+          el.meta.textContent = `${modeTag}${latency}ms · 304`;
+        }
+        scheduleNextFrame(nextDelay);
         return;
       }
 
@@ -365,12 +404,14 @@
       state.lastEtag = etag;
       if (el.empty) el.empty.classList.add('hidden');
       setDot('live');
-      if (el.meta) el.meta.textContent = `${bmp.width}×${bmp.height} · ${latency}ms`;
-      scheduleRender();
-
       const totalElapsed = performance.now() - startedAt;
-      const targetMs = Math.max(16, Math.round(1000 / state.fps));
-      scheduleNextFrame(Math.max(0, targetMs - totalElapsed));
+      const nextDelay = computeAdaptiveDelay(totalElapsed, false);
+      if (el.meta) {
+        const modeTag = state.fpsMode === 'auto' ? `Auto ~${state.effectiveFps}fps · ` : '';
+        el.meta.textContent = `${modeTag}${bmp.width}×${bmp.height} · ${latency}ms`;
+      }
+      scheduleRender();
+      scheduleNextFrame(nextDelay);
       return;
     } catch (err) {
       if (err.name !== 'AbortError') setDot('error');

@@ -24,7 +24,7 @@ const TOOL_NAME_RE = /^[a-z][a-z0-9_]{0,63}$/;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 
 export const DEFAULT_SETTINGS = Object.freeze({
-  schemaVersion: 2,
+  schemaVersion: 3,
   // UI Language ('auto' | 'zh-CN' | 'en')
   language: 'auto',
   // MCP Tool Policy
@@ -36,8 +36,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
   pipCorner: 'top-left',
   pipSize: 'medium',
   pipAutoHideSec: 8,
-  // Live Preview Performance (30 fps unlocks native macOS GPU streaming; fallback auto-caps cleanly & backs off on idle)
-  defaultFps: 30,
+  // Live Preview Performance ('auto' starts at max speed and steps down smoothly under load or idle; or 1..60)
+  defaultFps: 'auto',
   streamFormat: DEFAULT_STREAM_FORMAT,
   jpegQuality: DEFAULT_JPEG_QUALITY,
   compactDimension: DEFAULT_COMPACT_DIMENSION,
@@ -140,6 +140,14 @@ function sanitizeCleanString(raw, maxLen, fallback) {
   return trimmed.slice(0, maxLen);
 }
 
+function sanitizeDefaultFps(raw, fallback = DEFAULT_SETTINGS.defaultFps) {
+  if (raw === 'auto' || raw === 0 || raw === '0') return 'auto';
+  if (typeof raw === 'string' && raw.trim().toLowerCase() === 'auto') return 'auto';
+  const n = Number(raw);
+  if (Number.isFinite(n) && n > 0) return clampInt(n, 1, 60, 30);
+  return fallback;
+}
+
 export function sanitizeSettings(patch = {}, base = DEFAULT_SETTINGS) {
   const current = {
     ...DEFAULT_SETTINGS,
@@ -194,8 +202,17 @@ export function sanitizeSettings(patch = {}, base = DEFAULT_SETTINGS) {
     ? String(input.language ?? current.language)
     : DEFAULT_SETTINGS.language;
 
+  const rawFps =
+    Number(input.schemaVersion) > 0 &&
+    Number(input.schemaVersion) < 3 &&
+    (input.defaultFps === 3 || input.defaultFps === 30)
+      ? 'auto'
+      : input.defaultFps !== undefined
+        ? input.defaultFps
+        : current.defaultFps;
+
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     language,
     toolProfile,
     extraTools: cleanExtra,
@@ -212,12 +229,7 @@ export function sanitizeSettings(patch = {}, base = DEFAULT_SETTINGS) {
       120,
       DEFAULT_SETTINGS.pipAutoHideSec,
     ),
-    defaultFps: clampInt(
-      input.schemaVersion === 1 && input.defaultFps === 3 ? DEFAULT_SETTINGS.defaultFps : (input.defaultFps ?? current.defaultFps),
-      1,
-      60,
-      DEFAULT_SETTINGS.defaultFps,
-    ),
+    defaultFps: sanitizeDefaultFps(rawFps, DEFAULT_SETTINGS.defaultFps),
     streamFormat,
     jpegQuality: clampInt(input.jpegQuality ?? current.jpegQuality, 40, 95, DEFAULT_SETTINGS.jpegQuality),
     compactDimension: clampInt(

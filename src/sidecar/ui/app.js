@@ -48,7 +48,10 @@ const state = {
   agentActive: false,
   paused: false,
   expanded: IS_VIEWER,
+  fpsMode: 'auto',
   fps: 30,
+  effectiveFps: 30,
+  ewmaLatencyMs: 0,
   consecutive304: 0,
   streamFormat: 'jpeg',
   jpegQuality: DEFAULT_STREAM_QUALITY,
@@ -680,9 +683,33 @@ async function pollState({ force = false } = {}) {
   }
 }
 
+function computeAdaptiveDelay(elapsedMs, wasStatic) {
+  if (state.fpsMode !== 'auto') {
+    const idleFps = wasStatic && state.consecutive304 >= 3 ? Math.min(state.fps, 3) : state.fps;
+    state.effectiveFps = idleFps;
+    return Math.max(0, Math.round(1000 / idleFps) - elapsedMs);
+  }
+  if (wasStatic && state.consecutive304 >= 3) {
+    state.effectiveFps = state.consecutive304 >= 8 ? 2 : 3;
+    return Math.max(0, Math.round(1000 / state.effectiveFps) - elapsedMs);
+  }
+  const avg = state.ewmaLatencyMs || elapsedMs || 90;
+  if (avg <= 160) {
+    state.effectiveFps = Math.max(6, Math.min(30, Math.round(1000 / Math.max(33, avg))));
+    return Math.max(0, Math.round(1000 / 30) - elapsedMs);
+  }
+  if (avg <= 260) {
+    state.effectiveFps = Math.max(4, Math.round(900 / avg));
+    return Math.max(20, Math.round(1000 / state.effectiveFps) - elapsedMs);
+  }
+  state.effectiveFps = Math.max(2, Math.floor(800 / avg));
+  return Math.max(60, Math.round(1000 / state.effectiveFps) - elapsedMs);
+}
+
 function scheduleNextFrame(delayOverride = null) {
   clearTimeout(frameTimer);
-  const intervalMs = delayOverride !== null ? Math.max(0, Math.round(delayOverride)) : Math.max(16, Math.round(1000 / state.fps));
+  const intervalMs =
+    delayOverride !== null ? Math.max(0, Math.round(delayOverride)) : Math.max(16, Math.round(1000 / state.effectiveFps));
   frameTimer = setTimeout(fetchFrameTick, intervalMs);
 }
 
@@ -732,14 +759,16 @@ async function fetchFrameTick() {
     const frameH = Number(res.headers.get('X-Frame-Height') || 0);
     state.lastLatencyMs = latencyMs;
 
+    const elapsed = performance.now() - startedAt;
+    state.ewmaLatencyMs = state.ewmaLatencyMs ? state.ewmaLatencyMs * 0.7 + elapsed * 0.3 : elapsed;
+
     if (res.status === 304) {
       state.dedup304Count += 1;
       state.consecutive304 += 1;
       setPill('live', `LIVE · ${latencyMs}ms`);
+      const nextDelay = computeAdaptiveDelay(elapsed, true);
       updateFrameMeta(frameW, frameH, latencyMs, true);
-      const idleFps = state.consecutive304 >= 3 ? Math.min(state.fps, 3) : state.fps;
-      const targetMs = Math.max(16, Math.round(1000 / idleFps));
-      scheduleNextFrame(Math.max(0, targetMs - (performance.now() - startedAt)));
+      scheduleNextFrame(nextDelay);
       return;
     }
 
@@ -772,10 +801,9 @@ async function fetchFrameTick() {
     viewport.setBitmap(bitmap);
     if (el.stageEmpty) el.stageEmpty.classList.add('hidden');
     setPill('live', `LIVE · ${latencyMs}ms`);
+    const nextDelay = computeAdaptiveDelay(performance.now() - startedAt, false);
     updateFrameMeta(bitmap.width, bitmap.height, latencyMs, false);
-
-    const targetMs = Math.max(16, Math.round(1000 / state.fps));
-    scheduleNextFrame(Math.max(0, targetMs - (performance.now() - startedAt)));
+    scheduleNextFrame(nextDelay);
     return;
   } catch (err) {
     if (err.name === 'AbortError' || seq !== captureSeq) {
@@ -1037,8 +1065,17 @@ function wireEvents() {
   });
 
   el.fpsSelect?.addEventListener('change', (ev) => {
-    state.fps = Math.max(1, Math.min(60, Number(ev.target.value) || 10));
-    showToast(t('aux.toast.fps_changed', { fps: state.fps }));
+    const raw = ev.target.value;
+    if (raw === 'auto') {
+      state.fpsMode = 'auto';
+      state.fps = 30;
+      showToast(t('aux.toast.fps_auto'));
+    } else {
+      state.fpsMode = 'manual';
+      state.fps = Math.max(1, Math.min(60, Number(raw) || 30));
+      state.effectiveFps = state.fps;
+      showToast(t('aux.toast.fps_changed', { fps: state.fps }));
+    }
     scheduleNextFrame(10);
   });
 
@@ -1217,10 +1254,20 @@ async function loadUserSettings({ initial = false } = {}) {
     state.vdispHeight = Number(s.virtualDisplayHeight) || 800;
     state.vdispName = s.virtualDisplayName || 'Agent Desktop';
     if (initial) {
-      if (!IS_VIEWER && Number.isFinite(Number(s.defaultFps))) {
-        state.fps = Math.max(1, Math.min(60, Number(s.defaultFps)));
-        if (el.fpsSelect && [...el.fpsSelect.options].some((o) => o.value === String(state.fps))) {
-          el.fpsSelect.value = String(state.fps);
+      if (!IS_VIEWER) {
+        if (s.defaultFps === 'auto' || Number(s.defaultFps) === 0) {
+          state.fpsMode = 'auto';
+          state.fps = 30;
+          if (el.fpsSelect && [...el.fpsSelect.options].some((o) => o.value === 'auto')) {
+            el.fpsSelect.value = 'auto';
+          }
+        } else if (Number.isFinite(Number(s.defaultFps))) {
+          state.fpsMode = 'manual';
+          state.fps = Math.max(1, Math.min(60, Number(s.defaultFps)));
+          state.effectiveFps = state.fps;
+          if (el.fpsSelect && [...el.fpsSelect.options].some((o) => o.value === String(state.fps))) {
+            el.fpsSelect.value = String(state.fps);
+          }
         }
       }
       if (!(BOOT.initialPid && BOOT.initialWindowId)) {

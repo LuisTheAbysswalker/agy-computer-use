@@ -29,7 +29,7 @@
               <div class="cu-brand">
                 <img class="cu-brand-logo" src="/assets/logo.svg" alt="AGY Computer Use" />
                 <h1 class="cu-brand-title">Computer Use</h1>
-                <span id="nav-version" class="cu-version-pill">v0.1.5</span>
+                <span id="nav-version" class="cu-version-pill">v0.2.0</span>
                 <button type="button" id="nav-update-pill" class="cu-update-pill hidden"></button>
               </div>
             </div>
@@ -354,12 +354,13 @@
                   </div>
                 </div>
                 <select id="set-fps" class="select-field">
-                  <option value="3" data-i18n="stream.fps.3">3 fps（省电）</option>
-                  <option value="6" data-i18n="stream.fps.6">6 fps（均衡）</option>
-                  <option value="10" data-i18n="stream.fps.10">10 fps（流畅）</option>
-                  <option value="15" data-i18n="stream.fps.15">15 fps</option>
-                  <option value="30" data-i18n="stream.fps.30">30 fps（推荐 · 原生 GPU 丝滑）</option>
+                  <option value="auto" data-i18n="stream.fps.auto">Auto（推荐 · 最高帧率自适应降档）</option>
                   <option value="60" data-i18n="stream.fps.60">60 fps（原生 GPU 极速）</option>
+                  <option value="30" data-i18n="stream.fps.30">30 fps（原生 GPU 丝滑）</option>
+                  <option value="15" data-i18n="stream.fps.15">15 fps</option>
+                  <option value="10" data-i18n="stream.fps.10">10 fps（流畅）</option>
+                  <option value="6" data-i18n="stream.fps.6">6 fps（均衡）</option>
+                  <option value="3" data-i18n="stream.fps.3">3 fps（省电）</option>
                 </select>
               </div>
               <div class="row-item">
@@ -458,9 +459,9 @@
             <div class="card">
               <div class="card-head">
                 <div>
-                  <div class="card-title" data-i18n="mcp.overrides.title">单工具精细覆写</div>
+                  <div class="card-title" data-i18n="mcp.overrides.title">单工具明细与独立开关</div>
                   <div class="card-sub" data-i18n="mcp.overrides.sub">
-                    可在所选档位基础上单独放行或屏蔽某个工具（自动写入共享 settings.json）。
+                    每张卡片右侧可直接开关工具，点击卡片主体查看完整功能说明与参数定义（自动写入共享 settings.json）。
                   </div>
                 </div>
                 <div class="tool-filter-bar">
@@ -585,6 +586,53 @@
           </section>
         </div>
       </main>
+    </div>
+
+    <!-- MCP Tool Detail Modal -->
+    <div id="tool-modal-backdrop" class="tool-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="tool-modal-name">
+      <div class="tool-modal">
+        <div class="tool-modal-head">
+          <div class="tool-modal-title-wrap">
+            <div class="tool-modal-name-row">
+              <h3 id="tool-modal-name" class="tool-modal-name mono">--</h3>
+              <span id="tool-modal-size" class="tool-kb-pill">--</span>
+              <span id="tool-modal-badge" class="tool-override-pill hidden">--</span>
+            </div>
+            <div id="tool-modal-meta" class="tool-modal-meta">--</div>
+          </div>
+          <div class="tool-modal-head-actions">
+            <label class="switch" id="tool-modal-switch-wrap">
+              <input type="checkbox" id="tool-modal-switch" />
+              <span class="slider"></span>
+            </label>
+            <button type="button" id="tool-modal-close" class="btn-icon" aria-label="Close">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
+                <path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6" stroke-linecap="round" />
+              </svg>
+            </button>
+          </div>
+        </div>
+        <div class="tool-modal-body">
+          <div id="tool-modal-summary-callout" class="tool-modal-summary hidden"></div>
+          <div class="tool-modal-sec">
+            <div class="tool-modal-sec-title" data-i18n="mcp.detail.desc_title">工具说明</div>
+            <div id="tool-modal-desc" class="tool-modal-desc">--</div>
+          </div>
+          <div class="tool-modal-sec">
+            <div id="tool-modal-params-title" class="tool-modal-sec-title" data-i18n="mcp.detail.params_title">输入参数</div>
+            <div id="tool-modal-params" class="tool-param-list"></div>
+          </div>
+        </div>
+        <div class="tool-modal-foot">
+          <div class="tool-modal-foot-left">
+            <button type="button" id="tool-modal-reset" class="btn-ghost hidden" data-i18n="mcp.detail.reset_default">
+              恢复档位默认
+            </button>
+            <span class="tool-modal-hint" data-i18n="mcp.detail.sync_hint">修改后刷新 MCP 或点「重载插件」立即生效</span>
+          </div>
+          <button type="button" id="tool-modal-done" class="btn-secondary" data-i18n="common.close">关闭</button>
+        </div>
+      </div>
     </div>
 
     <div id="toast" class="toast hidden" role="status"></div>

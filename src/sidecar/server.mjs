@@ -61,6 +61,35 @@ const STATIC_ALLOWLIST = new Map([
   ['/assets/logo.png', { path: join(ASSETS_DIR, 'logo.png'), contentType: 'image/png' }],
 ]);
 
+function summarizeToolDescription(rawDesc) {
+  const text = String(rawDesc || '').trim();
+  if (!text) return '';
+  const firstPara = text.split(/\r?\n\s*\r?\n/)[0].replace(/\s+/g, ' ').trim();
+  const firstSentence = firstPara.split(/(?<=[.!?。！？])\s+/)[0] || firstPara;
+  return firstSentence.length > 140 ? `${firstSentence.slice(0, 137)}…` : firstSentence;
+}
+
+function extractToolParams(inputSchema) {
+  const props = inputSchema?.properties;
+  if (!props || typeof props !== 'object') return [];
+  const reqSet = new Set(Array.isArray(inputSchema?.required) ? inputSchema.required : []);
+  return Object.entries(props)
+    .slice(0, 32)
+    .map(([name, spec]) => {
+      const s = spec && typeof spec === 'object' ? spec : {};
+      const type = Array.isArray(s.type)
+        ? s.type.join(' | ')
+        : String(s.type || (Array.isArray(s.enum) ? 'enum' : 'any'));
+      return {
+        name,
+        type,
+        required: reqSet.has(name),
+        description: String(s.description || '').replace(/\s+/g, ' ').trim().slice(0, 320),
+        enumValues: Array.isArray(s.enum) ? s.enum.slice(0, 12).map(String) : undefined,
+      };
+    });
+}
+
 function computeVirtualDisplayFrame(win, targetDisplay) {
   const pad = 40;
   const maxW = Math.max(320, targetDisplay.width - pad * 2);
@@ -288,6 +317,9 @@ export async function createLivePaneServer(options = {}) {
         .map((t) => ({
           name: t.name,
           bytes: Buffer.byteLength(JSON.stringify(t)),
+          summary: summarizeToolDescription(t.description),
+          description: String(t.description || '').trim().slice(0, 2400),
+          params: extractToolParams(t.inputSchema),
         }));
       toolsCatalogCache = { tools: catalog, fetchedAt: now };
       return catalog;
