@@ -376,6 +376,9 @@ test('CDP host injector reads DevToolsActivePort, mounts hub targets, opens sett
         if (params.expression.includes('openSettings?.()')) {
           return { result: { value: true } };
         }
+        if (params.awaitPromise && params.expression.includes('openAuxPane')) {
+          return { result: { value: { opened: true, via: 'plugins_submenu' } } };
+        }
         if (params.expression.includes('getContentScreenBounds?.()')) {
           return {
             result: {
@@ -399,6 +402,9 @@ test('CDP host injector reads DevToolsActivePort, mounts hub targets, opens sett
 
     const openRes = await injector.openSettingsInHost();
     assert.equal(openRes.opened, true);
+
+    const openAuxRes = await injector.openAuxPaneInHost();
+    assert.deepEqual(openAuxRes, { opened: true, via: 'plugins_submenu' });
 
     await injector.setEnabled(false);
     assert.equal(injector.getStatus().mounted, false);

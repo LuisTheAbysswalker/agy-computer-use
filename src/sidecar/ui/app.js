@@ -78,6 +78,7 @@ const el = {
   standbyCard: document.getElementById('standby-card'),
   standbyDot: document.getElementById('standby-dot'),
   standbyTitle: document.getElementById('standby-title'),
+  standbyDesc: document.getElementById('standby-desc'),
   btnStandbyPip: document.getElementById('btn-standby-pip'),
   previewCard: document.getElementById('preview-card'),
   btnCollapsePreview: document.getElementById('btn-collapse-preview'),
@@ -185,11 +186,14 @@ function renderOnboardingPanel(kind, message) {
   let title = t('aux.onboard.err_title');
   let desc = message || '';
   let cmd = '';
+  const isWin = BOOT.platform === 'win32';
 
   if (kind === 'binary_missing') {
     title = t('aux.onboard.missing_title');
-    desc = t('aux.onboard.missing_desc');
-    cmd = '/bin/bash -c "$(curl -fsSL https://cua.ai/driver/install.sh)" -- --no-connect';
+    desc = isWin ? t('aux.onboard.missing_desc_win') : t('aux.onboard.missing_desc');
+    cmd = isWin
+      ? 'irm https://cua.ai/driver/install.ps1 | iex'
+      : '/bin/bash -c "$(curl -fsSL https://cua.ai/driver/install.sh)" -- --no-connect';
   } else if (kind === 'permissions_needed') {
     title = t('aux.onboard.perm_title');
     desc = t('aux.onboard.perm_desc');
@@ -197,7 +201,7 @@ function renderOnboardingPanel(kind, message) {
   } else {
     title = t('aux.onboard.err_title');
     desc = message || t('aux.onboard.err_desc');
-    cmd = '~/.local/bin/cua-driver doctor';
+    cmd = isWin ? 'cua-driver doctor' : '~/.local/bin/cua-driver doctor';
   }
 
   // Standalone viewer has no #state-panel; surface error clearly in its stage empty overlay & footer.
@@ -404,11 +408,15 @@ function renderWindowList() {
     const pipBtn = document.createElement('button');
     pipBtn.type = 'button';
     pipBtn.className = 'window-row-pip';
-    pipBtn.textContent = 'PiP';
-    pipBtn.title = t('aux.windows.pip_title');
+    pipBtn.textContent = state.pipSupported ? 'PiP' : t('aux.popout_btn_short');
+    pipBtn.title = state.pipSupported ? t('aux.windows.pip_title') : t('aux.windows.popout_title');
     pipBtn.addEventListener('click', (ev) => {
       ev.stopPropagation();
-      void openWindowInPip(w);
+      if (state.pipSupported) {
+        void openWindowInPip(w);
+      } else {
+        void triggerPopout({ pid: w.pid, windowId: w.windowId });
+      }
     });
 
     const selectForInlinePreview = () => {
@@ -444,11 +452,24 @@ function syncControlsUI() {
     if (el.previewCard) el.previewCard.classList.toggle('hidden', !state.previewOpen);
     if (el.standbyDot) el.standbyDot.classList.toggle('active', state.pipVisible || state.agentActive);
     if (el.standbyTitle) {
-      el.standbyTitle.textContent =
-        state.pipVisible || state.agentActive ? t('aux.standby.title_active') : t('aux.standby.title');
+      if (state.pipSupported) {
+        el.standbyTitle.textContent =
+          state.pipVisible || state.agentActive ? t('aux.standby.title_active') : t('aux.standby.title');
+      } else {
+        el.standbyTitle.textContent = state.agentActive
+          ? t('aux.standby.title_split_active')
+          : t('aux.standby.title_split');
+      }
+    }
+    if (el.standbyDesc) {
+      el.standbyDesc.textContent = state.pipSupported ? t('aux.standby.desc') : t('aux.standby.desc_split');
     }
     if (el.btnStandbyPip) {
-      el.btnStandbyPip.textContent = state.pipVisible ? t('aux.standby.hide_pip') : t('aux.standby.pop_pip');
+      if (state.pipSupported) {
+        el.btnStandbyPip.textContent = state.pipVisible ? t('aux.standby.hide_pip') : t('aux.standby.pop_pip');
+      } else {
+        el.btnStandbyPip.textContent = t('aux.popout_btn');
+      }
     }
     if (!state.previewOpen && state.status === 'ready') {
       setPill(state.pipVisible || state.agentActive ? 'live' : 'idle', t('aux.pill_standby'));
@@ -477,9 +498,13 @@ function syncControlsUI() {
   }
 
   if (el.btnPipToggle) {
-    el.btnPipToggle.classList.toggle('active', state.pipVisible);
+    el.btnPipToggle.classList.toggle('active', state.pipSupported && state.pipVisible);
     if (el.pipToggleLabel) {
-      el.pipToggleLabel.textContent = state.pipVisible ? t('aux.pip_btn_active') : t('aux.pip_btn');
+      el.pipToggleLabel.textContent = state.pipSupported
+        ? state.pipVisible
+          ? t('aux.pip_btn_active')
+          : t('aux.pip_btn')
+        : t('aux.popout_btn');
     }
   }
 
@@ -795,8 +820,14 @@ async function openWindowInPip(win) {
 }
 
 async function toggleFloatingPip() {
+  if (!state.pipSupported) {
+    await triggerPopout();
+    return;
+  }
   try {
-    const payload = state.selected ? { pid: state.selected.pid, windowId: state.selected.windowId } : {};
+    const payload = state.previewOpen && state.selected
+      ? { pid: state.selected.pid, windowId: state.selected.windowId }
+      : {};
     const res = await apiFetch('/api/pip/toggle', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -814,9 +845,10 @@ async function toggleFloatingPip() {
   }
 }
 
-async function triggerPopout() {
+async function triggerPopout(overrideTarget = null) {
   try {
-    const payload = state.selected ? { pid: state.selected.pid, windowId: state.selected.windowId } : {};
+    const target = overrideTarget || state.selected;
+    const payload = target ? { pid: target.pid, windowId: target.windowId } : {};
     const res = await apiFetch('/api/popout', {
       method: 'POST',
       body: JSON.stringify(payload),

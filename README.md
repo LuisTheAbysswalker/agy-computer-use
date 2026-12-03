@@ -61,9 +61,14 @@ Raw `cua-driver` exposes **63 MCP tools (~212 KB of JSON schemas)** — includin
 
 1. **Node.js 20.11+** (Node 22 recommended)
 2. Open-source **[`cua-driver` (`trycua/cua`)](https://github.com/trycua/cua)** signed system runtime (MIT):
-   ```bash
-   /bin/bash -c "$(curl -fsSL https://cua.ai/driver/install.sh)" -- --no-connect
-   ```
+   - **macOS / Linux**:
+     ```bash
+     /bin/bash -c "$(curl -fsSL https://cua.ai/driver/install.sh)" -- --no-connect
+     ```
+   - **Windows (PowerShell)**:
+     ```powershell
+     irm https://cua.ai/driver/install.ps1 | iex
+     ```
 3. On macOS, grant **Accessibility** and **Screen Recording** permissions to `CuaDriver.app`:
    ```bash
    ~/.local/bin/cua-driver permissions grant

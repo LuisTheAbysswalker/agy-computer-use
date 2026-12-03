@@ -51,6 +51,110 @@ export function buildContentBoundsProbeScript() {
   })();`;
 }
 
+// Standalone CDP script to expand Antigravity's Right Aux Pane & activate AGY Computer Use
+// even if the user disabled leftSidebarEntry (falls back gracefully when mounted host helper is absent).
+export function buildOpenAuxPaneScript({
+  pluginId = 'agy-computer-use',
+  sidecarId = 'live_pane',
+  displayName = 'AGY Computer Use',
+} = {}) {
+  const cfg = JSON.stringify({
+    pluginId: String(pluginId),
+    sidecarId: String(sidecarId),
+    displayName: String(displayName),
+  });
+  return `(async () => {
+    try {
+      if (typeof globalThis.__agyComputerUseHost?.openAuxPane === 'function') {
+        return await globalThis.__agyComputerUseHost.openAuxPane();
+      }
+      const CFG = ${cfg};
+      const waitForDom = (pred, timeoutMs = 800, intervalMs = 40) =>
+        new Promise((resolve) => {
+          const first = pred();
+          if (first) { resolve(first); return; }
+          const deadline = Date.now() + timeoutMs;
+          const timer = setInterval(() => {
+            const hit = pred();
+            if (hit || Date.now() >= deadline) {
+              clearInterval(timer);
+              resolve(hit || null);
+            }
+          }, intervalMs);
+        });
+      const isVisible = () => {
+        for (const f of document.querySelectorAll('iframe')) {
+          const src = String(f.getAttribute('src') || '');
+          if (!src.includes(CFG.pluginId + '--' + CFG.sidecarId) || src.includes('/settings')) continue;
+          const r = f.getBoundingClientRect();
+          if (r.width > 120 && r.height > 120) return true;
+        }
+        return false;
+      };
+      const toggleBtn = document.querySelector('[data-testid="toggle-aux-sidebar"]');
+      if (!toggleBtn) return { opened: false, reason: 'no_aux_sidebar' };
+      const collapsed =
+        toggleBtn.getAttribute('aria-expanded') === 'false' ||
+        toggleBtn.getAttribute('aria-pressed') === 'false';
+      if (collapsed) {
+        toggleBtn.click();
+        await waitForDom(
+          () =>
+            toggleBtn.getAttribute('aria-expanded') === 'true' ||
+            toggleBtn.getAttribute('aria-pressed') === 'true' ||
+            isVisible() ||
+            Boolean(document.querySelector('[data-testid="side-panel-new-tab-view"], [data-testid="side-panel-new-tab-button"]')),
+          700,
+        );
+      }
+      if (isVisible()) return { opened: true, via: 'already_active' };
+      const targetName = CFG.displayName.trim().toLowerCase();
+      for (const btn of document.querySelectorAll('button, [role="tab"]')) {
+        const r = btn.getBoundingClientRect();
+        if (r.width < 12 || r.height < 12 || r.top < 0 || r.top > 52 || r.left < window.innerWidth * 0.35) continue;
+        const title = String(btn.getAttribute('title') || btn.getAttribute('aria-label') || '').trim().toLowerCase();
+        const text = String(btn.textContent || '').trim().toLowerCase();
+        if (title.startsWith('close ') || title.includes('关闭')) continue;
+        if (title === targetName || text === targetName) {
+          btn.click();
+          if (await waitForDom(isVisible, 700)) return { opened: true, via: 'existing_tab' };
+          break;
+        }
+      }
+      let extCard = document.querySelector('[data-testid="new-tab-card-extensions"]');
+      if (!extCard || extCard.getBoundingClientRect().width < 10) {
+        const newTabBtn = document.querySelector('[data-testid="side-panel-new-tab-button"]');
+        if (newTabBtn) {
+          newTabBtn.click();
+          extCard = await waitForDom(() => {
+            const el = document.querySelector('[data-testid="new-tab-card-extensions"]');
+            return el && el.getBoundingClientRect().width > 10 ? el : null;
+          }, 700);
+        }
+      }
+      if (extCard) {
+        extCard.click();
+        const item = await waitForDom(() => {
+          for (const el of document.querySelectorAll('[data-testid="plugins-submenu-item"], [role="menuitem"]')) {
+            const r = el.getBoundingClientRect();
+            if (r.width < 12 || r.height < 12 || r.left < window.innerWidth * 0.35) continue;
+            const label = (String(el.textContent || '') + ' ' + String(el.getAttribute('title') || '')).toLowerCase();
+            if (label.includes(targetName) || label.includes('computer use')) return el;
+          }
+          return null;
+        }, 700);
+        if (item) {
+          item.click();
+          if (await waitForDom(isVisible, 900)) return { opened: true, via: 'plugins_submenu' };
+        }
+      }
+      return { opened: isVisible(), via: 'panel_toggled' };
+    } catch {
+      return { opened: false, reason: 'eval_error' };
+    }
+  })();`;
+}
+
 export function buildHostClientScript({
   port,
   token,

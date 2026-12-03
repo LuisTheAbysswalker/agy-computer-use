@@ -152,6 +152,7 @@ export function createPipManager({
   settingsStore,
   discovery = null,
   getAnchorBounds = null,
+  openAuxPaneFallback = null,
   platform = process.platform,
   dataDir = resolvePluginDataDir(),
   ensureBinary = ensureMacPipBinary,
@@ -171,6 +172,7 @@ export function createPipManager({
   let actionEnded = false;
   let activeRunKey = '';
   let dismissedRunKey = '';
+  let auxFallbackRunKey = '';
   let lastActivityAt = 0;
   let lastDirectActivityAt = 0;
   let autoHideTimer = null;
@@ -394,6 +396,7 @@ export function createPipManager({
     }
     if (manual) {
       dismissedRunKey = '';
+      auxFallbackRunKey = '';
       clearAutoHide();
     }
 
@@ -418,6 +421,27 @@ export function createPipManager({
       return { shown: true, mode: 'native-nspanel', dims, anchorRect };
     }
 
+    // Fallback Priority 1 (both auto & manual): open Antigravity's Right Split Console via CDP.
+    // On auto-popup, trigger at most once per task run so manually collapsing the right pane is respected.
+    if (typeof openAuxPaneFallback === 'function') {
+      const runKey = activeRunKey || 'auto';
+      const shouldTryAux = manual || auxFallbackRunKey !== runKey;
+      if (shouldTryAux) {
+        if (!manual) auxFallbackRunKey = runKey;
+        try {
+          const auxRes = await openAuxPaneFallback();
+          if (auxRes && auxRes.opened) {
+            return { shown: true, mode: 'aux-pane-fallback', via: auxRes.via || 'cdp' };
+          }
+        } catch {
+          // Continue to standalone browser fallback if manual.
+        }
+      } else {
+        return { shown: false, reason: 'aux_fallback_already_opened' };
+      }
+    }
+
+    // Fallback Priority 2 (manual only when CDP / right pane is unavailable): open standalone HD window.
     if (manual && typeof fallbackLauncher === 'function') {
       const fallbackUrl = buildPipUrl(activeTarget, { includeTarget: true });
       const dims = computePipDimensions(s.pipSize, null);

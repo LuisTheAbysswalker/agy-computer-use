@@ -17,7 +17,9 @@ const PREVIEW_HINT =
   `\nLive Preview: an always-on-top floating PiP window opens automatically when auto-PiP is enabled, and you can also surface [${SIDECAR_URI}](${SIDECAR_URI}) for the Antigravity side pane.`;
 
 const MISSING_BINARY_INSTRUCTIONS =
-  'Open-source cua-driver (https://github.com/trycua/cua) runtime is not installed yet. Install it via: /bin/bash -c "$(curl -fsSL https://cua.ai/driver/install.sh)" -- --no-connect, then grant macOS Accessibility & Screen Recording permissions via ~/.local/bin/cua-driver permissions grant.';
+  process.platform === 'win32'
+    ? 'Open-source cua-driver (https://github.com/trycua/cua) runtime is not installed yet. Install it in PowerShell via: irm https://cua.ai/driver/install.ps1 | iex'
+    : 'Open-source cua-driver (https://github.com/trycua/cua) runtime is not installed yet. Install it via: /bin/bash -c "$(curl -fsSL https://cua.ai/driver/install.sh)" -- --no-connect, then on macOS grant Accessibility & Screen Recording permissions via ~/.local/bin/cua-driver permissions grant.';
 
 function hasRequestId(msg) {
   return msg && msg.id !== undefined && msg.id !== null;

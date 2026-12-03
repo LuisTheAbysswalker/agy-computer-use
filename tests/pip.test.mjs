@@ -497,3 +497,57 @@ test('MCP proxy resolves element_token via snapshot cache, nested run_steps, and
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('createPipManager falls back to Right Aux Pane on non-macOS or helper failure once per run, then popout on manual', async () => {
+  const dir = makeTempDir();
+  try {
+    const settingsStore = createSettingsStore({ filePath: join(dir, 'settings.json') });
+    let auxCalls = 0;
+    let auxSucceeds = true;
+    let popoutCalls = 0;
+
+    const mgr = createPipManager({
+      getServerInfo: () => ({ origin: 'http://127.0.0.1:55555', port: 55555, adminToken: 'adm' }),
+      settingsStore,
+      platform: 'win32',
+      openAuxPaneFallback: async () => {
+        auxCalls += 1;
+        return auxSucceeds ? { opened: true, via: 'plugins_submenu' } : { opened: false, reason: 'no_cdp' };
+      },
+      fallbackLauncher: () => {
+        popoutCalls += 1;
+        return { launched: true, mode: 'windows-default' };
+      },
+    });
+
+    // 1. Auto activity on Windows automatically opens Right Aux Pane once for the task run
+    const r1 = await mgr.reportActivity({ tool: 'click', pid: 42, windowId: 100, app: 'Notepad', session: 'win-run-1' });
+    assert.equal(r1.autoPopped, true);
+    assert.equal(r1.mode, 'aux-pane-fallback');
+    assert.equal(auxCalls, 1);
+
+    // 2. Second activity in the SAME run does NOT repeatedly force-reopen the Right Aux Pane
+    const r2 = await mgr.reportActivity({ tool: 'type_text', pid: 42, windowId: 100, app: 'Notepad', session: 'win-run-1' });
+    assert.equal(r2.autoPopped, false);
+    assert.equal(r2.reason, 'aux_fallback_already_opened');
+    assert.equal(auxCalls, 1);
+
+    // 3. Brand-new session cleanly triggers Right Aux Pane fallback again
+    const r3 = await mgr.reportActivity({ tool: 'launch_app', pid: 55, windowId: 200, app: 'Calc', session: 'win-run-2' });
+    assert.equal(r3.autoPopped, true);
+    assert.equal(r3.mode, 'aux-pane-fallback');
+    assert.equal(auxCalls, 2);
+
+    // 4. Manual trigger when CDP/Aux Pane is unavailable degrades gracefully to standalone browser popout
+    auxSucceeds = false;
+    const rManual = await mgr.show({ manual: true });
+    assert.equal(rManual.shown, true);
+    assert.equal(rManual.mode, 'windows-default');
+    assert.equal(auxCalls, 3);
+    assert.equal(popoutCalls, 1);
+
+    mgr.destroy();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

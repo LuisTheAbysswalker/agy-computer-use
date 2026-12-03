@@ -4,7 +4,11 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { PLUGIN_DISPLAY_NAME, PLUGIN_ID, PLUGIN_VERSION, SIDECAR_ID } from '../shared/constants.mjs';
-import { buildContentBoundsProbeScript, buildHostClientScript } from './client-script.mjs';
+import {
+  buildContentBoundsProbeScript,
+  buildHostClientScript,
+  buildOpenAuxPaneScript,
+} from './client-script.mjs';
 
 const HUB_TITLE_RE = /(?:Antigravity(?:\s*(?:\([^)]+\)|\[[^\]]+\]))?)$/;
 const HUB_PATH_RE = /^\/(?:c\/[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}|powertools|customizations|automations)(?:\/|$)/;
@@ -308,6 +312,48 @@ export function createHostSidebarInjector({
     }
   }
 
+  async function openAuxPaneInHost({ timeoutMs = 3_500 } = {}) {
+    try {
+      const info = readCdpPort(state.portFilePath);
+      if (!info) return { opened: false, reason: 'no_cdp_port' };
+      const res = await fetchFn(`http://127.0.0.1:${info.port}/json/list`, {
+        signal: AbortSignal.timeout(Math.min(timeoutMs, 2_000)),
+      });
+      if (!res.ok) return { opened: false, reason: `cdp_http_${res.status}` };
+      const targets = await res.json();
+      const hubs = (Array.isArray(targets) ? targets : []).filter(isHubTarget);
+      if (hubs.length === 0) return { opened: false, reason: 'no_hub_target' };
+
+      const expr = buildOpenAuxPaneScript({
+        pluginId: PLUGIN_ID,
+        sidecarId: SIDECAR_ID,
+        displayName: PLUGIN_DISPLAY_NAME,
+      });
+      for (const hub of hubs) {
+        let client = null;
+        try {
+          client = await connectFn(hub.webSocketDebuggerUrl, { timeoutMs: Math.min(timeoutMs, 2_000) });
+          const evalRes = await client.send(
+            'Runtime.evaluate',
+            { expression: expr, returnByValue: true, awaitPromise: true },
+            timeoutMs,
+          );
+          const val = evalRes?.result?.value;
+          if (val && val.opened === true) {
+            return { opened: true, via: val.via || 'cdp' };
+          }
+        } catch {
+          // Try next hub target if any.
+        } finally {
+          client?.close();
+        }
+      }
+      return { opened: false, reason: 'aux_pane_unavailable' };
+    } catch {
+      return { opened: false, reason: 'cdp_error' };
+    }
+  }
+
   async function openSettingsInHost() {
     if (!isEnabled) return { opened: false, reason: 'disabled' };
     await sync();
@@ -358,6 +404,7 @@ export function createHostSidebarInjector({
     sync,
     setEnabled,
     openSettingsInHost,
+    openAuxPaneInHost,
     getHostContentBounds,
     getStatus,
   };

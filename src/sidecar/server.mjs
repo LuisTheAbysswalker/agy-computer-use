@@ -133,6 +133,10 @@ export async function createLivePaneServer(options = {}) {
             hostInjector && typeof hostInjector.getHostContentBounds === 'function'
               ? hostInjector.getHostContentBounds()
               : Promise.resolve(null),
+          openAuxPaneFallback: () =>
+            hostInjector && typeof hostInjector.openAuxPaneInHost === 'function'
+              ? hostInjector.openAuxPaneInHost()
+              : Promise.resolve({ opened: false, reason: 'no_cdp' }),
           fallbackLauncher: popoutLauncher,
         })
       : null);

@@ -59,9 +59,14 @@
 
 1. **Node.js 20.11+**（推荐 Node 22）
 2. 安装开源运行时 **[`cua-driver`（`trycua/cua`）](https://github.com/trycua/cua)**（MIT）：
-   ```bash
-   /bin/bash -c "$(curl -fsSL https://cua.ai/driver/install.sh)" -- --no-connect
-   ```
+   - **macOS / Linux**：
+     ```bash
+     /bin/bash -c "$(curl -fsSL https://cua.ai/driver/install.sh)" -- --no-connect
+     ```
+   - **Windows（PowerShell）**：
+     ```powershell
+     irm https://cua.ai/driver/install.ps1 | iex
+     ```
 3. macOS 授予 `CuaDriver.app` **辅助功能**与**屏幕录制**权限：
    ```bash
    ~/.local/bin/cua-driver permissions grant

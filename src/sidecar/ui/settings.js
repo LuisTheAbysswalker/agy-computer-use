@@ -606,7 +606,14 @@
         if (!res.ok || !data.ok || !data.shown) {
           throw new Error(data.error || data.reason || 'failed');
         }
-        showToast(t('toast.pip_shown'));
+        if (data.mode === 'aux-pane-fallback') {
+          showToast(t('toast.pip_fallback_aux'));
+          if (IS_EMBEDDED_HOST) closeHostOverlay();
+        } else if (data.mode === 'fallback-popout') {
+          showToast(t('toast.pip_fallback_popout'));
+        } else {
+          showToast(t('toast.pip_shown'));
+        }
         if (data.pip && state.diagnostics) {
           state.diagnostics.pip = data.pip;
           renderDiagnostics();
