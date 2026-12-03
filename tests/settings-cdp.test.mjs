@@ -394,11 +394,12 @@ test('CDP host injector reads DevToolsActivePort, mounts hub targets, opens sett
     assert.equal(injector.getStatus().mounted, false);
     assert.ok(evals.some((e) => e.expression.includes('dispose?.()')));
 
-    // Verify injected host script uses native monochrome currentColor icon & avoids Powertools DOM tug-of-war
+    // Verify injected host script uses native monochrome currentColor icon & plugin-agnostic structural ordering
     const mountScript = evals.find((e) => e.expression.includes('data-agy-cu-root'))?.expression || '';
     assert.match(mountScript, /viewBox=\\"0 -960 960 960\\"/);
     assert.match(mountScript, /fill=\\"currentColor\\"/);
-    assert.match(mountScript, /sidebar-running-group/);
+    assert.match(mountScript, /:has\(> section, > div, > ul, > nav\)/);
+    assert.doesNotMatch(mountScript, /data-agy-powertools-root/);
     assert.match(mountScript, /isOverlayActuallyVisible/);
   } finally {
     await injector.stop();

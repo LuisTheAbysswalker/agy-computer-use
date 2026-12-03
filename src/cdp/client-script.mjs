@@ -1,7 +1,7 @@
 // Self-contained, namespaced DOM script injected into Antigravity's Hub renderer via CDP (`src/cdp/client-script.mjs`).
 // Zero React/router private-symbol monkey-patching — coexists cleanly with agy-powertools and host upgrades.
 
-const HOST_SCRIPT_REV = 7;
+const HOST_SCRIPT_REV = 8;
 
 // Monochrome Material-Symbols-style 16x16 desktop + pointer icon matching Antigravity's native sidebar aesthetic.
 const COMPACT_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true" style="flex-shrink:0"><path d="M340-140v-60h110v-80H180q-33 0-56.5-23.5T100-360v-380q0-33 23.5-56.5T180-820h600q33 0 56.5 23.5T860-740v380q0 33-23.5 56.5T780-280H510v80h110v60H340ZM180-340h600q8 0 14-6t6-14v-380q0-8-6-14t-14-6H180q-8 0-14 6t-6 14v380q0 8 6 14t14 6Zm210-310 215 112-86 24-28 86-101-222Z"/></svg>`;
@@ -158,14 +158,11 @@ export function buildHostClientScript({ port, token, version, pluginId = 'agy-co
 
     function findSidebarAnchor() {
       const customLink = document.querySelector('a[href="/customizations"]');
-      if (!customLink || !customLink.parentElement) return null;
-      const container = customLink.parentElement;
-      const ptRunning = container.querySelector('[data-agy-powertools-root="sidebar-running-group"]');
-      const ptNode = container.querySelector('[data-agy-powertools-root="management"]');
-      const ptLink = container.querySelector('a[href="/powertools"]');
-      // Anchor after Powertools' running group (if mounted) or Powertools management so we never fight Powertools' insertBefore order.
-      const afterNode = ptRunning || ptNode || (ptLink ? (ptLink.closest('span') || ptLink) : customLink);
-      return { container, afterNode };
+      const container =
+        customLink?.parentElement ||
+        document.querySelector('[data-testid="sidebar-navigation-items"]');
+      if (!container) return null;
+      return { container };
     }
 
     function findMainContentHost() {
@@ -216,11 +213,12 @@ export function buildHostClientScript({ port, token, version, pluginId = 'agy-co
       if (document.querySelector('style[data-agy-cu-root="' + STYLE_ATTR + '"]')) return;
       const style = document.createElement('style');
       style.dataset.agyCuRoot = STYLE_ATTR;
-      // Place Computer Use visually right below Powertools and above Powertools' running-group without mutating DOM order.
+      // Plugin-agnostic structural CSS: keep all single-row nav links/buttons grouped above any multi-item section/widget blocks
+      // inside the same flex-col sidebar container without mutating any other element's DOM order.
       style.textContent =
         'div:has(> [data-agy-cu-root="' +
         NAV_ATTR +
-        '"]) > [data-agy-powertools-root="sidebar-running-group"] { order: 10 !important; }';
+        '"]) > :not([data-agy-cu-root]):has(> section, > div, > ul, > nav) { order: 10; }';
       (document.head || document.documentElement).appendChild(style);
     }
 
@@ -260,11 +258,7 @@ export function buildHostClientScript({ port, token, version, pluginId = 'agy-co
       });
 
       navWrap.appendChild(navBtn);
-      if (anchor.afterNode && anchor.afterNode.parentElement === anchor.container) {
-        anchor.afterNode.insertAdjacentElement('afterend', navWrap);
-      } else {
-        anchor.container.appendChild(navWrap);
-      }
+      anchor.container.appendChild(navWrap);
       updateNavButtonState();
       return true;
     }
