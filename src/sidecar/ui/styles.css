@@ -154,6 +154,9 @@ body {
   font-size: 10.5px;
   font-weight: 550;
   font-family: var(--cu-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
   border: 1px solid var(--cu-border);
   background: var(--cu-surface);
   color: var(--cu-muted);
@@ -527,6 +530,8 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  flex-wrap: nowrap;
+  white-space: nowrap;
   padding: 14px 10px 7px;
   background: linear-gradient(to top, rgba(10, 12, 18, 0.82), transparent);
   color: #cbd5e1;
@@ -542,6 +547,10 @@ body {
 
 .hover-hint-plain {
   color: #cbd5e1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .stage-quick-btns {
@@ -567,8 +576,10 @@ body {
 .caption-meta {
   font-size: 10.5px;
   font-family: var(--cu-mono);
+  font-variant-numeric: tabular-nums;
   color: #94a3b8;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .vdisp-tag {

@@ -52,6 +52,10 @@ const state = {
   fps: 30,
   effectiveFps: 30,
   ewmaLatencyMs: 0,
+  hudLastFlushAt: 0,
+  hudRenderedFrames: 0,
+  hudWindowStart: 0,
+  hudModeKey: '',
   consecutive304: 0,
   streamFormat: 'jpeg',
   jpegQuality: DEFAULT_STREAM_QUALITY,
@@ -693,17 +697,13 @@ function computeAdaptiveDelay(elapsedMs, wasStatic) {
     state.effectiveFps = state.consecutive304 >= 8 ? 2 : 3;
     return Math.max(0, Math.round(1000 / state.effectiveFps) - elapsedMs);
   }
-  const avg = state.ewmaLatencyMs || elapsedMs || 90;
-  if (avg <= 160) {
-    state.effectiveFps = Math.max(6, Math.min(30, Math.round(1000 / Math.max(33, avg))));
+  const avg = state.ewmaLatencyMs || elapsedMs || 95;
+  if (avg <= 260) {
+    state.effectiveFps = Math.max(4, Math.min(30, Math.round(1000 / Math.max(33, avg))));
     return Math.max(0, Math.round(1000 / 30) - elapsedMs);
   }
-  if (avg <= 260) {
-    state.effectiveFps = Math.max(4, Math.round(900 / avg));
-    return Math.max(20, Math.round(1000 / state.effectiveFps) - elapsedMs);
-  }
-  state.effectiveFps = Math.max(2, Math.floor(800 / avg));
-  return Math.max(60, Math.round(1000 / state.effectiveFps) - elapsedMs);
+  state.effectiveFps = Math.max(2, Math.floor(850 / avg));
+  return Math.max(35, Math.round(1000 / state.effectiveFps) - elapsedMs);
 }
 
 function scheduleNextFrame(delayOverride = null) {
@@ -760,14 +760,13 @@ async function fetchFrameTick() {
     state.lastLatencyMs = latencyMs;
 
     const elapsed = performance.now() - startedAt;
-    state.ewmaLatencyMs = state.ewmaLatencyMs ? state.ewmaLatencyMs * 0.7 + elapsed * 0.3 : elapsed;
+    state.ewmaLatencyMs = state.ewmaLatencyMs ? state.ewmaLatencyMs * 0.78 + elapsed * 0.22 : elapsed;
 
     if (res.status === 304) {
       state.dedup304Count += 1;
       state.consecutive304 += 1;
-      setPill('live', `LIVE · ${latencyMs}ms`);
       const nextDelay = computeAdaptiveDelay(elapsed, true);
-      updateFrameMeta(frameW, frameH, latencyMs, true);
+      updateFrameMeta(frameW, frameH, latencyMs, state.consecutive304 >= 3);
       scheduleNextFrame(nextDelay);
       return;
     }
@@ -800,7 +799,7 @@ async function fetchFrameTick() {
     state.lastEtag = etag;
     viewport.setBitmap(bitmap);
     if (el.stageEmpty) el.stageEmpty.classList.add('hidden');
-    setPill('live', `LIVE · ${latencyMs}ms`);
+    state.hudRenderedFrames += 1;
     const nextDelay = computeAdaptiveDelay(performance.now() - startedAt, false);
     updateFrameMeta(bitmap.width, bitmap.height, latencyMs, false);
     scheduleNextFrame(nextDelay);
@@ -817,24 +816,42 @@ async function fetchFrameTick() {
   }
 }
 
-function updateFrameMeta(w, h, latencyMs, was304) {
+function updateFrameMeta(w, h, latencyMs, isIdle) {
+  const now = performance.now();
+  const modeKey = `${isIdle ? 'idle' : 'live'}:${state.fpsMode}`;
+  const modeChanged = modeKey !== state.hudModeKey;
+  if (!modeChanged && state.hudLastFlushAt > 0 && now - state.hudLastFlushAt < 1000) {
+    return;
+  }
+  const windowMs = state.hudWindowStart > 0 ? Math.max(250, now - state.hudWindowStart) : 0;
+  const measuredFps =
+    !isIdle && windowMs > 0 && state.hudRenderedFrames > 0
+      ? Math.max(1, Math.min(60, Math.round((state.hudRenderedFrames * 1000) / windowMs)))
+      : state.effectiveFps;
+  state.hudLastFlushAt = now;
+  state.hudWindowStart = now;
+  state.hudRenderedFrames = 0;
+  state.hudModeKey = modeKey;
+
+  const smoothMs = Math.max(1, Math.round(state.ewmaLatencyMs || latencyMs || 0));
+  setPill('live', `LIVE · ${smoothMs}ms`);
   const dims = w && h ? `${w}×${h}` : '';
-  const suffix = was304 ? ' · 304' : '';
+  const fpsTag = state.fpsMode === 'auto' ? `Auto · ${measuredFps} fps` : `${measuredFps} fps`;
   if (el.captionMeta) {
-    el.captionMeta.textContent = `${dims}${dims ? ' · ' : ''}${latencyMs}ms${suffix}`;
+    el.captionMeta.textContent = isIdle ? `${fpsTag} · idle` : `${fpsTag} · ${smoothMs}ms`;
   }
   if (el.lbDims) {
     el.lbDims.textContent = dims;
   }
   if (el.lbPerf) {
     el.lbPerf.textContent = t('aux.lb_perf', {
-      fps: state.fps,
-      ms: latencyMs,
-      dedup: was304 ? t('aux.lb_dedup') : '',
+      fps: measuredFps,
+      ms: smoothMs,
+      dedup: isIdle ? t('aux.lb_dedup') : '',
     });
   }
   if (el.telePerf) {
-    el.telePerf.textContent = t('aux.tele_perf', { lat: `${latencyMs}ms`, kb: state.lastSavedKb });
+    el.telePerf.textContent = t('aux.tele_perf', { lat: `${smoothMs}ms`, kb: state.lastSavedKb });
   }
 }
 

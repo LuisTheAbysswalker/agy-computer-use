@@ -354,6 +354,8 @@
       'pip.ui.title_pause': '暂停 / 继续',
       'pip.ui.title_stop': '紧急停止所有 Cua 会话',
       'pip.ui.title_close': '隐藏浮窗（不中断任务）',
+      'pip.ui.unlock_gpu': '解锁 60fps',
+      'pip.ui.unlock_gpu_title': '开启 macOS 屏幕录制权限即可解锁 60 fps 原生 GPU 画面',
 
       'pip.act.launch_app': '正在启动应用',
       'pip.act.get_window_state': '正在读取界面',
@@ -728,6 +730,8 @@
       'pip.ui.title_pause': 'Pause / Resume',
       'pip.ui.title_stop': 'Emergency stop all Cua sessions',
       'pip.ui.title_close': 'Hide PiP (keeps task running)',
+      'pip.ui.unlock_gpu': 'Unlock 60fps',
+      'pip.ui.unlock_gpu_title': 'Enable macOS Screen Recording for Antigravity to unlock 60 fps GPU stream',
 
       'pip.act.launch_app': 'Launching app',
       'pip.act.get_window_state': 'Reading UI',

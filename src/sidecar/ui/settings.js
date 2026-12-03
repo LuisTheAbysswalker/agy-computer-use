@@ -512,7 +512,7 @@
     if (!d) return;
 
     if ($('nav-version')) {
-      $('nav-version').textContent = `v${d.version || BOOT.version || '0.2.0'}`;
+      $('nav-version').textContent = `v${d.version || BOOT.version || '0.2.1'}`;
     }
 
     // Driver KPI

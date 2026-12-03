@@ -150,6 +150,14 @@ test('createPipManager honors autoPip default, session dismiss suppression, and 
     assert.equal(mgr.getStatus().streamMode, 'native-sck');
     assert.equal(mgr.getStatus().nativeScreenCaptureAccess, true);
 
+    // Explicit screen capture permission request forwards cmd and handles screenAccess event
+    const reqRes = mgr.requestNativeScreenCaptureAccess();
+    assert.equal(reqRes.requested, true);
+    assert.equal(sent.at(-1).cmd, 'requestScreenCapture');
+    proc.stdout.write(`${JSON.stringify({ event: 'screenAccess', nativeScreenCaptureAccess: false })}\n`);
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(mgr.getStatus().nativeScreenCaptureAccess, false);
+
     // 2. User manually closes PiP -> suppresses further auto-pops in SAME session
     proc.stdout.write(`${JSON.stringify({ event: 'closed' })}\n`);
     await new Promise((r) => setTimeout(r, 15));

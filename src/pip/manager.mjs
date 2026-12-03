@@ -336,6 +336,10 @@ export function createPipManager({
             if (typeof ev.nativeScreenCaptureAccess === 'boolean') {
               nativeScreenCaptureAccess = ev.nativeScreenCaptureAccess;
             }
+          } else if (ev.event === 'screenAccess') {
+            if (typeof ev.nativeScreenCaptureAccess === 'boolean') {
+              nativeScreenCaptureAccess = ev.nativeScreenCaptureAccess;
+            }
           } else if (ev.event === 'expanded') {
             expanded = Boolean(ev.expanded);
           }
@@ -1158,6 +1162,17 @@ export function createPipManager({
     expanded = false;
   }
 
+  function requestNativeScreenCaptureAccess() {
+    if (destroyed || platform !== 'darwin') {
+      return { requested: false, nativeScreenCaptureAccess };
+    }
+    if (!ensureHelperProcess()) {
+      return { requested: false, nativeScreenCaptureAccess };
+    }
+    sendHelper({ cmd: 'requestScreenCapture' });
+    return { requested: true, nativeScreenCaptureAccess };
+  }
+
   return {
     show,
     hide,
@@ -1165,6 +1180,7 @@ export function createPipManager({
     reportActivity,
     setActiveConversation,
     hasActiveRuns,
+    requestNativeScreenCaptureAccess,
     getStatus,
     destroy,
   };

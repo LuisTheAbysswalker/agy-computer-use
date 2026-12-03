@@ -682,13 +682,19 @@ export async function createLivePaneServer(options = {}) {
         });
         return;
       }
+      let requested = false;
+      try {
+        requested = Boolean(pipManager?.requestNativeScreenCaptureAccess?.()?.requested);
+      } catch {
+        // Best-effort TCC registration before opening System Settings.
+      }
       const child = spawn(
         'open',
         ['x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture'],
         { detached: true, stdio: 'ignore' },
       );
       child.unref?.();
-      sendJson(res, 200, { ok: true, opened: true });
+      sendJson(res, 200, { ok: true, opened: true, requested });
       return;
     }
 

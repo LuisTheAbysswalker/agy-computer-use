@@ -35,10 +35,15 @@
     paused: false,
     nativeStream: false,
     nativeFps: 60,
+    nativeScreenAccess: null,
     fpsMode: 'auto',
     fps: 30,
     effectiveFps: 30,
     ewmaLatencyMs: 0,
+    hudLastFlushAt: 0,
+    hudRenderedFrames: 0,
+    hudWindowStart: 0,
+    hudModeKey: '',
     consecutive304: 0,
     streamFormat: 'jpeg',
     jpegQuality: 82,
@@ -65,6 +70,7 @@
     label: document.getElementById('pip-label'),
     hint: document.getElementById('pip-hint'),
     meta: document.getElementById('pip-meta'),
+    btnUnlockGpu: document.getElementById('pip-unlock-gpu'),
     btnExpand: document.getElementById('pip-expand'),
     btnPause: document.getElementById('pip-pause'),
     pauseGlyph: document.getElementById('pip-pause-glyph'),
@@ -114,22 +120,63 @@
     }
   }
 
+  function syncUnlockGpuButton() {
+    if (!el.btnUnlockGpu) return;
+    const showUnlock =
+      BOOT.platform === 'darwin' && !state.nativeStream && state.nativeScreenAccess === false;
+    el.btnUnlockGpu.classList.toggle('hidden', !showUnlock);
+  }
+
+  function updateMetaHud({ force = false, idle = false } = {}) {
+    if (!el.meta) return;
+    if (state.nativeStream) {
+      const prefix = state.fpsMode === 'auto' ? 'Auto · ' : '';
+      el.meta.textContent = `${prefix}${state.nativeFps || state.fps} fps · GPU`;
+      state.hudModeKey = 'gpu';
+      return;
+    }
+    const now = performance.now();
+    const modeKey = `${idle ? 'idle' : 'active'}:${state.expanded ? 'exp' : 'cmp'}:${state.fpsMode}`;
+    const modeChanged = modeKey !== state.hudModeKey;
+    if (!force && !modeChanged && now - state.hudLastFlushAt < 1000) {
+      return;
+    }
+    const windowMs = state.hudWindowStart > 0 ? Math.max(250, now - state.hudWindowStart) : 0;
+    const measuredFps =
+      !idle && windowMs > 0 && state.hudRenderedFrames > 0
+        ? Math.max(1, Math.min(60, Math.round((state.hudRenderedFrames * 1000) / windowMs)))
+        : state.effectiveFps;
+    state.hudLastFlushAt = now;
+    state.hudWindowStart = now;
+    state.hudRenderedFrames = 0;
+    state.hudModeKey = modeKey;
+
+    const prefix = state.fpsMode === 'auto' ? 'Auto · ' : '';
+    const smoothMs = Math.max(1, Math.round(state.ewmaLatencyMs || 0));
+    if (idle) {
+      el.meta.textContent = `${prefix}${state.effectiveFps} fps · idle`;
+    } else if (state.expanded && smoothMs > 0) {
+      el.meta.textContent = `${prefix}${measuredFps} fps · ${smoothMs}ms`;
+    } else {
+      el.meta.textContent = `${prefix}${measuredFps} fps`;
+    }
+  }
+
   function applyNativeStreamMode(active, fps = 0) {
     const next = Boolean(active);
     const changed = next !== state.nativeStream;
     state.nativeStream = next;
     if (fps > 0) state.nativeFps = fps;
+    if (next) state.nativeScreenAccess = true;
     document.documentElement.classList.toggle('native-stream', next);
     el.shell?.classList.toggle('native-stream', next);
+    syncUnlockGpuButton();
     if (next) {
       clearTimeout(frameTimer);
       if (frameAbort) frameAbort.abort();
       if (el.empty) el.empty.classList.add('hidden');
       setDot(state.paused ? 'paused' : 'live');
-      if (el.meta) {
-        const prefix = state.fpsMode === 'auto' ? 'Auto · ' : '';
-        el.meta.textContent = `${prefix}${state.nativeFps || state.fps} fps · GPU`;
-      }
+      updateMetaHud({ force: true });
     } else if (changed && !panelHidden && !state.paused) {
       state.lastEtag = '';
       scheduleNextFrame(10);
@@ -193,6 +240,7 @@
     state.lastEtag = '';
     resetZoom();
     updateHintText();
+    updateMetaHud({ force: true });
     if (NATIVE_HOST) {
       NATIVE_HOST.postMessage({ action: 'setExpanded', expanded: state.expanded });
     }
@@ -245,6 +293,10 @@
       }
 
       const pipSt = data.pip || {};
+      if (typeof pipSt.nativeScreenCaptureAccess === 'boolean') {
+        state.nativeScreenAccess = pipSt.nativeScreenCaptureAccess;
+        syncUnlockGpuButton();
+      }
       state.actionLabel =
         (I18N && (pipSt.actionTool || pipSt.actionEnded)
           ? I18N.formatActionLabel(pipSt.actionTool, pipSt.actionApp, pipSt.actionEnded)
@@ -306,18 +358,14 @@
       state.effectiveFps = state.consecutive304 >= 8 ? 2 : 3;
       return Math.max(0, Math.round(1000 / state.effectiveFps) - elapsedMs);
     }
-    const avg = state.ewmaLatencyMs || elapsedMs || 90;
-    // Start at max sustainable rate; if host/driver slows down (>240ms), step down smoothly with breathing room.
-    if (avg <= 160) {
-      state.effectiveFps = Math.max(6, Math.min(30, Math.round(1000 / Math.max(33, avg))));
+    const avg = state.ewmaLatencyMs || elapsedMs || 95;
+    // Run at full sustainable pipeline rate up to 260ms/frame; step down with breathing room only under real stall.
+    if (avg <= 260) {
+      state.effectiveFps = Math.max(4, Math.min(30, Math.round(1000 / Math.max(33, avg))));
       return Math.max(0, Math.round(1000 / 30) - elapsedMs);
     }
-    if (avg <= 260) {
-      state.effectiveFps = Math.max(4, Math.round(900 / avg));
-      return Math.max(20, Math.round(1000 / state.effectiveFps) - elapsedMs);
-    }
-    state.effectiveFps = Math.max(2, Math.floor(800 / avg));
-    return Math.max(60, Math.round(1000 / state.effectiveFps) - elapsedMs);
+    state.effectiveFps = Math.max(2, Math.floor(850 / avg));
+    return Math.max(35, Math.round(1000 / state.effectiveFps) - elapsedMs);
   }
 
   function scheduleNextFrame(delayMs = null) {
@@ -348,14 +396,16 @@
     frameAbort = controller;
 
     const { pid, windowId } = state.selected;
-    const dim = state.expanded ? state.expandedDim : state.compactDim;
+    // In compact 360px fallback mode, cap capture edge to 480px & q<=76 to maximize fallback FPS.
+    const dim = state.expanded ? state.expandedDim : Math.min(state.compactDim, 480);
+    const quality = state.expanded ? state.jpegQuality : Math.min(state.jpegQuality, 76);
     const headers = {};
     if (state.lastEtag) headers['If-None-Match'] = state.lastEtag;
     const startedAt = performance.now();
 
     try {
       const res = await apiFetch(
-        `/api/frame?pid=${pid}&window_id=${windowId}&dim=${dim}&format=${state.streamFormat}&quality=${state.jpegQuality}`,
+        `/api/frame?pid=${pid}&window_id=${windowId}&dim=${dim}&format=${state.streamFormat}&quality=${quality}`,
         { headers, signal: controller.signal },
       );
 
@@ -368,17 +418,13 @@
         return;
       }
 
-      const latency = Number(res.headers.get('X-Frame-Latency-Ms') || 0);
       const elapsed = performance.now() - startedAt;
-      state.ewmaLatencyMs = state.ewmaLatencyMs ? state.ewmaLatencyMs * 0.7 + elapsed * 0.3 : elapsed;
+      state.ewmaLatencyMs = state.ewmaLatencyMs ? state.ewmaLatencyMs * 0.78 + elapsed * 0.22 : elapsed;
       if (res.status === 304) {
         state.consecutive304 += 1;
         setDot('live');
         const nextDelay = computeAdaptiveDelay(elapsed, true);
-        if (el.meta) {
-          const modeTag = state.fpsMode === 'auto' ? `Auto ${state.effectiveFps}fps · ` : '';
-          el.meta.textContent = `${modeTag}${latency}ms · 304`;
-        }
+        updateMetaHud({ idle: state.consecutive304 >= 3 });
         scheduleNextFrame(nextDelay);
         return;
       }
@@ -404,12 +450,10 @@
       state.lastEtag = etag;
       if (el.empty) el.empty.classList.add('hidden');
       setDot('live');
+      state.hudRenderedFrames += 1;
       const totalElapsed = performance.now() - startedAt;
       const nextDelay = computeAdaptiveDelay(totalElapsed, false);
-      if (el.meta) {
-        const modeTag = state.fpsMode === 'auto' ? `Auto ~${state.effectiveFps}fps · ` : '';
-        el.meta.textContent = `${modeTag}${bmp.width}×${bmp.height} · ${latency}ms`;
-      }
+      updateMetaHud({ idle: false });
       scheduleRender();
       scheduleNextFrame(nextDelay);
       return;
@@ -421,6 +465,15 @@
   }
 
   function wire() {
+    el.btnUnlockGpu?.addEventListener('click', async (ev) => {
+      ev.stopPropagation();
+      try {
+        await apiFetch('/api/permissions/screen-recording', { method: 'POST', body: '{}' });
+      } catch {
+        // Ignore.
+      }
+    });
+
     el.btnExpand?.addEventListener('click', (ev) => {
       ev.stopPropagation();
       toggleExpand();

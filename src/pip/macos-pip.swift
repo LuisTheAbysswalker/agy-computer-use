@@ -589,6 +589,16 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             let want = (msg["expanded"] as? Bool) ?? !expanded
             setExpanded(want)
 
+        case "requestScreenCapture":
+            let granted = CGRequestScreenCaptureAccess()
+            emit([
+                "event": "screenAccess",
+                "nativeScreenCaptureAccess": granted,
+            ])
+            if granted {
+                syncNativeStream()
+            }
+
         case "quit":
             stopNativeStream()
             NSApp.terminate(nil)

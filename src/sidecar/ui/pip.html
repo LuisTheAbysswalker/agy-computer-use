@@ -45,7 +45,19 @@
       <!-- Subtle hover footer hint -->
       <div class="pip-hover-foot">
         <span id="pip-hint" data-i18n="pip.ui.hint_compact">拖拽移动 · 双击放大</span>
-        <span id="pip-meta" class="pip-meta">--</span>
+        <span class="pip-meta-wrap">
+          <button
+            type="button"
+            id="pip-unlock-gpu"
+            class="pip-unlock-btn hidden"
+            data-i18n="pip.ui.unlock_gpu"
+            data-i18n-title="pip.ui.unlock_gpu_title"
+            title="开启 macOS 屏幕录制权限即可解锁 60 fps 原生 GPU 画面"
+          >
+            解锁 60fps
+          </button>
+          <span id="pip-meta" class="pip-meta">--</span>
+        </span>
       </div>
     </div>
 
