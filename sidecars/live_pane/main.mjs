@@ -12,6 +12,8 @@ const WATCH_FILES = [
   fileURLToPath(import.meta.url),
   resolve(REPO_ROOT, 'package.json'),
   resolve(REPO_ROOT, 'src', 'sidecar', 'server.mjs'),
+  resolve(REPO_ROOT, 'src', 'shared', 'constants.mjs'),
+  resolve(REPO_ROOT, 'src', 'shared', 'settings.mjs'),
   resolve(REPO_ROOT, 'src', 'shared', 'updater.mjs'),
   resolve(REPO_ROOT, 'src', 'cdp', 'injector.mjs'),
   resolve(REPO_ROOT, 'src', 'cdp', 'client-script.mjs'),
