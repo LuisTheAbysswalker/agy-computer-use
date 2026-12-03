@@ -724,6 +724,7 @@
       if (state.expanded && state.zoom > 1.02) {
         state.panning = true;
         el.viewport.classList.add('dragging');
+        reportNativeCursor('grabbing');
         state.panStart = { x: ev.clientX, y: ev.clientY, panX: state.panX, panY: state.panY };
         try {
           el.viewport.setPointerCapture(ev.pointerId);
@@ -734,6 +735,7 @@
         windowDragging = true;
         activeDragPointerId = ev.pointerId;
         el.viewport.classList.add('dragging');
+        reportNativeCursor('grabbing');
         try {
           el.viewport.setPointerCapture(ev.pointerId);
         } catch {
@@ -760,10 +762,13 @@
       if (state.panning) {
         state.panning = false;
         el.viewport?.classList.remove('dragging');
+        lastReportedCursor = '';
+        reportNativeCursor('grab');
       }
       if (windowDragging) {
         windowDragging = false;
         el.viewport?.classList.remove('dragging');
+        lastReportedCursor = '';
         if (NATIVE_HOST) NATIVE_HOST.postMessage({ action: 'dragEnd' });
       }
       if (activeDragPointerId !== null && ev?.pointerId === activeDragPointerId) {
@@ -786,6 +791,7 @@
       windowResizing = true;
       activeResizePointerId = ev.pointerId;
       el.resizeGrip.classList.add('resizing');
+      reportNativeCursor('nwse-resize');
       try {
         el.resizeGrip.setPointerCapture(ev.pointerId);
       } catch {
@@ -804,6 +810,7 @@
       if (!windowResizing) return;
       windowResizing = false;
       el.resizeGrip?.classList.remove('resizing');
+      lastReportedCursor = '';
       if (NATIVE_HOST) NATIVE_HOST.postMessage({ action: 'resizeEnd' });
       if (activeResizePointerId !== null && (!ev || ev.pointerId === activeResizePointerId)) {
         try {
@@ -833,7 +840,7 @@
       }
     });
 
-    el.shell?.addEventListener('pointermove', (ev) => {
+    const syncHoverCursor = (ev) => {
       if (windowResizing) {
         reportNativeCursor('nwse-resize');
         return;
@@ -847,10 +854,14 @@
         reportNativeCursor('nwse-resize');
       } else if (target?.closest('button, .pip-btn, .pip-unlock-btn, .pip-zoom-pill')) {
         reportNativeCursor('pointer');
+      } else if (target?.closest('.pip-hover-controls')) {
+        reportNativeCursor('default');
       } else {
         reportNativeCursor('grab');
       }
-    });
+    };
+    el.shell?.addEventListener('pointermove', syncHoverCursor);
+    el.shell?.addEventListener('pointerover', syncHoverCursor);
 
     if (typeof ResizeObserver === 'function' && el.viewport) {
       new ResizeObserver(() => scheduleRender()).observe(el.viewport);

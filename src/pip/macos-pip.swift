@@ -1,12 +1,40 @@
 import Cocoa
 import WebKit
 import CoreGraphics
+import Darwin
 #if canImport(ScreenCaptureKit)
 import ScreenCaptureKit
 import CoreMedia
 import CoreVideo
 import IOSurface
 #endif
+
+// Enable macOS WindowServer cursor changes for this non-activating .accessory helper process.
+// Without `SetsCursorInBackground`, WindowServer silently drops all NSCursor.set() and WKWebView
+// CSS cursor changes whenever NSApp.isActive == false (which is always true for a non-activating NSPanel).
+// Resolved dynamically via dlopen/dlsym so future macOS SDK changes degrade gracefully without link errors.
+private func enableBackgroundCursorUpdates() {
+    typealias CGSConnFn = @convention(c) () -> Int32
+    typealias CGSSetPropFn = @convention(c) (Int32, Int32, CFString, CFTypeRef) -> CGError
+    let candidates = [
+        "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics",
+        "/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight",
+    ]
+    for path in candidates {
+        guard let handle = dlopen(path, RTLD_LAZY) else { continue }
+        defer { dlclose(handle) }
+        guard let connPtr = dlsym(handle, "CGSMainConnectionID") ?? dlsym(handle, "_CGSDefaultConnection"),
+              let setPropPtr = dlsym(handle, "CGSSetConnectionProperty") else {
+            continue
+        }
+        let connFn = unsafeBitCast(connPtr, to: CGSConnFn.self)
+        let setPropFn = unsafeBitCast(setPropPtr, to: CGSSetPropFn.self)
+        let cid = connFn()
+        if cid != 0 && setPropFn(cid, cid, "SetsCursorInBackground" as CFString, kCFBooleanTrue) == .success {
+            return
+        }
+    }
+}
 
 // Native macOS always-on-top, non-activating Picture-in-Picture NSPanel for AGY Computer Use.
 // Dual-engine video pipeline:
@@ -23,7 +51,7 @@ final class FloatingPipPanel: NSPanel {
 
 final class PipHoverContainerView: NSView {
     var onHoverChange: ((Bool) -> Void)?
-    var onMouseMovedInBounds: (() -> Void)?
+    var onMouseMovedInBounds: ((NSPoint) -> Void)?
     private var tracking: NSTrackingArea?
 
     override func updateTrackingAreas() {
@@ -31,7 +59,7 @@ final class PipHoverContainerView: NSView {
         if let old = tracking { removeTrackingArea(old) }
         let area = NSTrackingArea(
             rect: bounds,
-            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+            options: [.mouseEnteredAndExited, .mouseMoved, .cursorUpdate, .activeAlways, .inVisibleRect],
             owner: self,
             userInfo: nil
         )
@@ -41,11 +69,15 @@ final class PipHoverContainerView: NSView {
 
     override func mouseEntered(with event: NSEvent) {
         onHoverChange?(true)
-        onMouseMovedInBounds?()
+        onMouseMovedInBounds?(convert(event.locationInWindow, from: nil))
     }
 
     override func mouseMoved(with event: NSEvent) {
-        onMouseMovedInBounds?()
+        onMouseMovedInBounds?(convert(event.locationInWindow, from: nil))
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        onMouseMovedInBounds?(convert(event.locationInWindow, from: nil))
     }
 
     override func mouseExited(with event: NSEvent) {
@@ -480,6 +512,54 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     private var resizeStartFrame: NSRect = .zero
     private var currentCursorKind: String = "default"
     private var pointerInsidePanel: Bool = false
+    private var needsFreshCursorCommit: Bool = false
+
+    private func isPointInResizeGrip(_ pt: NSPoint) -> Bool {
+        guard let bounds = panel?.contentView?.bounds, bounds.width > 0, bounds.height > 0 else {
+            return false
+        }
+        return pt.x >= bounds.width - 28 && pt.y <= 28
+    }
+
+    private func commitCursor(_ kind: String, forceCommit: Bool = false) {
+        let desired = cursorForKind(kind)
+        // AppKit skips CGS IPC when NSCursor.current === desired, even if another foreground app
+        // changed the global WindowServer cursor while this background helper was idle.
+        if forceCommit && desired !== NSCursor.arrow && NSCursor.current === desired {
+            NSCursor.arrow.set()
+        }
+        desired.set()
+    }
+
+    private func applyDesiredCursor(at localPoint: NSPoint? = nil, forceCommit: Bool = false) {
+        guard pointerInsidePanel || isUserDragging || isUserResizing else { return }
+        let effectiveKind: String
+        if isUserResizing {
+            effectiveKind = "nwse-resize"
+        } else if isUserDragging {
+            effectiveKind = "grabbing"
+        } else if let pt = localPoint, isPointInResizeGrip(pt) {
+            effectiveKind = "nwse-resize"
+        } else {
+            effectiveKind = currentCursorKind
+        }
+        let shouldForce = forceCommit || needsFreshCursorCommit
+        needsFreshCursorCommit = false
+        commitCursor(effectiveKind, forceCommit: shouldForce)
+    }
+
+    private func resetCursorIfOwned() {
+        let owned = pointerInsidePanel || isUserDragging || isUserResizing
+        pointerInsidePanel = false
+        isUserDragging = false
+        dragMovedEnough = false
+        isUserResizing = false
+        currentCursorKind = "default"
+        needsFreshCursorCommit = false
+        if owned {
+            NSCursor.arrow.set()
+        }
+    }
 
     private static let fallbackResizeCursor: NSCursor = {
         let size = NSSize(width: 16, height: 16)
@@ -528,11 +608,6 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         }
     }
 
-    private func applyDesiredCursor() {
-        guard pointerInsidePanel || isUserDragging || isUserResizing else { return }
-        cursorForKind(currentCursorKind).set()
-    }
-
     #if canImport(ScreenCaptureKit)
     private var nativeStreamerAny: AnyObject? = nil
     #endif
@@ -576,6 +651,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             notifyJs("window.__agyPipSync && window.__agyPipSync({ hidden: false, nativeStream: \(nativeStreamActive ? "true" : "false"), nativeFps: \(activeNativeFps) })")
         } else {
             stopNativeStream()
+            resetCursorIfOwned()
             if panel.isVisible {
                 panel.orderOut(nil)
             }
@@ -585,6 +661,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        enableBackgroundCursorUpdates()
         buildPanel()
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification,
@@ -633,14 +710,20 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         container.onHoverChange = { [weak self] inside in
             guard let self = self else { return }
             self.pointerInsidePanel = inside
-            if !inside && !self.isUserDragging && !self.isUserResizing {
+            if inside {
+                self.needsFreshCursorCommit = true
+                if self.currentCursorKind == "default" {
+                    self.currentCursorKind = "grab"
+                }
+            } else if !self.isUserDragging && !self.isUserResizing {
                 self.currentCursorKind = "default"
+                self.needsFreshCursorCommit = false
                 NSCursor.arrow.set()
             }
             self.notifyJs("window.__agyPipHover && window.__agyPipHover(\(inside ? "true" : "false"))")
         }
-        container.onMouseMovedInBounds = { [weak self] in
-            self?.applyDesiredCursor()
+        container.onMouseMovedInBounds = { [weak self] localPoint in
+            self?.applyDesiredCursor(at: localPoint)
         }
         container.wantsLayer = true
         container.layer?.cornerRadius = 18
@@ -1086,6 +1169,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         logicallyVisible = false
         setNativePaused(false)
         stopNativeStream()
+        resetCursorIfOwned()
         if !panel.isVisible {
             expanded = false
             applyVideoTransform(zoom: 1, panX: 0, panY: 0)
@@ -1126,7 +1210,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         case "setCursor":
             if let kind = body["kind"] as? String {
                 currentCursorKind = kind
-                applyDesiredCursor()
+                applyDesiredCursor(forceCommit: true)
             }
         case "setTransform":
             let zoom = CGFloat((body["zoom"] as? NSNumber)?.doubleValue ?? 1.0)
@@ -1140,6 +1224,8 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             dragMovedEnough = false
             dragStartMouse = NSEvent.mouseLocation
             dragStartOrigin = panel.frame.origin
+            currentCursorKind = "grabbing"
+            applyDesiredCursor(forceCommit: true)
         case "dragMove":
             guard isUserDragging else { return }
             let cur = NSEvent.mouseLocation
@@ -1159,10 +1245,22 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             }
             isUserDragging = false
             dragMovedEnough = false
+            let mouse = NSEvent.mouseLocation
+            if NSPointInRect(mouse, panel.frame) {
+                pointerInsidePanel = true
+                currentCursorKind = "grab"
+                applyDesiredCursor(forceCommit: true)
+            } else {
+                pointerInsidePanel = false
+                currentCursorKind = "default"
+                NSCursor.arrow.set()
+            }
         case "resizeStart":
             isUserResizing = true
             resizeStartMouse = NSEvent.mouseLocation
             resizeStartFrame = panel.frame
+            currentCursorKind = "nwse-resize"
+            applyDesiredCursor(forceCommit: true)
         case "resizeMove":
             guard isUserResizing else { return }
             let cur = NSEvent.mouseLocation
@@ -1190,6 +1288,17 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
                 syncNativeStream()
             }
             isUserResizing = false
+            let mouse = NSEvent.mouseLocation
+            if NSPointInRect(mouse, panel.frame) {
+                pointerInsidePanel = true
+                let localPt = NSPoint(x: mouse.x - panel.frame.origin.x, y: mouse.y - panel.frame.origin.y)
+                currentCursorKind = isPointInResizeGrip(localPt) ? "nwse-resize" : "grab"
+                applyDesiredCursor(at: localPt, forceCommit: true)
+            } else {
+                pointerInsidePanel = false
+                currentCursorKind = "default"
+                NSCursor.arrow.set()
+            }
         case "drag":
             if let event = NSApp.currentEvent {
                 panel.performDrag(with: event)

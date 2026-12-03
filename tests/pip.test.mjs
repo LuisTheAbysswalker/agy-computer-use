@@ -1427,6 +1427,24 @@ test('macos-pip.swift guards resize mutations behind throttle gate and resets pa
     hostVisBlock.includes('panel.alphaValue < 0.99'),
     'syncHostActivationVisibility must restore alphaValue if panel was mid-fade',
   );
+
+  // 4. Background cursor updates for non-activating .accessory NSPanel (SetsCursorInBackground + cursorUpdate + grip hit-test)
+  assert.ok(
+    swiftSrc.includes('SetsCursorInBackground') && swiftSrc.includes('dlsym('),
+    'macos-pip.swift must enable SetsCursorInBackground dynamically via dlsym so WindowServer honors cursors while NSApp.isActive == false',
+  );
+  assert.ok(
+    swiftSrc.includes('.cursorUpdate') && swiftSrc.includes('override func cursorUpdate(with event: NSEvent)'),
+    'PipHoverContainerView must subscribe to .cursorUpdate tracking events',
+  );
+  assert.ok(
+    swiftSrc.includes('enableBackgroundCursorUpdates()'),
+    'applicationDidFinishLaunching must invoke enableBackgroundCursorUpdates()',
+  );
+  assert.ok(
+    swiftSrc.includes('isPointInResizeGrip(') && swiftSrc.includes('resetCursorIfOwned()'),
+    'PipController must hit-test bottom-right resize grip natively and reset owned cursors on hide',
+  );
 });
 
 function createPipJsSandbox({
