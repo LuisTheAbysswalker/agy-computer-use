@@ -1356,6 +1356,45 @@ test('macos-pip.swift guards resize mutations behind throttle gate and resets pa
   assert.ok(afterGate.includes('self.sourceWindowSize ='), 'sourceWindowSize must update inside the throttle gate');
   assert.ok(afterGate.includes('self.sourceScaleFactor ='), 'sourceScaleFactor must update inside the throttle gate');
   assert.ok(afterGate.includes('pendingResizeWork'), 'throttled resize should schedule trailing reconfigure');
+  assert.ok(
+    beforeGate.includes('self.pendingSourceSize =') && beforeGate.includes('self.pendingSourceScale ='),
+    'pending size & scale must be tracked independently so absent attachments do not clobber pending resizes',
+  );
+  assert.ok(
+    afterGate.includes('if self.pendingResizeWork == nil'),
+    'throttled frames should reuse a single trailing DispatchWorkItem per throttle window',
+  );
+
+  // 1b. Paused GPU stream must allow a single first-frame hydration after Cmd+Tab restart without blank screen
+  assert.ok(
+    swiftSrc.includes('!(snap.paused && snap.deliveredFirstFrame)'),
+    'outputQueue guard must permit first-frame hydration when paused && !deliveredFirstFrame',
+  );
+  assert.ok(
+    swiftSrc.includes('if liveSnap.paused && liveSnap.deliveredFirstFrame { return }'),
+    'main-queue commit must drop extra frames once first hydration frame is delivered while paused',
+  );
+
+  // 1c. case "show" must recover from interrupted 140ms hide fade-out (alphaValue & expanded reset)
+  const showStart = swiftSrc.indexOf('case "show":');
+  const configStart = swiftSrc.indexOf('case "config":', showStart);
+  assert.ok(showStart > 0 && configStart > showStart);
+  const showBlock = swiftSrc.slice(showStart, configStart);
+  assert.ok(
+    showBlock.includes('expanded = false') && showBlock.includes('applyVideoTransform(zoom: 1, panX: 0, panY: 0)'),
+    'case "show" from hidden state must reset expanded & transform even if hide fade-out had not finished',
+  );
+  assert.ok(
+    showBlock.includes('if !wasLogicallyVisible || panel.alphaValue < 0.99'),
+    'case "show" must restore alphaValue = 1.0 even when panel.isVisible is still true during hide fade-out',
+  );
+
+  // 1d. webView(_:didFinish:) must sync hidden and paused state
+  const didFinishStart = swiftSrc.indexOf('func webView(_ webView: WKWebView, didFinish');
+  const notifyJsStart = swiftSrc.indexOf('private func notifyJs(', didFinishStart);
+  assert.ok(didFinishStart > 0 && notifyJsStart > didFinishStart);
+  const didFinishBlock = swiftSrc.slice(didFinishStart, notifyJsStart);
+  assert.ok(didFinishBlock.includes('hidden:') && didFinishBlock.includes('paused:'));
 
   // 2. hidePanel must reset native pause and pass paused: false in BOTH invisible & animated branches
   const hideStart = swiftSrc.indexOf('private func hidePanel(userInitiated: Bool)');
@@ -1384,9 +1423,20 @@ test('macos-pip.swift guards resize mutations behind throttle gate and resets pa
     false,
     'syncHostActivationVisibility must not clear JS paused state on brief app-switch',
   );
+  assert.ok(
+    hostVisBlock.includes('panel.alphaValue < 0.99'),
+    'syncHostActivationVisibility must restore alphaValue if panel was mid-fade',
+  );
 });
 
-function createPipJsSandbox({ platform = 'darwin', fetchImpl, clipboardWriteImpl = null, nativeHost = null } = {}) {
+function createPipJsSandbox({
+  platform = 'darwin',
+  fetchImpl,
+  clipboardWriteImpl = null,
+  nativeHost = null,
+  createImageBitmapImpl = null,
+  createElementImpl = null,
+} = {}) {
   const elements = new Map();
   const makeClassList = () => {
     const set = new Set();
@@ -1521,7 +1571,9 @@ function createPipJsSandbox({ platform = 'darwin', fetchImpl, clipboardWriteImpl
       documentElement: docEl,
       getElementById: (id) => elements.get(id) || null,
       querySelectorAll: () => [],
+      ...(createElementImpl ? { createElement: createElementImpl } : {}),
     },
+    ...(createImageBitmapImpl ? { createImageBitmap: createImageBitmapImpl } : {}),
     addEventListener() {},
     close() {},
   };
@@ -1682,4 +1734,108 @@ test('pip.js synchronizes paused state across hide/re-show and falls back cleanl
   elFail.get('pip-snap').dispatch('click');
   await new Promise((r) => setTimeout(r, 25));
   assert.equal(elFail.get('pip-toast').textContent, 'Failed to copy PNG');
+
+  // Part 6: Pausing/hiding during an in-flight /api/frame aborts cleanly with ZERO rescheduled timers,
+  // and __agyPipSync({ hidden: false, paused: false, nativeStream: true }) applies nativeStream before paused.
+  let abortFired = false;
+  let rejectInFlightFrame = null;
+  const { sandbox: sbAbort, elements: elAbort, timers: timersAbort } = createPipJsSandbox({
+    platform: 'darwin',
+    fetchImpl: (url, opts = {}) => {
+      const s = String(url);
+      if (s.includes('/api/settings')) {
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true, settings: {} }) });
+      }
+      if (s.includes('/api/state')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            pip: {},
+            windows: [{ pid: 42, windowId: 99, appName: 'Calculator' }],
+          }),
+        });
+      }
+      if (s.includes('/api/frame')) {
+        return new Promise((_resolve, reject) => {
+          rejectInFlightFrame = reject;
+          opts.signal?.addEventListener('abort', () => {
+            abortFired = true;
+            const err = new Error('aborted');
+            err.name = 'AbortError';
+            reject(err);
+          });
+        });
+      }
+      return Promise.resolve({ ok: false, status: 500 });
+    },
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  // Trigger the initial scheduled fetchFrame timer manually
+  const activeBootTimers = timersAbort.filter((t) => !t.cleared);
+  assert.equal(activeBootTimers.length, 1);
+  activeBootTimers[0].fn();
+  assert.equal(typeof rejectInFlightFrame, 'function');
+
+  // Pause while fetchFrame is in-flight -> aborts cleanly and must NOT schedule any new frame timers
+  const countBeforePause = timersAbort.length;
+  elAbort.get('pip-pause').dispatch('click');
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(abortFired, true, 'pausing must abort in-flight /api/frame request');
+  assert.equal(
+    timersAbort.slice(countBeforePause).filter((t) => !t.cleared).length,
+    0,
+    'AbortError from pausing must not reschedule a polling timer',
+  );
+
+  // Syncing unhide + unpause + nativeStream:true together must NOT schedule a spurious JPEG frame timer
+  sbAbort.__agyPipSync({ hidden: true, paused: true, nativeStream: false });
+  const countBeforeNativeSync = timersAbort.length;
+  sbAbort.__agyPipSync({ hidden: false, paused: false, nativeStream: true, nativeFps: 60 });
+  assert.equal(
+    timersAbort.slice(countBeforeNativeSync).filter((t) => !t.cleared).length,
+    0,
+    'nativeStream:true in __agyPipSync must be applied before paused:false so zero JPEG timers are scheduled',
+  );
+
+  // Part 7: SHARED.copyPngBlobToBrowserClipboard transcodes image/jpeg fallback blobs to image/png
+  const jpegClipboardWrites = [];
+  let closedBitmap = false;
+  const { elements: elJpeg } = createPipJsSandbox({
+    platform: 'linux',
+    clipboardWriteImpl: async (items) => {
+      jpegClipboardWrites.push(items);
+    },
+    createImageBitmapImpl: async () => ({
+      width: 64,
+      height: 48,
+      close() {
+        closedBitmap = true;
+      },
+    }),
+    createElementImpl: (tag) => {
+      if (tag !== 'canvas') return null;
+      return {
+        width: 0,
+        height: 0,
+        getContext: () => ({ drawImage() {} }),
+        toBlob: (cb, mime) => cb(new Blob([Uint8Array.from([137, 80, 78, 71])], { type: mime })),
+      };
+    },
+    fetchImpl: async (url) => {
+      const s = String(url);
+      if (s.includes('/api/frame')) {
+        return { ok: true, status: 200, blob: async () => new Blob([Uint8Array.from([255, 216, 255])], { type: 'image/jpeg' }) };
+      }
+      if (s.includes('/api/settings')) return { ok: true, status: 200, json: async () => ({ ok: true, settings: {} }) };
+      return { ok: true, status: 200, json: async () => ({ ok: true, pip: {}, windows: [] }) };
+    },
+  });
+  elJpeg.get('pip-snap').dispatch('click');
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(jpegClipboardWrites.length, 1);
+  assert.equal(jpegClipboardWrites[0][0].items['image/png'].type, 'image/png');
+  assert.equal(closedBitmap, true);
+  assert.equal(elJpeg.get('pip-toast').textContent, 'Copied PNG to clipboard');
 });

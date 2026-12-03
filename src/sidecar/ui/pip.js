@@ -122,9 +122,7 @@
       NATIVE_HOST.postMessage({ action: 'setPaused', paused: state.paused });
     }
     if (!state.paused) {
-      if (state.nativeStream || state.selected) {
-        setDot('live');
-      }
+      setDot(state.nativeStream || state.selected ? 'live' : '');
       if (!state.nativeStream && !panelHidden) {
         scheduleNextFrame(10);
       }
@@ -336,7 +334,22 @@
   }
 
   async function exportCanvasPngBlob() {
-    if (state.nativeStream || !state.bitmap || !el.canvas || el.canvas.width < 2 || el.canvas.height < 2) {
+    if (state.nativeStream || !state.bitmap) return null;
+    try {
+      if (typeof document.createElement === 'function' && state.bitmap.width >= 2 && state.bitmap.height >= 2) {
+        const off = document.createElement('canvas');
+        off.width = state.bitmap.width;
+        off.height = state.bitmap.height;
+        const ctx = off.getContext?.('2d');
+        if (ctx && typeof off.toBlob === 'function') {
+          ctx.drawImage(state.bitmap, 0, 0);
+          return await new Promise((resolve) => off.toBlob((blob) => resolve(blob || null), 'image/png'));
+        }
+      }
+    } catch {
+      // Fall back to viewport canvas below.
+    }
+    if (!el.canvas || el.canvas.width < 2 || el.canvas.height < 2) {
       return null;
     }
     return new Promise((resolve) => {
@@ -507,20 +520,15 @@
 
   function scheduleNextFrame(delayMs = null) {
     clearTimeout(frameTimer);
-    if (state.nativeStream) return;
+    if (state.nativeStream || panelHidden || state.paused) return;
     const ms = delayMs !== null ? Math.max(0, Math.round(delayMs)) : Math.max(16, Math.round(1000 / state.effectiveFps));
     frameTimer = setTimeout(fetchFrame, ms);
   }
 
   async function fetchFrame() {
-    if (state.nativeStream) return;
-    if (panelHidden) {
-      scheduleNextFrame(1200);
-      return;
-    }
+    if (state.nativeStream || panelHidden) return;
     if (state.paused) {
       setDot('paused');
-      scheduleNextFrame(500);
       return;
     }
     if (!state.selected) {
@@ -545,7 +553,7 @@
         { headers, signal: controller.signal },
       );
 
-      if (state.nativeStream) return;
+      if (state.nativeStream || panelHidden || state.paused || frameAbort !== controller) return;
 
       if (res.status === 404) {
         state.lastEtag = '';
@@ -575,7 +583,7 @@
       const etag = res.headers.get('ETag') || '';
       const blob = await res.blob();
       const bmp = await createImageBitmap(blob);
-      if (state.nativeStream || state.paused) {
+      if (state.nativeStream || state.paused || panelHidden || frameAbort !== controller) {
         bmp.close?.();
         return;
       }
@@ -594,7 +602,8 @@
       scheduleNextFrame(nextDelay);
       return;
     } catch (err) {
-      if (err.name !== 'AbortError') setDot('error');
+      if (err?.name === 'AbortError' || frameAbort !== controller) return;
+      setDot('error');
     }
 
     scheduleNextFrame();
@@ -865,20 +874,26 @@
       state.pinned = opts.pinned;
       syncPinnedUi();
     }
+    let unhidden = false;
     if (typeof opts.hidden === 'boolean') {
       const wasHidden = panelHidden;
       panelHidden = opts.hidden;
-      if (panelHidden && frameAbort) frameAbort.abort();
-      if (wasHidden && !panelHidden && !state.nativeStream && !state.paused) {
-        state.lastEtag = '';
-        scheduleNextFrame(15);
+      if (panelHidden) {
+        clearTimeout(frameTimer);
+        if (frameAbort) frameAbort.abort();
+      } else if (wasHidden) {
+        unhidden = true;
       }
+    }
+    if (typeof opts.nativeStream === 'boolean') {
+      applyNativeStreamMode(opts.nativeStream, Number(opts.nativeFps) || 0);
     }
     if (typeof opts.paused === 'boolean') {
       applyPausedState(opts.paused, { notifyNative: false });
     }
-    if (typeof opts.nativeStream === 'boolean') {
-      applyNativeStreamMode(opts.nativeStream, Number(opts.nativeFps) || 0);
+    if (unhidden && !state.nativeStream && !state.paused) {
+      state.lastEtag = '';
+      scheduleNextFrame(15);
     }
   };
 
@@ -894,14 +909,14 @@
       state.pinned = opts.pinned;
       syncPinnedUi();
     }
-    if (typeof opts.paused === 'boolean') {
-      applyPausedState(opts.paused, { notifyNative: false });
-    }
     if (typeof opts.nativeStream === 'boolean') {
       applyNativeStreamMode(opts.nativeStream, Number(opts.nativeFps) || 0);
     }
+    if (typeof opts.paused === 'boolean') {
+      applyPausedState(opts.paused, { notifyNative: false });
+    }
     syncSettings().then(() => pollState()).then(() => {
-      if (!state.nativeStream && !state.paused) scheduleNextFrame(15);
+      if (!panelHidden && !state.nativeStream && !state.paused) scheduleNextFrame(15);
     });
   };
 

@@ -151,7 +151,26 @@
       return false;
     }
     try {
-      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      let pngBlob = blob;
+      if (blob.type && blob.type !== 'image/png') {
+        if (typeof createImageBitmap !== 'function' || typeof document?.createElement !== 'function') {
+          return false;
+        }
+        const bmp = await createImageBitmap(blob);
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = bmp.width;
+          canvas.height = bmp.height;
+          const ctx = canvas.getContext?.('2d');
+          if (!ctx || typeof canvas.toBlob !== 'function') return false;
+          ctx.drawImage(bmp, 0, 0);
+          pngBlob = await new Promise((resolve) => canvas.toBlob((b) => resolve(b || null), 'image/png'));
+          if (!pngBlob) return false;
+        } finally {
+          bmp.close?.();
+        }
+      }
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
       return true;
     } catch {
       return false;

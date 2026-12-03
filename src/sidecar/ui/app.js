@@ -1134,14 +1134,20 @@
         pngBlob = await viewport.exportPngBlob();
       } else if (state.selected) {
         const { pid, windowId } = state.selected;
-        const res = await apiFetch(
-          `/api/frame?pid=${pid}&window_id=${windowId}&dim=${state.expandedDim}&format=png&nocache=1`,
-        );
-        if (res.ok) pngBlob = await res.blob();
+        try {
+          const res = await apiFetch(
+            `/api/frame?pid=${pid}&window_id=${windowId}&dim=${state.expandedDim}&format=png&nocache=1`,
+          );
+          if (res.ok) pngBlob = await res.blob();
+        } catch {
+          // Fall back to current viewport frame if available.
+        }
       }
       if (!pngBlob) pngBlob = await viewport.exportPngBlob();
       const ok = await SHARED.copyPngBlobToBrowserClipboard(pngBlob);
       showToast(ok ? t('aux.toast.copy_snap_ok') : t('aux.toast.copy_snap_fail'));
+    } catch {
+      showToast(t('aux.toast.copy_snap_fail'));
     } finally {
       state.snapshotBusy = false;
     }
