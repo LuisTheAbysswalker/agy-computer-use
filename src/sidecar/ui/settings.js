@@ -485,6 +485,7 @@
     const autoPip = Boolean(s.autoPip);
     if ($('toggle-auto-pip-overview')) $('toggle-auto-pip-overview').checked = autoPip;
     if ($('set-auto-pip')) $('set-auto-pip').checked = autoPip;
+    if ($('set-pip-only-host')) $('set-pip-only-host').checked = s.pipOnlyWhenHostActive !== false;
     if ($('pip-hero-badge')) {
       $('pip-hero-badge').textContent = autoPip ? 'ON' : 'OFF';
       $('pip-hero-badge').classList.toggle('off', !autoPip);
@@ -532,7 +533,7 @@
     if (!d) return;
 
     if ($('nav-version')) {
-      $('nav-version').textContent = `v${d.version || BOOT.version || '0.2.2'}`;
+      $('nav-version').textContent = `v${d.version || BOOT.version || '0.2.3'}`;
     }
 
     // Driver KPI
@@ -1195,6 +1196,9 @@
     };
     $('toggle-auto-pip-overview')?.addEventListener('change', onAutoPipChange);
     $('set-auto-pip')?.addEventListener('change', onAutoPipChange);
+    $('set-pip-only-host')?.addEventListener('change', (ev) => {
+      savePatch({ pipOnlyWhenHostActive: ev.target.checked });
+    });
     $('set-pip-corner')?.addEventListener('change', (ev) => {
       savePatch({ pipCorner: ev.target.value }, t('toast.pip_corner_updated'));
     });

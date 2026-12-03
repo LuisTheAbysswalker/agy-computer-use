@@ -550,27 +550,69 @@
       { passive: false },
     );
 
-    el.viewport?.addEventListener('mousedown', (ev) => {
+    let windowDragging = false;
+    let activeDragPointerId = null;
+
+    el.viewport?.addEventListener('pointerdown', (ev) => {
       if (ev.button !== 0) return;
       if (state.expanded && state.zoom > 1.02) {
         state.panning = true;
         el.viewport.classList.add('dragging');
         state.panStart = { x: ev.clientX, y: ev.clientY, panX: state.panX, panY: state.panY };
+        try {
+          el.viewport.setPointerCapture(ev.pointerId);
+        } catch {
+          // Ignore capture failures in unsupported webviews.
+        }
       } else if (NATIVE_HOST) {
-        NATIVE_HOST.postMessage({ action: 'drag' });
+        windowDragging = true;
+        activeDragPointerId = ev.pointerId;
+        el.viewport.classList.add('dragging');
+        try {
+          el.viewport.setPointerCapture(ev.pointerId);
+        } catch {
+          // Ignore capture failures.
+        }
+        NATIVE_HOST.postMessage({ action: 'dragStart' });
       }
     });
 
-    window.addEventListener('mousemove', (ev) => {
-      if (!state.panning) return;
-      state.panX = state.panStart.panX + (ev.clientX - state.panStart.x);
-      state.panY = state.panStart.panY + (ev.clientY - state.panStart.y);
-      scheduleRender();
+    el.viewport?.addEventListener('pointermove', (ev) => {
+      if (state.panning) {
+        state.panX = state.panStart.panX + (ev.clientX - state.panStart.x);
+        state.panY = state.panStart.panY + (ev.clientY - state.panStart.y);
+        scheduleRender();
+        return;
+      }
+      if (windowDragging && NATIVE_HOST) {
+        NATIVE_HOST.postMessage({ action: 'dragMove' });
+      }
     });
 
+    const endDragOrPan = (ev) => {
+      if (state.panning) {
+        state.panning = false;
+        el.viewport?.classList.remove('dragging');
+      }
+      if (windowDragging) {
+        windowDragging = false;
+        el.viewport?.classList.remove('dragging');
+        if (NATIVE_HOST) NATIVE_HOST.postMessage({ action: 'dragEnd' });
+      }
+      if (activeDragPointerId !== null && ev?.pointerId === activeDragPointerId) {
+        try {
+          el.viewport?.releasePointerCapture(activeDragPointerId);
+        } catch {
+          // Ignore.
+        }
+        activeDragPointerId = null;
+      }
+    };
+
+    el.viewport?.addEventListener('pointerup', endDragOrPan);
+    el.viewport?.addEventListener('pointercancel', endDragOrPan);
     window.addEventListener('mouseup', () => {
-      state.panning = false;
-      el.viewport?.classList.remove('dragging');
+      if (state.panning || windowDragging) endDragOrPan(null);
     });
 
     window.addEventListener('keydown', (ev) => {
@@ -593,8 +635,13 @@
       resetZoom();
     }
     if (typeof opts.hidden === 'boolean') {
+      const wasHidden = panelHidden;
       panelHidden = opts.hidden;
       if (panelHidden && frameAbort) frameAbort.abort();
+      if (wasHidden && !panelHidden && !state.nativeStream && !state.paused) {
+        state.lastEtag = '';
+        scheduleNextFrame(15);
+      }
     }
     if (typeof opts.nativeStream === 'boolean') {
       applyNativeStreamMode(opts.nativeStream, Number(opts.nativeFps) || 0);

@@ -31,8 +31,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
   toolProfile: 'desktop',
   extraTools: Object.freeze([]),
   disableTools: Object.freeze([]),
-  // Floating Always-on-Top PiP (Codex-style, ON by default, top-left corner)
+  // Floating Always-on-Top PiP (Codex-style, ON by default, top-left corner, only while Antigravity is frontmost)
   autoPip: true,
+  pipOnlyWhenHostActive: true,
   pipCorner: 'top-left',
   pipSize: 'medium',
   pipAutoHideSec: 8,
@@ -221,6 +222,10 @@ export function sanitizeSettings(patch = {}, base = DEFAULT_SETTINGS) {
       typeof input.autoPip === 'boolean'
         ? input.autoPip
         : Boolean(current.autoPip ?? DEFAULT_SETTINGS.autoPip),
+    pipOnlyWhenHostActive:
+      typeof input.pipOnlyWhenHostActive === 'boolean'
+        ? input.pipOnlyWhenHostActive
+        : Boolean(current.pipOnlyWhenHostActive ?? DEFAULT_SETTINGS.pipOnlyWhenHostActive),
     pipCorner,
     pipSize,
     pipAutoHideSec: clampInt(

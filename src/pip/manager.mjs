@@ -21,9 +21,9 @@ const CONV_SYNC_FRESHNESS_MS = 250;
 const DEFAULT_TRANSCRIPT_RETRY_DELAY_MS = 80;
 
 const PIP_SIZE_PRESETS = Object.freeze({
-  compact: { maxW: 320, maxH: 220, portraitW: 230, portraitH: 310 },
-  medium: { maxW: 380, maxH: 255, portraitW: 260, portraitH: 350 },
-  large: { maxW: 460, maxH: 310, portraitW: 300, portraitH: 405 },
+  compact: { maxW: 224, maxH: 150, portraitW: 168, portraitH: 224 },
+  medium: { maxW: 276, maxH: 184, portraitW: 196, portraitH: 264 },
+  large: { maxW: 360, maxH: 240, portraitW: 252, portraitH: 336 },
 });
 
 const BOUND_RANK = Object.freeze({
@@ -42,11 +42,11 @@ export function computePipDimensions(sizePreset = 'medium', targetBounds = null)
     if (aspect < 0.85) {
       // Portrait window (e.g. macOS Calculator): tall sleek card like Codex PiP
       const h = spec.portraitH;
-      const w = Math.max(210, Math.min(spec.maxW, Math.round(h * Math.max(0.56, aspect))));
+      const w = Math.max(164, Math.min(spec.maxW, Math.round(h * Math.max(0.56, aspect))));
       return { width: w, height: h };
     }
     const w = spec.maxW;
-    const h = Math.max(185, Math.min(spec.maxH + 30, Math.round(w / Math.min(1.9, aspect))));
+    const h = Math.max(136, Math.min(spec.maxH + 24, Math.round(w / Math.min(1.9, aspect))));
     return { width: w, height: h };
   }
   return { width: spec.maxW, height: spec.maxH };
@@ -606,7 +606,10 @@ export function createPipManager({
         windowId: run.activeTarget?.windowId || 0,
         fps: isAutoFps ? 60 : Number(s.defaultFps) || 30,
         autoFps: isAutoFps,
+        onlyWhenHostActive: s.pipOnlyWhenHostActive !== false,
+        hostBundleId: 'com.google.antigravity',
         corner: s.pipCorner,
+        sizePreset: s.pipSize,
         width: dims.width,
         height: dims.height,
         anchorRect,
@@ -1194,6 +1197,17 @@ export function createPipManager({
     return nativeScreenCaptureAccess;
   }
 
+  function syncConfig() {
+    if (destroyed || !proc || proc.killed) return false;
+    const s = settingsStore.get();
+    sendHelper({
+      cmd: 'config',
+      onlyWhenHostActive: s.pipOnlyWhenHostActive !== false,
+      hostBundleId: 'com.google.antigravity',
+    });
+    return true;
+  }
+
   function requestNativeScreenCaptureAccess() {
     if (destroyed || platform !== 'darwin') {
       return { requested: false, nativeScreenCaptureAccess };
@@ -1212,6 +1226,7 @@ export function createPipManager({
     reportActivity,
     setActiveConversation,
     hasActiveRuns,
+    syncConfig,
     probeNativeScreenCaptureAccess,
     requestNativeScreenCaptureAccess,
     getStatus,

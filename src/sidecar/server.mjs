@@ -592,10 +592,16 @@ export async function createLivePaneServer(options = {}) {
       if (prev.leftSidebarEntry !== next.leftSidebarEntry && hostInjector) {
         await hostInjector.setEnabled(next.leftSidebarEntry);
       }
+      if (pipManager && prev.pipOnlyWhenHostActive !== next.pipOnlyWhenHostActive) {
+        pipManager.syncConfig?.();
+      }
       if (
         pipManager &&
         pipManager.getStatus().visible &&
-        (prev.pipCorner !== next.pipCorner || prev.pipSize !== next.pipSize || prev.defaultFps !== next.defaultFps)
+        (prev.pipCorner !== next.pipCorner ||
+          prev.pipSize !== next.pipSize ||
+          prev.defaultFps !== next.defaultFps ||
+          prev.pipOnlyWhenHostActive !== next.pipOnlyWhenHostActive)
       ) {
         await pipManager.show({ manual: false });
       }

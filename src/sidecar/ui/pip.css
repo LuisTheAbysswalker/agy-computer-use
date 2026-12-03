@@ -222,7 +222,7 @@ html.native-stream body,
   gap: 8px;
   flex-wrap: nowrap;
   white-space: nowrap;
-  padding: 14px 10px 7px;
+  padding: 14px 26px 7px 10px;
   background: linear-gradient(to top, rgba(8, 10, 16, 0.85), transparent);
   font-size: 10.5px;
   color: #cbd5e1;

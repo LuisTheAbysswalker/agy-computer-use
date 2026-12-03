@@ -51,14 +51,14 @@ function createFakePipChild() {
 test('computePipDimensions adapts to portrait and landscape bounds across presets', () => {
   const portrait = computePipDimensions('medium', { width: 230, height: 320 });
   assert.ok(portrait.height > portrait.width, 'portrait bounds should produce tall PiP');
-  assert.ok(portrait.width >= 210 && portrait.height === 350);
+  assert.ok(portrait.width >= 164 && portrait.height === 264);
 
   const landscape = computePipDimensions('compact', { width: 1440, height: 900 });
-  assert.equal(landscape.width, 320);
-  assert.ok(landscape.height >= 185 && landscape.height <= 250);
+  assert.equal(landscape.width, 224);
+  assert.ok(landscape.height >= 136 && landscape.height <= 174);
 
   const fallback = computePipDimensions('large', null);
-  assert.deepEqual(fallback, { width: 460, height: 310 });
+  assert.deepEqual(fallback, { width: 360, height: 240 });
 });
 
 test('runtime-bridge writes, reads, PID-guards cleanup, and extracts tool activities', async () => {
@@ -143,6 +143,14 @@ test('createPipManager honors autoPip default, session dismiss suppression, and 
     assert.equal(sent[0].windowId, 200);
     assert.equal(sent[0].autoFps, true);
     assert.equal(sent[0].fps, 60);
+    assert.equal(sent[0].onlyWhenHostActive, true);
+    assert.equal(sent[0].sizePreset, 'medium');
+
+    // Live config sync forwards updated onlyWhenHostActive flag without hiding PiP
+    settingsStore.update({ pipOnlyWhenHostActive: false });
+    assert.equal(mgr.syncConfig(), true);
+    assert.equal(sent.at(-1).cmd, 'config');
+    assert.equal(sent.at(-1).onlyWhenHostActive, false);
 
     // Native helper streamMode telemetry updates pip status cleanly
     proc.stdout.write(`${JSON.stringify({ event: 'streamMode', mode: 'native-sck', fps: 30, nativeScreenCaptureAccess: true })}\n`);

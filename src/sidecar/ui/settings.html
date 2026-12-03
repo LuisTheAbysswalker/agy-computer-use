@@ -29,7 +29,7 @@
               <div class="cu-brand">
                 <img class="cu-brand-logo" src="/assets/logo.svg" alt="AGY Computer Use" />
                 <h1 class="cu-brand-title">Computer Use</h1>
-                <span id="nav-version" class="cu-version-pill">v0.2.2</span>
+                <span id="nav-version" class="cu-version-pill">v0.2.3</span>
                 <button type="button" id="nav-update-pill" class="cu-update-pill hidden"></button>
               </div>
             </div>
@@ -335,6 +335,18 @@
                 </div>
                 <label class="switch">
                   <input type="checkbox" id="set-auto-pip" checked />
+                  <span class="slider"></span>
+                </label>
+              </div>
+              <div class="row-item">
+                <div class="row-info">
+                  <div class="row-title" data-i18n="pip.only_host.title">仅在 Antigravity 在前台时显示悬浮小窗</div>
+                  <div class="row-desc" data-i18n="pip.only_host.desc">
+                    切换到其他应用时自动隐身不遮挡画面并暂停后台推流，切回 Antigravity 立即恢复（关闭则全局置顶）。
+                  </div>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="set-pip-only-host" checked />
                   <span class="slider"></span>
                 </label>
               </div>
