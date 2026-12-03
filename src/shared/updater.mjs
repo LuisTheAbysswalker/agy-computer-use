@@ -57,6 +57,13 @@ export function compareSemver(a, b) {
   return 0;
 }
 
+export function isSameMajorVersion(a, b) {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+  if (!pa || !pb) return false;
+  return pa.major === pb.major;
+}
+
 export function parseGithubRepo(repoUrl) {
   const raw = String(repoUrl || '').trim();
   const m = raw.match(/github\.com[:/]([a-zA-Z0-9_.-]+)\/([a-zA-Z0-9_.-]+?)(?:\.git|\/|$)/i);

@@ -51,6 +51,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
   // Host Integration & Runtime
   leftSidebarEntry: true,
   customDriverPath: '',
+  // Updates (Powertools-style About controls: auto-check ON, idle auto-hot-update OFF by default)
+  autoCheckUpdates: true,
+  autoInstallUpdates: false,
 });
 
 export function resolvePluginDataDir({ env = process.env, home = homedir() } = {}) {
@@ -271,6 +274,14 @@ export function sanitizeSettings(patch = {}, base = DEFAULT_SETTINGS) {
         ? input.leftSidebarEntry
         : Boolean(current.leftSidebarEntry ?? DEFAULT_SETTINGS.leftSidebarEntry),
     customDriverPath,
+    autoCheckUpdates:
+      typeof input.autoCheckUpdates === 'boolean'
+        ? input.autoCheckUpdates
+        : Boolean(current.autoCheckUpdates ?? DEFAULT_SETTINGS.autoCheckUpdates),
+    autoInstallUpdates:
+      typeof input.autoInstallUpdates === 'boolean'
+        ? input.autoInstallUpdates
+        : Boolean(current.autoInstallUpdates ?? DEFAULT_SETTINGS.autoInstallUpdates),
   };
 }
 

@@ -724,6 +724,29 @@ export function createPipManager({
         resolvedBounds = resolved.bounds;
         if (changed) discovery?.invalidate?.();
       }
+    } else if (!target && discovery) {
+      try {
+        const snap = await discovery.getSnapshot();
+        const pick =
+          (snap?.recommendedTarget &&
+            snap.windows?.find(
+              (w) =>
+                w.pid === snap.recommendedTarget.pid &&
+                w.windowId === snap.recommendedTarget.windowId,
+            )) ||
+          snap?.windows?.[0] ||
+          null;
+        if (pick && pick.pid && pick.windowId) {
+          target = {
+            pid: pick.pid,
+            windowId: pick.windowId,
+            appName: pick.appName || pick.title || '',
+          };
+          resolvedBounds = pick.bounds || null;
+        }
+      } catch {
+        // Non-fatal; frontend pollState will still pick a window if discovery recovers.
+      }
     }
 
     if (!run) {

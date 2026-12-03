@@ -25,7 +25,7 @@ import {
   SESSION_LABEL,
 } from '../shared/constants.mjs';
 import { DEFAULT_SETTINGS, createSettingsStore, detectAntigravityHostLanguage } from '../shared/settings.mjs';
-import { createPluginUpdater } from '../shared/updater.mjs';
+import { createPluginUpdater, isSameMajorVersion } from '../shared/updater.mjs';
 import {
   ADMIN_PAGE_COOKIE,
   VIEWER_PAGE_COOKIE,
@@ -214,7 +214,95 @@ export async function createLivePaneServer(options = {}) {
   let latestUpdateNotice = null;
   let updateStartupTimer = null;
   let updatePeriodicTimer = null;
+  let idleHotUpdateTimer = null;
   let backgroundUpdateInFlight = false;
+  let autoInstallInFlight = false;
+  let autoInstalledVersion = '';
+
+  const idleHotUpdateGraceMs = Number.isFinite(Number(options.idleHotUpdateGraceMs))
+    ? Math.max(0, Number(options.idleHotUpdateGraceMs))
+    : 30_000;
+  const idleHotUpdateRetryMs = Number.isFinite(Number(options.idleHotUpdateRetryMs))
+    ? Math.max(50, Number(options.idleHotUpdateRetryMs))
+    : 30_000;
+
+  function clearIdleHotUpdateTimer() {
+    if (idleHotUpdateTimer) {
+      clearTimeout(idleHotUpdateTimer);
+      idleHotUpdateTimer = null;
+    }
+  }
+
+  function isSafeToAutoHotUpdate() {
+    if (closingPromise || autoInstallInFlight) return false;
+    const s = settingsStore.get();
+    if (s.autoCheckUpdates === false || s.autoInstallUpdates !== true) return false;
+    if (!latestUpdateNotice || !latestUpdateNotice.hasUpdate || latestUpdateNotice.dirty) return false;
+    const targetVer = latestUpdateNotice.latestVersion;
+    if (!targetVer || targetVer === autoInstalledVersion) return false;
+    if (!isSameMajorVersion(latestUpdateNotice.currentVersion || PLUGIN_VERSION, targetVer)) return false;
+    if (pipManager) {
+      if (typeof pipManager.hasActiveRuns === 'function' && pipManager.hasActiveRuns()) return false;
+      const pipSt = pipManager.getStatus();
+      if (pipSt.visible || pipSt.expanded || pipSt.inflightCount > 0) return false;
+      if (pipSt.lastActivityAt && Date.now() - pipSt.lastActivityAt < idleHotUpdateGraceMs) return false;
+    }
+    return true;
+  }
+
+  async function maybeAutoInstallUpdate() {
+    clearIdleHotUpdateTimer();
+    if (closingPromise || autoInstallInFlight || !pluginUpdater) return false;
+    const s = settingsStore.get();
+    if (s.autoCheckUpdates === false || s.autoInstallUpdates !== true) return false;
+    if (!latestUpdateNotice || !latestUpdateNotice.hasUpdate || latestUpdateNotice.dirty) return false;
+    const targetVer = latestUpdateNotice.latestVersion;
+    if (!targetVer || targetVer === autoInstalledVersion) return false;
+    if (!isSameMajorVersion(latestUpdateNotice.currentVersion || PLUGIN_VERSION, targetVer)) return false;
+
+    if (!isSafeToAutoHotUpdate()) {
+      idleHotUpdateTimer = setTimeout(() => {
+        idleHotUpdateTimer = null;
+        void maybeAutoInstallUpdate();
+      }, idleHotUpdateRetryMs);
+      idleHotUpdateTimer.unref?.();
+      return false;
+    }
+
+    autoInstallInFlight = true;
+    autoInstalledVersion = targetVer;
+    try {
+      const applyRes = await pluginUpdater.applyUpdate();
+      if (applyRes?.updated || applyRes?.alreadyLatest) {
+        publishUpdateNotice({
+          hasUpdate: false,
+          latestVersion: applyRes.newVersion || targetVer,
+          currentVersion: applyRes.newVersion || targetVer,
+        });
+        if (applyRes.updated) {
+          try {
+            if (hostInjector && typeof hostInjector.reloadHostTargets === 'function') {
+              await hostInjector.reloadHostTargets({ ignoreCache: true });
+            }
+          } catch {
+            // Best-effort host refresh.
+          }
+          try {
+            onUpdateApplied?.(applyRes);
+          } catch {
+            // Ignore shutdown callback errors.
+          }
+        }
+        return true;
+      }
+      return false;
+    } catch {
+      // Fail closed; do not retry-loop on the same version.
+      return false;
+    } finally {
+      autoInstallInFlight = false;
+    }
+  }
 
   function publishUpdateNotice(info) {
     if (!info || typeof info !== 'object') return null;
@@ -233,11 +321,17 @@ export async function createLivePaneServer(options = {}) {
     } catch {
       // Best-effort sidebar badge push.
     }
+    if (latestUpdateNotice.hasUpdate) {
+      void maybeAutoInstallUpdate();
+    } else {
+      clearIdleHotUpdateTimer();
+    }
     return latestUpdateNotice;
   }
 
   async function runBackgroundUpdateCheck() {
     if (backgroundUpdateInFlight || closingPromise || !pluginUpdater) return;
+    if (settingsStore.get().autoCheckUpdates === false) return;
     backgroundUpdateInFlight = true;
     try {
       const checkRes = await pluginUpdater.checkForUpdate({ force: false });
@@ -605,6 +699,20 @@ export async function createLivePaneServer(options = {}) {
       ) {
         await pipManager.show({ manual: false });
       }
+      if (prev.autoCheckUpdates !== next.autoCheckUpdates) {
+        if (next.autoCheckUpdates) {
+          void runBackgroundUpdateCheck();
+        } else {
+          clearIdleHotUpdateTimer();
+        }
+      }
+      if (prev.autoInstallUpdates !== next.autoInstallUpdates) {
+        if (next.autoInstallUpdates) {
+          void maybeAutoInstallUpdate();
+        } else {
+          clearIdleHotUpdateTimer();
+        }
+      }
       sendJson(res, 200, { ok: true, settings: next, pip: getPipStatus() });
       return;
     }
@@ -617,6 +725,8 @@ export async function createLivePaneServer(options = {}) {
       if (hostInjector) {
         await hostInjector.setEnabled(next.leftSidebarEntry);
       }
+      pipManager?.syncConfig?.();
+      clearIdleHotUpdateTimer();
       discovery.invalidate();
       sendJson(res, 200, { ok: true, settings: next, pip: getPipStatus() });
       return;
@@ -798,6 +908,24 @@ export async function createLivePaneServer(options = {}) {
         sendJson(res, 200, { ok: true, revealed: true, target, path: appPath });
         return;
       }
+      return;
+    }
+
+    if (pathname === '/api/host/open-repo') {
+      const repoUrl = 'https://github.com/LuisTheAbysswalker/agy-computer-use';
+      if (typeof options.openExternalUrl === 'function') {
+        await options.openExternalUrl(repoUrl);
+      } else {
+        const cmd =
+          process.platform === 'darwin'
+            ? ['open', [repoUrl]]
+            : process.platform === 'win32'
+              ? ['cmd', ['/c', 'start', '', repoUrl]]
+              : ['xdg-open', [repoUrl]];
+        const child = spawn(cmd[0], cmd[1], { detached: true, stdio: 'ignore' });
+        child.unref?.();
+      }
+      sendJson(res, 200, { ok: true, opened: true, url: repoUrl });
       return;
     }
 
@@ -1277,7 +1405,7 @@ export async function createLivePaneServer(options = {}) {
         : 15_000;
       const periodicMs = Number.isFinite(Number(options.updateCheckIntervalMs))
         ? Math.max(60_000, Number(options.updateCheckIntervalMs))
-        : 6 * 3600_000;
+        : 12 * 3600_000;
       updateStartupTimer = setTimeout(() => {
         updateStartupTimer = null;
         void runBackgroundUpdateCheck();
@@ -1294,6 +1422,7 @@ export async function createLivePaneServer(options = {}) {
   function close() {
     if (closingPromise) return closingPromise;
     closingPromise = (async () => {
+      clearIdleHotUpdateTimer();
       if (updateStartupTimer) {
         clearTimeout(updateStartupTimer);
         updateStartupTimer = null;

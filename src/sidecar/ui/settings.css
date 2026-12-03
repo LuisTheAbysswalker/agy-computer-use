@@ -600,6 +600,100 @@ body {
   transition: box-shadow 0.35s ease;
 }
 
+/* Powertools-Style About Section */
+.about-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.about-section-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--s-muted);
+  padding-left: 2px;
+}
+
+.about-head-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.about-project-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--s-text);
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: color 0.14s ease;
+}
+
+.about-project-link:hover {
+  color: var(--s-accent);
+  text-decoration: underline;
+}
+
+.about-project-link svg {
+  width: 13px;
+  height: 13px;
+  opacity: 0.72;
+}
+
+.about-ver-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--s-border);
+  background: var(--s-surface-subtle);
+  color: var(--s-muted);
+  font-family: var(--s-mono);
+  font-size: 11px;
+  font-weight: 550;
+}
+
+.btn-pill-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 31px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid var(--s-border-strong);
+  background: var(--s-surface-subtle);
+  color: var(--s-text);
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.btn-pill-check:hover:not(:disabled) {
+  background: var(--s-card-hover);
+  border-color: var(--s-accent-border);
+  color: #ffffff;
+}
+
+.btn-pill-check:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.btn-pill-check svg {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+}
+
 .row-desc {
   font-size: 11.5px;
   color: var(--s-muted);

@@ -672,3 +672,122 @@ test('Sidecar /api/permissions/open dispatches allowlisted targets and auto-upda
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('idle auto-hot-update respects same-major, opt-in default OFF, and active-run idle guards', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-cu-hot-upd-'));
+  const store = createSettingsStore({ filePath: join(dir, 'settings.json') });
+  let applyCount = 0;
+  let reloadCount = 0;
+  let appliedCb = 0;
+  let activeRuns = true;
+  let latestVer = '0.9.0';
+  let openedRepo = '';
+
+  const srv = await createLivePaneServer({
+    port: 0,
+    adminToken: 'adm',
+    viewerToken: 'view',
+    settingsStore: store,
+    enablePassivePipObserver: false,
+    enableConversationWatcher: false,
+    disableHostPreload: true,
+    updateCheckStartupDelayMs: 15,
+    idleHotUpdateGraceMs: 0,
+    idleHotUpdateRetryMs: 40,
+    openExternalUrl: async (url) => {
+      openedRepo = url;
+    },
+    onUpdateApplied: () => {
+      appliedCb += 1;
+    },
+    bridge: {
+      getStatus: () => ({ binaryFound: true, binaryPath: '/fake/cua-driver' }),
+      listTools: async () => [],
+      callTool: async () => ({ structuredContent: {} }),
+      destroy: () => {},
+    },
+    pipManager: {
+      hasActiveRuns: () => activeRuns,
+      getStatus: () => ({ visible: activeRuns, expanded: false, inflightCount: activeRuns ? 1 : 0, lastActivityAt: 0 }),
+      syncConfig: () => true,
+      destroy: () => {},
+    },
+    hostInjector: {
+      start() {},
+      async stop() {},
+      getStatus: () => ({ enabled: true, mounted: true, cdpPort: 50011, lastError: '' }),
+      async setUpdateNotice() {
+        return { pushed: true };
+      },
+      async reloadHostTargets() {
+        reloadCount += 1;
+        return { refreshed: true, reloadedCount: 1 };
+      },
+    },
+    pluginUpdater: {
+      async checkForUpdate() {
+        return {
+          hasUpdate: true,
+          currentVersion: '0.2.4',
+          latestVersion: latestVer,
+          dirty: false,
+          installMode: 'git',
+        };
+      },
+      async applyUpdate() {
+        applyCount += 1;
+        return { updated: true, newVersion: latestVer };
+      },
+    },
+  });
+
+  try {
+    // 1. Default autoInstallUpdates=false -> never auto-installs
+    await new Promise((r) => setTimeout(r, 70));
+    assert.equal(applyCount, 0);
+
+    // 2. Enable autoInstallUpdates while task is still active -> defers cleanly
+    await fetch(`${srv.origin}/api/settings`, {
+      method: 'POST',
+      headers: { 'X-Sidecar-Token': 'adm', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ autoInstallUpdates: true }),
+    });
+    await new Promise((r) => setTimeout(r, 70));
+    assert.equal(applyCount, 0);
+
+    // 3. Cross-major jump (1.0.0) -> refused even when idle
+    latestVer = '1.0.0';
+    activeRuns = false;
+    await fetch(`${srv.origin}/api/update/check`, {
+      method: 'POST',
+      headers: { 'X-Sidecar-Token': 'adm', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ force: true }),
+    });
+    await new Promise((r) => setTimeout(r, 70));
+    assert.equal(applyCount, 0);
+
+    // 4. Same-major update (0.9.0) + idle -> auto-hot-installs once and triggers host reload
+    latestVer = '0.9.0';
+    await fetch(`${srv.origin}/api/update/check`, {
+      method: 'POST',
+      headers: { 'X-Sidecar-Token': 'adm', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ force: true }),
+    });
+    await new Promise((r) => setTimeout(r, 90));
+    assert.equal(applyCount, 1);
+    assert.equal(reloadCount, 1);
+    assert.equal(appliedCb, 1);
+
+    // 5. Open GitHub repo endpoint works cleanly
+    const repoRes = await fetch(`${srv.origin}/api/host/open-repo`, {
+      method: 'POST',
+      headers: { 'X-Sidecar-Token': 'adm', 'Content-Type': 'application/json' },
+      body: '{}',
+    }).then((r) => r.json());
+    assert.equal(repoRes.ok, true);
+    assert.match(openedRepo, /github\.com\/LuisTheAbysswalker\/agy-computer-use/);
+  } finally {
+    await srv.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

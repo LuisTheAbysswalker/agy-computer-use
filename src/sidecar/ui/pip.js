@@ -77,6 +77,7 @@
     btnStop: document.getElementById('pip-stop'),
     stopGlyph: document.getElementById('pip-stop-glyph'),
     btnClose: document.getElementById('pip-close'),
+    resizeGrip: document.getElementById('pip-resize-grip'),
   };
 
   let frameAbort = null;
@@ -96,6 +97,35 @@
   function setDot(kind) {
     if (!el.dot) return;
     el.dot.className = `pip-dot${kind ? ` ${kind}` : ''}`;
+  }
+
+  const PAUSE_SVG =
+    '<svg viewBox="0 0 16 16" fill="currentColor"><rect x="4" y="3.2" width="2.8" height="9.6" rx="0.9"/><rect x="9.2" y="3.2" width="2.8" height="9.6" rx="0.9"/></svg>';
+  const PLAY_SVG =
+    '<svg viewBox="0 0 16 16" fill="currentColor"><path d="M4.6 3.2l8.2 4.8-8.2 4.8V3.2z"/></svg>';
+  const STOP_SVG =
+    '<svg viewBox="0 0 16 16" fill="currentColor"><rect x="4" y="4" width="8" height="8" rx="1.8"/></svg>';
+
+  let lastReportedCursor = '';
+  function reportNativeCursor(kind) {
+    if (!NATIVE_HOST || kind === lastReportedCursor) return;
+    lastReportedCursor = kind;
+    NATIVE_HOST.postMessage({ action: 'setCursor', kind });
+  }
+
+  function refreshControlTips() {
+    if (el.btnExpand) {
+      el.btnExpand.dataset.tip = state.expanded ? t('pip.ui.tip_restore') : t('pip.ui.tip_expand');
+    }
+    if (el.btnPause) {
+      el.btnPause.dataset.tip = state.paused ? t('pip.ui.tip_resume') : t('pip.ui.tip_pause');
+    }
+    if (el.btnStop) {
+      el.btnStop.dataset.tip = state.stopArmed ? t('pip.ui.tip_stop_confirm') : t('pip.ui.tip_stop');
+    }
+    if (el.btnClose) {
+      el.btnClose.dataset.tip = t('pip.ui.tip_close');
+    }
   }
 
   function updateLabel() {
@@ -240,6 +270,7 @@
     state.lastEtag = '';
     resetZoom();
     updateHintText();
+    refreshControlTips();
     updateMetaHud({ force: true });
     if (NATIVE_HOST) {
       NATIVE_HOST.postMessage({ action: 'setExpanded', expanded: state.expanded });
@@ -332,6 +363,9 @@
         if (changed) {
           state.selected = { pid: preferred.pid, windowId: preferred.windowId };
           state.lastEtag = '';
+          if (NATIVE_HOST && preferred.windowId) {
+            NATIVE_HOST.postMessage({ action: 'setTarget', windowId: preferred.windowId });
+          }
           scheduleNextFrame(10);
         }
         state.appName = preferred.appName || preferred.title || 'Desktop';
@@ -482,7 +516,8 @@
     el.btnPause?.addEventListener('click', (ev) => {
       ev.stopPropagation();
       state.paused = !state.paused;
-      if (el.pauseGlyph) el.pauseGlyph.textContent = state.paused ? '▶' : '⏸';
+      if (el.pauseGlyph) el.pauseGlyph.innerHTML = state.paused ? PLAY_SVG : PAUSE_SVG;
+      refreshControlTips();
       if (NATIVE_HOST) {
         NATIVE_HOST.postMessage({ action: 'setPaused', paused: state.paused });
       }
@@ -491,6 +526,7 @@
         if (!state.nativeStream) scheduleNextFrame(10);
       } else {
         setDot('paused');
+        clearTimeout(frameTimer);
       }
     });
 
@@ -506,12 +542,14 @@
         el.btnStop.classList.add('armed');
         el.shell?.classList.add('controls-pinned');
         if (el.stopGlyph) el.stopGlyph.textContent = t('pip.ui.stop_confirm');
+        refreshControlTips();
         clearTimeout(state.stopTimer);
         state.stopTimer = setTimeout(() => {
           state.stopArmed = false;
           el.btnStop.classList.remove('armed');
           el.shell?.classList.remove('controls-pinned');
-          if (el.stopGlyph) el.stopGlyph.textContent = '■';
+          if (el.stopGlyph) el.stopGlyph.innerHTML = STOP_SVG;
+          refreshControlTips();
         }, 3500);
         return;
       }
@@ -519,7 +557,8 @@
       state.stopArmed = false;
       el.btnStop.classList.remove('armed');
       el.shell?.classList.remove('controls-pinned');
-      if (el.stopGlyph) el.stopGlyph.textContent = '■';
+      if (el.stopGlyph) el.stopGlyph.innerHTML = STOP_SVG;
+      refreshControlTips();
       try {
         await apiFetch('/api/revoke', { method: 'POST', body: '{}' });
         state.actionLabel = t('pip.ui.stopped');
@@ -609,10 +648,54 @@
       }
     };
 
+    let windowResizing = false;
+    let activeResizePointerId = null;
+
+    el.resizeGrip?.addEventListener('pointerdown', (ev) => {
+      if (ev.button !== 0 || !NATIVE_HOST) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      windowResizing = true;
+      activeResizePointerId = ev.pointerId;
+      el.resizeGrip.classList.add('resizing');
+      try {
+        el.resizeGrip.setPointerCapture(ev.pointerId);
+      } catch {
+        // Ignore capture failures.
+      }
+      NATIVE_HOST.postMessage({ action: 'resizeStart' });
+    });
+
+    el.resizeGrip?.addEventListener('pointermove', (ev) => {
+      if (!windowResizing || !NATIVE_HOST) return;
+      ev.stopPropagation();
+      NATIVE_HOST.postMessage({ action: 'resizeMove' });
+    });
+
+    const endResize = (ev) => {
+      if (!windowResizing) return;
+      windowResizing = false;
+      el.resizeGrip?.classList.remove('resizing');
+      if (NATIVE_HOST) NATIVE_HOST.postMessage({ action: 'resizeEnd' });
+      if (activeResizePointerId !== null && (!ev || ev.pointerId === activeResizePointerId)) {
+        try {
+          el.resizeGrip?.releasePointerCapture(activeResizePointerId);
+        } catch {
+          // Ignore.
+        }
+        activeResizePointerId = null;
+      }
+    };
+
+    el.resizeGrip?.addEventListener('pointerup', endResize);
+    el.resizeGrip?.addEventListener('pointercancel', endResize);
+    el.resizeGrip?.addEventListener('dblclick', (ev) => ev.stopPropagation());
+
     el.viewport?.addEventListener('pointerup', endDragOrPan);
     el.viewport?.addEventListener('pointercancel', endDragOrPan);
     window.addEventListener('mouseup', () => {
       if (state.panning || windowDragging) endDragOrPan(null);
+      if (windowResizing) endResize(null);
     });
 
     window.addEventListener('keydown', (ev) => {
@@ -622,16 +705,42 @@
       }
     });
 
+    // Sync native macOS cursor immediately across interactive zones (even while Antigravity is frontmost)
+    el.shell?.addEventListener('pointermove', (ev) => {
+      if (windowResizing) {
+        reportNativeCursor('nwse-resize');
+        return;
+      }
+      if (windowDragging || state.panning) {
+        reportNativeCursor('grabbing');
+        return;
+      }
+      const target = ev.target instanceof Element ? ev.target : null;
+      if (target?.closest('#pip-resize-grip')) {
+        reportNativeCursor('nwse-resize');
+      } else if (target?.closest('button, .pip-btn, .pip-unlock-btn')) {
+        reportNativeCursor('pointer');
+      } else {
+        reportNativeCursor('grab');
+      }
+    });
+
     if (typeof ResizeObserver === 'function' && el.viewport) {
       new ResizeObserver(() => scheduleRender()).observe(el.viewport);
     }
     window.addEventListener('resize', () => scheduleRender());
   }
 
+  window.__agyPipHover = function (inside) {
+    el.shell?.classList.toggle('is-hovered', Boolean(inside));
+    if (!inside) lastReportedCursor = '';
+  };
+
   window.__agyPipSync = function (opts = {}) {
     if (typeof opts.expanded === 'boolean') {
       state.expanded = opts.expanded;
       updateHintText();
+      refreshControlTips();
       resetZoom();
     }
     if (typeof opts.hidden === 'boolean') {
@@ -664,8 +773,10 @@
   };
 
   I18N?.applyDom();
+  refreshControlTips();
   I18N?.onChange(() => {
     updateHintText();
+    refreshControlTips();
     updateLabel();
   });
   wire();

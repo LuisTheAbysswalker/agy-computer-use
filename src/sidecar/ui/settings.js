@@ -522,6 +522,10 @@
     $('set-vdisp-name').value = s.virtualDisplayName || 'Agent Desktop';
     $('set-left-sidebar').checked = Boolean(s.leftSidebarEntry);
     $('set-driver-path').value = s.customDriverPath || '';
+    const autoCheck = s.autoCheckUpdates !== false;
+    if ($('set-auto-check-updates')) $('set-auto-check-updates').checked = autoCheck;
+    if ($('set-auto-install-updates')) $('set-auto-install-updates').checked = Boolean(s.autoInstallUpdates);
+    if ($('row-auto-install-updates')) $('row-auto-install-updates').classList.toggle('hidden', !autoCheck);
     $('kpi-profile').textContent = s.toolProfile;
 
     updateSectionHeader();
@@ -532,9 +536,9 @@
     const d = state.diagnostics;
     if (!d) return;
 
-    if ($('nav-version')) {
-      $('nav-version').textContent = `v${d.version || BOOT.version || '0.2.3'}`;
-    }
+    const verText = `v${d.version || BOOT.version || '0.2.4'}`;
+    if ($('nav-version')) $('nav-version').textContent = verText;
+    if ($('about-version')) $('about-version').textContent = verText;
 
     // Driver KPI
     const drv = d.bridge || {};
@@ -719,7 +723,9 @@
     }
 
     checkBtn.disabled = false;
-    checkBtn.textContent = t('ops.update.check');
+    const checkLabel = $('btn-check-update-label');
+    if (checkLabel) checkLabel.textContent = t('ops.update.check');
+    else checkBtn.textContent = t('ops.update.check');
     applyBtn.textContent = t('ops.update.apply');
 
     if (state.updateNotice) {
@@ -843,6 +849,7 @@
       state.updateInfo = { ...(state.updateInfo || {}), hasUpdate: false, currentVersion: data.newVersion };
       notifyHostUpdateNotice(state.updateInfo);
       if ($('nav-version')) $('nav-version').textContent = `v${data.newVersion}`;
+      if ($('about-version')) $('about-version').textContent = `v${data.newVersion}`;
       if (!data.hostReloadCapable) {
         setTimeout(() => window.location.reload(), 1600);
       }
@@ -1008,6 +1015,19 @@
       showToast(t('toast.refreshed'));
     });
 
+    $('btn-open-repo')?.addEventListener('click', async () => {
+      try {
+        await apiFetch('/api/host/open-repo', { method: 'POST', body: '{}' });
+      } catch {
+        window.open('https://github.com/LuisTheAbysswalker/agy-computer-use', '_blank', 'noopener,noreferrer');
+      }
+    });
+    $('set-auto-check-updates')?.addEventListener('change', (ev) => {
+      savePatch({ autoCheckUpdates: ev.target.checked });
+    });
+    $('set-auto-install-updates')?.addEventListener('change', (ev) => {
+      savePatch({ autoInstallUpdates: ev.target.checked });
+    });
     $('btn-check-update')?.addEventListener('click', () => {
       void runUpdateCheck({ force: true, silent: false });
     });
@@ -1298,6 +1318,8 @@
   updateSectionHeader();
   wireEvents();
   loadAll().then(() => {
-    void runUpdateCheck({ force: false, silent: true });
+    if (state.settings?.autoCheckUpdates !== false) {
+      void runUpdateCheck({ force: false, silent: true });
+    }
   });
 })();

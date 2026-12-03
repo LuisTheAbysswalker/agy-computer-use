@@ -29,7 +29,7 @@
               <div class="cu-brand">
                 <img class="cu-brand-logo" src="/assets/logo.svg" alt="AGY Computer Use" />
                 <h1 class="cu-brand-title">Computer Use</h1>
-                <span id="nav-version" class="cu-version-pill">v0.2.3</span>
+                <span id="nav-version" class="cu-version-pill">v0.2.4</span>
                 <button type="button" id="nav-update-pill" class="cu-update-pill hidden"></button>
               </div>
             </div>
@@ -241,26 +241,10 @@
             <div class="card">
               <div class="card-head">
                 <div>
-                  <div class="card-title" data-i18n="ops.title">权限、遥测与快速运维</div>
+                  <div class="card-title" data-i18n="ops.title">遥测与快速运维</div>
                   <div class="card-sub" data-i18n="ops.sub">
-                    直接管理本地 CuaDriver.app 的权限授权、匿名遥测与诊断信息。
+                    重载插件运行环境、管理匿名遥测与导出诊断信息。
                   </div>
-                </div>
-              </div>
-              <div id="row-update-section" class="row-item">
-                <div class="row-info">
-                  <div class="row-title" data-i18n="ops.update.title">插件版本与自动更新</div>
-                  <div id="update-detail" class="row-desc" data-i18n="ops.update.idle">
-                    点击检查 GitHub 最新版本，更新完成后自动刷新 Antigravity。
-                  </div>
-                </div>
-                <div class="inline-form">
-                  <button type="button" id="btn-check-update" class="btn-secondary" data-i18n="ops.update.check">
-                    检查更新
-                  </button>
-                  <button type="button" id="btn-apply-update" class="btn-primary hidden" data-i18n="ops.update.apply">
-                    更新并刷新
-                  </button>
                 </div>
               </div>
               <div class="row-item">
@@ -303,6 +287,70 @@
                 <button type="button" id="btn-copy-diag" class="btn-secondary" data-i18n="ops.diag.btn">
                   复制诊断 JSON
                 </button>
+              </div>
+            </div>
+
+            <!-- Powertools-Style About & Auto-Update Card -->
+            <div id="card-about" class="about-section">
+              <div class="about-section-label" data-i18n="about.title">关于</div>
+              <div class="card">
+                <div id="row-update-section" class="row-item about-project-row">
+                  <div class="row-info">
+                    <div class="about-head-line">
+                      <button
+                        type="button"
+                        id="btn-open-repo"
+                        class="about-project-link"
+                        data-i18n-title="about.repo_tip"
+                        title="在 GitHub 查看项目"
+                      >
+                        <span>AGY Computer Use</span>
+                        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <path d="M9.5 2.5h4v4M13.5 2.5L7.5 8.5M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3" />
+                        </svg>
+                      </button>
+                      <span id="about-version" class="about-ver-pill">v0.2.4</span>
+                    </div>
+                    <div id="update-detail" class="row-desc" data-i18n="ops.update.idle">
+                      点击检查 GitHub 最新版本，更新完成后自动刷新 Antigravity。
+                    </div>
+                  </div>
+                  <div class="inline-form">
+                    <button type="button" id="btn-check-update" class="btn-pill-check">
+                      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M13.5 8a5.5 5.5 0 1 1-1.45-3.72M13.5 2.5v3h-3" />
+                      </svg>
+                      <span id="btn-check-update-label" data-i18n="ops.update.check">检查更新</span>
+                    </button>
+                    <button type="button" id="btn-apply-update" class="btn-primary hidden" data-i18n="ops.update.apply">
+                      更新并刷新
+                    </button>
+                  </div>
+                </div>
+                <div class="row-item">
+                  <div class="row-info">
+                    <div class="row-title" data-i18n="about.auto_check.title">启动时自动检查更新</div>
+                    <div class="row-desc" data-i18n="about.auto_check.desc">
+                      每 12 小时自动检查一次 GitHub 新版本；有新版时在左侧栏入口旁显示「新版」徽标。
+                    </div>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="set-auto-check-updates" checked />
+                    <span class="slider"></span>
+                  </label>
+                </div>
+                <div id="row-auto-install-updates" class="row-item">
+                  <div class="row-info">
+                    <div class="row-title" data-i18n="about.auto_install.title">空闲时自动热更新</div>
+                    <div class="row-desc" data-i18n="about.auto_install.desc">
+                      默认关闭。开启后在所有桌面任务空闲且工作区干净时，自动校验并热安装同大版本更新，无需重启客户端。
+                    </div>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="set-auto-install-updates" />
+                    <span class="slider"></span>
+                  </label>
+                </div>
               </div>
             </div>
           </section>

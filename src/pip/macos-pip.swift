@@ -21,6 +21,38 @@ final class FloatingPipPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
+final class PipHoverContainerView: NSView {
+    var onHoverChange: ((Bool) -> Void)?
+    var onMouseMovedInBounds: (() -> Void)?
+    private var tracking: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let old = tracking { removeTrackingArea(old) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        onHoverChange?(true)
+        onMouseMovedInBounds?()
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        onMouseMovedInBounds?()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        onHoverChange?(false)
+    }
+}
+
 final class VideoHostView: NSView {
     let videoLayer = CALayer()
 
@@ -240,15 +272,37 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
 }
 #endif
 
-final class ResizeGripView: NSView {
-    var onResizeStart: (() -> Void)?
-    var onResizeMove: ((CGFloat, CGFloat) -> Void)?
-    var onResizeEnd: (() -> Void)?
-
-    private var hovered: Bool = false
-    private var resizing: Bool = false
-    private var startMouse: NSPoint = .zero
-    private var tracking: NSTrackingArea?
+final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate {
+    private var panel: FloatingPipPanel!
+    private var videoHostView: VideoHostView!
+    private var videoLayer: CALayer { videoHostView.videoLayer }
+    private var webView: WKWebView!
+    private var currentUrl: String = ""
+    private var currentWindowId: CGWindowID = 0
+    private var currentFps: Int = 60
+    private var currentAutoFps: Bool = true
+    private var nativeStreamActive: Bool = false
+    private var logicallyVisible: Bool = false
+    private var onlyWhenHostActive: Bool = true
+    private var hostBundleId: String = "com.google.antigravity"
+    private var expanded: Bool = false
+    private var compactSize: NSSize = NSSize(width: 276, height: 184)
+    private var lastSizePreset: String = "medium"
+    private var lastCorner: String = "top-left"
+    private var lastAnchorRect: NSRect? = nil
+    private var savedCompactOrigin: NSPoint? = nil
+    private var userHasDragged: Bool = false
+    private var userHasResized: Bool = false
+    private var isProgrammaticMove: Bool = false
+    private var isUserDragging: Bool = false
+    private var dragStartMouse: NSPoint = .zero
+    private var dragStartOrigin: NSPoint = .zero
+    private var dragMovedEnough: Bool = false
+    private var isUserResizing: Bool = false
+    private var resizeStartMouse: NSPoint = .zero
+    private var resizeStartFrame: NSRect = .zero
+    private var currentCursorKind: String = "default"
+    private var pointerInsidePanel: Bool = false
 
     private static let fallbackResizeCursor: NSCursor = {
         let size = NSSize(width: 16, height: 16)
@@ -279,123 +333,28 @@ final class ResizeGripView: NSView {
         return NSCursor(image: img, hotSpot: NSPoint(x: 8, y: 8))
     }()
 
-    private func resizeCursor() -> NSCursor {
-        if #available(macOS 15.0, *) {
-            return NSCursor.frameResize(position: .bottomRight, directions: .all)
+    private func cursorForKind(_ kind: String) -> NSCursor {
+        switch kind {
+        case "pointer":
+            return .pointingHand
+        case "nwse-resize":
+            if #available(macOS 15.0, *) {
+                return NSCursor.frameResize(position: .bottomRight, directions: .all)
+            }
+            return Self.fallbackResizeCursor
+        case "grab":
+            return .openHand
+        case "grabbing":
+            return .closedHand
+        default:
+            return .arrow
         }
-        return Self.fallbackResizeCursor
     }
 
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        layer?.backgroundColor = NSColor.clear.cgColor
+    private func applyDesiredCursor() {
+        guard pointerInsidePanel || isUserDragging || isUserResizing else { return }
+        cursorForKind(currentCursorKind).set()
     }
-
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let old = tracking { removeTrackingArea(old) }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeAlways, .cursorUpdate],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        tracking = area
-    }
-
-    override func resetCursorRects() {
-        addCursorRect(bounds, cursor: resizeCursor())
-    }
-
-    override func cursorUpdate(with event: NSEvent) {
-        resizeCursor().set()
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        hovered = true
-        needsDisplay = true
-        resizeCursor().set()
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        hovered = false
-        if !resizing { needsDisplay = true }
-    }
-
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
-        true
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        resizing = true
-        startMouse = NSEvent.mouseLocation
-        needsDisplay = true
-        onResizeStart?()
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        guard resizing else { return }
-        let cur = NSEvent.mouseLocation
-        onResizeMove?(cur.x - startMouse.x, cur.y - startMouse.y)
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        guard resizing else { return }
-        resizing = false
-        needsDisplay = true
-        onResizeEnd?()
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
-        let alpha: CGFloat = resizing ? 0.92 : (hovered ? 0.72 : 0.28)
-        NSColor.white.withAlphaComponent(alpha).setStroke()
-        let path = NSBezierPath()
-        path.lineWidth = 1.25
-        path.lineCapStyle = .round
-        // Delicate bottom-right diagonal grip ticks (AppKit y=0 at bottom)
-        path.move(to: NSPoint(x: bounds.maxX - 11.5, y: 4.5))
-        path.line(to: NSPoint(x: bounds.maxX - 4.5, y: 11.5))
-        path.move(to: NSPoint(x: bounds.maxX - 7.5, y: 4.5))
-        path.line(to: NSPoint(x: bounds.maxX - 4.5, y: 7.5))
-        path.stroke()
-    }
-}
-
-final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate {
-    private var panel: FloatingPipPanel!
-    private var videoHostView: VideoHostView!
-    private var videoLayer: CALayer { videoHostView.videoLayer }
-    private var webView: WKWebView!
-    private var resizeGrip: ResizeGripView!
-    private var currentUrl: String = ""
-    private var currentWindowId: CGWindowID = 0
-    private var currentFps: Int = 60
-    private var currentAutoFps: Bool = true
-    private var nativeStreamActive: Bool = false
-    private var logicallyVisible: Bool = false
-    private var onlyWhenHostActive: Bool = true
-    private var hostBundleId: String = "com.google.antigravity"
-    private var expanded: Bool = false
-    private var compactSize: NSSize = NSSize(width: 276, height: 184)
-    private var lastSizePreset: String = "medium"
-    private var lastCorner: String = "top-left"
-    private var lastAnchorRect: NSRect? = nil
-    private var savedCompactOrigin: NSPoint? = nil
-    private var userHasDragged: Bool = false
-    private var userHasResized: Bool = false
-    private var isProgrammaticMove: Bool = false
-    private var isUserDragging: Bool = false
-    private var dragStartMouse: NSPoint = .zero
-    private var dragStartOrigin: NSPoint = .zero
-    private var dragMovedEnough: Bool = false
-    private var resizeStartFrame: NSRect = .zero
 
     #if canImport(ScreenCaptureKit)
     private var nativeStreamerAny: AnyObject? = nil
@@ -488,11 +447,24 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         panel.backgroundColor = .clear
         panel.hasShadow = true
         panel.isMovableByWindowBackground = false
+        panel.acceptsMouseMovedEvents = true
         panel.minSize = NSSize(width: 180, height: 120)
         panel.maxSize = NSSize(width: 1400, height: 960)
         panel.alphaValue = 0.0
 
-        let container = NSView(frame: NSRect(origin: .zero, size: frame.size))
+        let container = PipHoverContainerView(frame: NSRect(origin: .zero, size: frame.size))
+        container.onHoverChange = { [weak self] inside in
+            guard let self = self else { return }
+            self.pointerInsidePanel = inside
+            if !inside && !self.isUserDragging && !self.isUserResizing {
+                self.currentCursorKind = "default"
+                NSCursor.arrow.set()
+            }
+            self.notifyJs("window.__agyPipHover && window.__agyPipHover(\(inside ? "true" : "false"))")
+        }
+        container.onMouseMovedInBounds = { [weak self] in
+            self?.applyDesiredCursor()
+        }
         container.wantsLayer = true
         container.layer?.cornerRadius = 18
         container.layer?.masksToBounds = true
@@ -534,39 +506,6 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         webView.setValue(false, forKey: "drawsBackground")
         webView.navigationDelegate = self
         container.addSubview(webView)
-
-        // Native bottom-right corner resize grip sitting above WKWebView for 120Hz smooth resizing
-        resizeGrip = ResizeGripView(frame: NSRect(x: container.bounds.width - 22, y: 0, width: 22, height: 22))
-        resizeGrip.autoresizingMask = [.minXMargin, .maxYMargin]
-        resizeGrip.onResizeStart = { [weak self] in
-            guard let self = self else { return }
-            self.resizeStartFrame = self.panel.frame
-        }
-        resizeGrip.onResizeMove = { [weak self] dx, dy in
-            guard let self = self else { return }
-            let start = self.resizeStartFrame
-            guard start.width > 0, start.height > 0 else { return }
-            let vis = self.screenVisibleFrame(for: start)
-            let maxW = min(self.panel.maxSize.width, vis.maxX - start.origin.x - 10)
-            let maxH = min(self.panel.maxSize.height, start.maxY - vis.minY - 10)
-            let newW = max(self.panel.minSize.width, min(max(self.panel.minSize.width, maxW), round(start.width + dx)))
-            let newH = max(self.panel.minSize.height, min(max(self.panel.minSize.height, maxH), round(start.height - dy)))
-            let nextFrame = NSRect(x: start.origin.x, y: start.maxY - newH, width: newW, height: newH)
-            self.isProgrammaticMove = true
-            self.panel.setFrame(nextFrame, display: true)
-            self.isProgrammaticMove = false
-        }
-        resizeGrip.onResizeEnd = { [weak self] in
-            guard let self = self else { return }
-            if !self.expanded {
-                self.compactSize = self.panel.frame.size
-                self.savedCompactOrigin = self.panel.frame.origin
-                self.userHasResized = true
-                self.userHasDragged = true
-            }
-            self.syncNativeStream()
-        }
-        container.addSubview(resizeGrip)
 
         panel.contentView = container
 
@@ -940,6 +879,16 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             if let v = body["expanded"] as? Bool { setExpanded(v) }
         case "setPaused":
             if let v = body["paused"] as? Bool { setNativePaused(v) }
+        case "setTarget":
+            if let wid = (body["windowId"] as? NSNumber)?.uint32Value, wid > 0, wid != currentWindowId {
+                currentWindowId = wid
+                syncNativeStream()
+            }
+        case "setCursor":
+            if let kind = body["kind"] as? String {
+                currentCursorKind = kind
+                applyDesiredCursor()
+            }
         case "setTransform":
             let zoom = CGFloat((body["zoom"] as? NSNumber)?.doubleValue ?? 1.0)
             let panX = CGFloat((body["panX"] as? NSNumber)?.doubleValue ?? 0.0)
@@ -971,6 +920,37 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             }
             isUserDragging = false
             dragMovedEnough = false
+        case "resizeStart":
+            isUserResizing = true
+            resizeStartMouse = NSEvent.mouseLocation
+            resizeStartFrame = panel.frame
+        case "resizeMove":
+            guard isUserResizing else { return }
+            let cur = NSEvent.mouseLocation
+            let dx = cur.x - resizeStartMouse.x
+            let dy = cur.y - resizeStartMouse.y
+            let start = resizeStartFrame
+            guard start.width > 0, start.height > 0 else { return }
+            let vis = screenVisibleFrame(for: start)
+            let maxW = min(panel.maxSize.width, vis.maxX - start.origin.x - 10)
+            let maxH = min(panel.maxSize.height, start.maxY - vis.minY - 10)
+            let newW = max(panel.minSize.width, min(max(panel.minSize.width, maxW), round(start.width + dx)))
+            let newH = max(panel.minSize.height, min(max(panel.minSize.height, maxH), round(start.height - dy)))
+            let nextFrame = NSRect(x: start.origin.x, y: start.maxY - newH, width: newW, height: newH)
+            isProgrammaticMove = true
+            panel.setFrame(nextFrame, display: true)
+            isProgrammaticMove = false
+        case "resizeEnd":
+            if isUserResizing {
+                if !expanded {
+                    compactSize = panel.frame.size
+                    savedCompactOrigin = panel.frame.origin
+                    userHasResized = true
+                    userHasDragged = true
+                }
+                syncNativeStream()
+            }
+            isUserResizing = false
         case "drag":
             if let event = NSApp.currentEvent {
                 panel.performDrag(with: event)
