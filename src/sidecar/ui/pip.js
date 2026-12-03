@@ -100,6 +100,19 @@
 
   let lastHitRegionsSig = '';
   let hitRegionTimer = null;
+  let hoveredInteractiveEl = null;
+
+  function setHoveredInteractive(nextEl) {
+    if (hoveredInteractiveEl === nextEl) return;
+    if (hoveredInteractiveEl) {
+      hoveredInteractiveEl.classList?.remove('is-hover');
+    }
+    hoveredInteractiveEl = nextEl || null;
+    if (hoveredInteractiveEl) {
+      hoveredInteractiveEl.classList?.add('is-hover');
+    }
+  }
+
   function collectRect(node, pad = 0) {
     if (!node || node.classList?.contains('hidden')) return null;
     if (typeof node.getBoundingClientRect !== 'function') return null;
@@ -116,9 +129,17 @@
   function syncHitRegions(force = false) {
     if (!NATIVE_HOST || panelHidden) return;
     const pointer = [];
-    const controlsEl = document.querySelector?.('.pip-hover-controls') || null;
-    const controlsRect = collectRect(controlsEl, 2);
-    if (controlsRect) pointer.push(controlsRect);
+    const btnNodes =
+      typeof document.querySelectorAll === 'function'
+        ? Array.from(document.querySelectorAll('.pip-hover-controls .pip-btn'))
+        : [];
+    const visibleButtons = btnNodes.length
+      ? btnNodes
+      : [el.btnPin, el.btnSnap, el.btnExpand, el.btnPause, el.btnStop, el.btnClose];
+    for (const btn of visibleButtons) {
+      const r = collectRect(btn, 0);
+      if (r) pointer.push(r);
+    }
     const zoomRect = collectRect(el.zoomBadge, 2);
     if (zoomRect) pointer.push(zoomRect);
     const unlockRect = collectRect(el.btnUnlockGpu, 2);
@@ -356,10 +377,12 @@
   }
 
   function toggleExpand() {
+    setHoveredInteractive(null);
     state.expanded = !state.expanded;
     state.lastEtag = '';
     resetZoom();
     syncExpandedUi();
+    scheduleHitRegionsSync({ delayed: true });
     updateMetaHud({ force: true });
     if (NATIVE_HOST) {
       NATIVE_HOST.postMessage({ action: 'setExpanded', expanded: state.expanded });
@@ -903,11 +926,17 @@
       }
       const target = ev.target instanceof Element ? ev.target : null;
       if (target?.closest('#pip-resize-grip')) {
+        setHoveredInteractive(el.resizeGrip);
         reportNativeCursor('nwse-resize');
-      } else if (target?.closest('.pip-hover-controls, button, .pip-btn, .pip-unlock-btn, .pip-zoom-pill')) {
-        reportNativeCursor('pointer');
       } else {
-        reportNativeCursor('grab');
+        const clickable = target?.closest('button, .pip-btn, .pip-unlock-btn, .pip-zoom-pill') || null;
+        if (clickable) {
+          setHoveredInteractive(clickable);
+          reportNativeCursor('pointer');
+        } else {
+          setHoveredInteractive(null);
+          reportNativeCursor('grab');
+        }
       }
     };
     el.shell?.addEventListener('pointermove', syncHoverCursor);
@@ -917,20 +946,34 @@
     if (typeof ResizeObserver === 'function' && el.viewport) {
       new ResizeObserver(() => {
         scheduleRender();
-        scheduleHitRegionsSync();
+        scheduleHitRegionsSync({ delayed: true });
       }).observe(el.viewport);
     }
     window.addEventListener('resize', () => {
       scheduleRender();
-      scheduleHitRegionsSync();
+      scheduleHitRegionsSync({ delayed: true });
     });
   }
+
+  window.__agyPipPointerMove = function (x, y) {
+    if (panelHidden || typeof document.elementFromPoint !== 'function') {
+      setHoveredInteractive(null);
+      return;
+    }
+    const hit = document.elementFromPoint(Number(x), Number(y));
+    const interactive =
+      hit && typeof hit.closest === 'function'
+        ? hit.closest('.pip-btn, .pip-resize-grip, .pip-zoom-pill, .pip-unlock-btn')
+        : null;
+    setHoveredInteractive(interactive);
+  };
 
   window.__agyPipHover = function (inside) {
     el.shell?.classList.toggle('is-hovered', Boolean(inside));
     if (inside) {
       scheduleHitRegionsSync({ delayed: true });
     } else {
+      setHoveredInteractive(null);
       lastReportedCursor = '';
     }
   };

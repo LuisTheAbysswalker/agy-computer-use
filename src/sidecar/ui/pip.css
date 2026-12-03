@@ -128,7 +128,11 @@ html.native-stream body,
 .pip-shell:hover .pip-badge,
 .pip-shell.is-hovered .pip-badge,
 .pip-shell.expanded .pip-badge {
-  max-width: calc(100% - 186px);
+  max-width: calc(100% - 190px);
+}
+
+.pip-shell.controls-pinned .pip-badge {
+  max-width: calc(100% - 228px);
 }
 
 .pip-dot {
@@ -172,15 +176,15 @@ html.native-stream body,
   z-index: 25;
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  padding: 3px;
+  gap: 0;
+  padding: 2px;
   border-radius: 10px;
-  background: rgba(11, 14, 21, 0.8);
+  background: rgba(11, 14, 21, 0.84);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
   border: 1px solid rgba(255, 255, 255, 0.16);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.42);
-  cursor: pointer;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.44);
+  cursor: default;
   opacity: 0;
   transform: translateY(-3px);
   transition: opacity 0.16s ease, transform 0.16s ease;
@@ -200,52 +204,56 @@ html.native-stream body,
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 24px;
-  height: 24px;
+  min-width: 26px;
+  height: 26px;
   padding: 0 4px;
   border-radius: 7px;
-  border: 1px solid transparent;
+  border: 1.5px solid transparent;
   background: transparent;
-  color: rgba(226, 232, 240, 0.9);
+  background-clip: padding-box;
+  color: rgba(226, 232, 240, 0.88);
   font-size: 11px;
   font-weight: 600;
   cursor: pointer !important;
-  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease, transform 0.1s ease;
+  transition: background 0.12s ease, box-shadow 0.12s ease, color 0.12s ease, transform 0.1s ease;
 }
 
-.pip-btn:hover {
-  background: rgba(255, 255, 255, 0.2);
-  border-color: rgba(255, 255, 255, 0.18);
+.pip-btn:hover,
+.pip-btn.is-hover {
+  background: rgba(255, 255, 255, 0.22);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.2);
   color: #ffffff;
 }
 
 .pip-btn:active {
   transform: scale(0.92);
-  background: rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.3);
 }
 
 .pip-btn[data-tip]::after {
   content: attr(data-tip);
   position: absolute;
-  top: calc(100% + 6px);
+  top: calc(100% + 7px);
   right: 0;
+  z-index: 40;
   padding: 3px 7px;
   border-radius: 6px;
-  background: rgba(9, 12, 19, 0.92);
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(9, 12, 19, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.18);
   color: #f8fafc;
   font-size: 10px;
   font-weight: 500;
   line-height: 1.2;
   white-space: nowrap;
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.48);
   opacity: 0;
   transform: translateY(-2px);
   pointer-events: none;
   transition: opacity 0.12s ease, transform 0.12s ease;
 }
 
-.pip-btn[data-tip]:hover::after {
+.pip-btn[data-tip]:hover::after,
+.pip-btn.is-hover[data-tip]::after {
   opacity: 1;
   transform: translateY(0);
 }
@@ -270,15 +278,29 @@ html.native-stream body,
 }
 
 .pip-btn.active {
-  background: rgba(56, 189, 248, 0.28);
-  border-color: rgba(125, 211, 252, 0.55);
+  background: rgba(56, 189, 248, 0.26);
+  box-shadow: inset 0 0 0 1px rgba(125, 211, 252, 0.48);
   color: #7dd3fc;
+}
+
+.pip-btn.active:hover,
+.pip-btn.active.is-hover {
+  background: rgba(56, 189, 248, 0.4);
+  box-shadow: inset 0 0 0 1px rgba(186, 230, 253, 0.72);
+  color: #ffffff;
 }
 
 .pip-btn.paused {
   background: rgba(251, 191, 36, 0.24);
-  border-color: rgba(251, 191, 36, 0.52);
+  box-shadow: inset 0 0 0 1px rgba(251, 191, 36, 0.48);
   color: #fcd34d;
+}
+
+.pip-btn.paused:hover,
+.pip-btn.paused.is-hover {
+  background: rgba(251, 191, 36, 0.38);
+  box-shadow: inset 0 0 0 1px rgba(253, 224, 71, 0.72);
+  color: #ffffff;
 }
 
 @media (max-width: 240px) {
@@ -288,7 +310,10 @@ html.native-stream body,
   .pip-shell:hover .pip-badge,
   .pip-shell.is-hovered .pip-badge,
   .pip-shell.expanded .pip-badge {
-    max-width: calc(100% - 134px);
+    max-width: calc(100% - 138px);
+  }
+  .pip-shell.controls-pinned .pip-badge {
+    opacity: 0;
   }
 }
 
@@ -296,17 +321,24 @@ html.native-stream body,
   color: #fda4af;
 }
 
-.pip-btn-danger:hover {
-  background: rgba(239, 68, 68, 0.34);
-  border-color: rgba(248, 113, 113, 0.55);
+.pip-btn-danger:hover,
+.pip-btn-danger.is-hover {
+  background: rgba(239, 68, 68, 0.36);
+  box-shadow: inset 0 0 0 1px rgba(248, 113, 113, 0.6);
   color: #ffffff;
 }
 
 .pip-btn-danger.armed {
   padding: 0 7px;
-  background: rgba(239, 68, 68, 0.82);
-  border-color: rgba(254, 202, 202, 0.65);
+  background: rgba(239, 68, 68, 0.84);
+  box-shadow: inset 0 0 0 1px rgba(254, 202, 202, 0.68);
   color: #ffffff;
+}
+
+.pip-btn-danger.armed:hover,
+.pip-btn-danger.armed.is-hover {
+  background: rgba(220, 38, 38, 0.96);
+  box-shadow: inset 0 0 0 1px rgba(254, 226, 226, 0.85);
 }
 
 .pip-hover-foot {
@@ -394,9 +426,10 @@ html.native-stream body,
   transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
-.pip-zoom-pill:hover {
-  background: rgba(56, 189, 248, 0.28);
-  border-color: rgba(125, 211, 252, 0.6);
+.pip-zoom-pill:hover,
+.pip-zoom-pill.is-hover {
+  background: rgba(56, 189, 248, 0.32);
+  border-color: rgba(125, 211, 252, 0.68);
   color: #ffffff;
 }
 
@@ -420,8 +453,10 @@ html.native-stream body,
   transition: background 0.14s ease, color 0.14s ease;
 }
 
-.pip-unlock-btn:hover {
-  background: rgba(56, 189, 248, 0.3);
+.pip-unlock-btn:hover,
+.pip-unlock-btn.is-hover {
+  background: rgba(56, 189, 248, 0.34);
+  border-color: rgba(125, 211, 252, 0.72);
   color: #ffffff;
 }
 
@@ -448,13 +483,14 @@ html.native-stream body,
 
 .pip-shell:hover .pip-resize-grip,
 .pip-shell.is-hovered .pip-resize-grip {
-  color: rgba(248, 250, 252, 0.62);
+  color: rgba(248, 250, 252, 0.64);
 }
 
 .pip-resize-grip:hover,
+.pip-resize-grip.is-hover,
 .pip-resize-grip.resizing {
   color: #ffffff;
-  background: radial-gradient(circle at 100% 100%, rgba(56, 189, 248, 0.28), transparent 72%);
+  background: radial-gradient(circle at 100% 100%, rgba(56, 189, 248, 0.36), transparent 72%);
   cursor: nwse-resize !important;
 }
 

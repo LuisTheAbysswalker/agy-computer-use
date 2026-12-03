@@ -1449,6 +1449,10 @@ test('macos-pip.swift guards resize mutations behind throttle gate and resets pa
     swiftSrc.includes('case "setHitRegions":') && swiftSrc.includes('pointerHitRects') && swiftSrc.includes('resolveCursorKind('),
     'PipController must support native AppKit hit-region cursor resolution for top-right controls without relying on background WKWebView pointermove',
   );
+  assert.ok(
+    swiftSrc.includes('__agyPipPointerMove') && swiftSrc.includes('pushPointerMoveToJs('),
+    'PipController must drive native pointer coordinates to __agyPipPointerMove so hover states and tooltips work in non-activating WKWebView',
+  );
 });
 
 function createPipJsSandbox({
@@ -1860,4 +1864,31 @@ test('pip.js synchronizes paused state across hide/re-show and falls back cleanl
   assert.equal(jpegClipboardWrites[0][0].items['image/png'].type, 'image/png');
   assert.equal(closedBitmap, true);
   assert.equal(elJpeg.get('pip-toast').textContent, 'Copied PNG to clipboard');
+
+  // Part 8: Native __agyPipPointerMove drives .is-hover cleanly across buttons/grip and clears on __agyPipHover(false)
+  let hitResult = null;
+  const hoverMsgs = [];
+  const { sandbox: sbHover, elements: elHover } = createPipJsSandbox({
+    platform: 'darwin',
+    nativeHost: { postMessage: (msg) => hoverMsgs.push(msg) },
+    fetchImpl: async (url) => {
+      if (String(url).includes('/api/settings')) return { ok: true, status: 200, json: async () => ({ ok: true, settings: {} }) };
+      return { ok: true, status: 200, json: async () => ({ ok: true, pip: {}, windows: [] }) };
+    },
+  });
+  elHover.get('pip-expand').closest = (sel) => (sel.includes('.pip-btn') ? elHover.get('pip-expand') : null);
+  elHover.get('pip-resize-grip').closest = (sel) => (sel.includes('.pip-resize-grip') ? elHover.get('pip-resize-grip') : null);
+  sbHover.document.elementFromPoint = () => hitResult;
+
+  hitResult = elHover.get('pip-expand');
+  sbHover.__agyPipPointerMove(180, 18);
+  assert.equal(elHover.get('pip-expand').classList.contains('is-hover'), true);
+
+  hitResult = elHover.get('pip-resize-grip');
+  sbHover.__agyPipPointerMove(268, 176);
+  assert.equal(elHover.get('pip-expand').classList.contains('is-hover'), false);
+  assert.equal(elHover.get('pip-resize-grip').classList.contains('is-hover'), true);
+
+  sbHover.__agyPipHover(false);
+  assert.equal(elHover.get('pip-resize-grip').classList.contains('is-hover'), false);
 });

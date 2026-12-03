@@ -515,6 +515,49 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     private var needsFreshCursorCommit: Bool = false
     private var pointerHitRects: [CGRect] = []
     private var resizeHitRects: [CGRect] = []
+    private var lastJsPointerSentAt: TimeInterval = 0
+    private var pendingJsPointerCss: CGPoint? = nil
+    private var pendingJsPointerWork: DispatchWorkItem? = nil
+
+    private func cancelPendingJsPointer() {
+        pendingJsPointerWork?.cancel()
+        pendingJsPointerWork = nil
+        pendingJsPointerCss = nil
+    }
+
+    private func pushPointerMoveToJs(localPoint: NSPoint, immediate: Bool = false) {
+        guard pointerInsidePanel, !isUserDragging, !isUserResizing,
+              let bounds = panel?.contentView?.bounds, bounds.width > 0, bounds.height > 0 else {
+            return
+        }
+        let cssPt = CGPoint(x: localPoint.x, y: bounds.height - localPoint.y)
+        let now = ProcessInfo.processInfo.systemUptime
+        if immediate || now - lastJsPointerSentAt >= 0.016 {
+            cancelPendingJsPointer()
+            lastJsPointerSentAt = now
+            let rx = (cssPt.x * 10).rounded() / 10
+            let ry = (cssPt.y * 10).rounded() / 10
+            notifyJs("window.__agyPipPointerMove && window.__agyPipPointerMove(\(rx),\(ry))")
+            return
+        }
+        pendingJsPointerCss = cssPt
+        if pendingJsPointerWork == nil {
+            let delay = max(0.004, 0.018 - (now - lastJsPointerSentAt))
+            let work = DispatchWorkItem { [weak self] in
+                guard let self = self else { return }
+                self.pendingJsPointerWork = nil
+                guard self.pointerInsidePanel, !self.isUserDragging, !self.isUserResizing,
+                      let pt = self.pendingJsPointerCss else { return }
+                self.pendingJsPointerCss = nil
+                self.lastJsPointerSentAt = ProcessInfo.processInfo.systemUptime
+                let rx = (pt.x * 10).rounded() / 10
+                let ry = (pt.y * 10).rounded() / 10
+                self.notifyJs("window.__agyPipPointerMove && window.__agyPipPointerMove(\(rx),\(ry))")
+            }
+            pendingJsPointerWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        }
+    }
 
     private func parseHitRects(_ raw: Any?) -> [CGRect] {
         guard let arr = raw as? [[String: Any]] else { return [] }
@@ -584,15 +627,20 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     private func applyDesiredCursor(at localPoint: NSPoint? = nil, forceCommit: Bool = false) {
         guard pointerInsidePanel || isUserDragging || isUserResizing else { return }
         let resolvedPoint = localPoint ?? currentLocalMousePoint()
+        let prevKind = currentCursorKind
         let effectiveKind = resolveCursorKind(at: resolvedPoint)
         currentCursorKind = effectiveKind
         let shouldForce = forceCommit || needsFreshCursorCommit
         needsFreshCursorCommit = false
         commitCursor(effectiveKind, forceCommit: shouldForce)
+        if let pt = resolvedPoint, pointerInsidePanel, !isUserDragging, !isUserResizing {
+            pushPointerMoveToJs(localPoint: pt, immediate: effectiveKind != prevKind || shouldForce)
+        }
     }
 
     private func resetCursorIfOwned() {
         let owned = pointerInsidePanel || isUserDragging || isUserResizing
+        cancelPendingJsPointer()
         pointerInsidePanel = false
         isUserDragging = false
         dragMovedEnough = false
@@ -601,6 +649,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         needsFreshCursorCommit = false
         if owned {
             NSCursor.arrow.set()
+            notifyJs("window.__agyPipHover && window.__agyPipHover(false)")
         }
     }
 
@@ -759,6 +808,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
                     self.currentCursorKind = "grab"
                 }
             } else if !self.isUserDragging && !self.isUserResizing {
+                self.cancelPendingJsPointer()
                 self.currentCursorKind = "default"
                 self.needsFreshCursorCommit = false
                 NSCursor.arrow.set()
@@ -1275,6 +1325,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         case "close":
             hidePanel(userInitiated: true)
         case "dragStart":
+            cancelPendingJsPointer()
             isUserDragging = true
             dragMovedEnough = false
             dragStartMouse = NSEvent.mouseLocation
@@ -1311,6 +1362,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
                 NSCursor.arrow.set()
             }
         case "resizeStart":
+            cancelPendingJsPointer()
             isUserResizing = true
             resizeStartMouse = NSEvent.mouseLocation
             resizeStartFrame = panel.frame
