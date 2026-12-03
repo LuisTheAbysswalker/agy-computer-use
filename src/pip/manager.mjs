@@ -79,6 +79,74 @@ export function ensureMacPipBinary({
   }
 }
 
+const APP_NAME_ALIASES = Object.freeze({
+  calculator: ['calculator', '计算器'],
+  notes: ['notes', '备忘录'],
+  finder: ['finder', '访达'],
+  terminal: ['terminal', '终端'],
+  textedit: ['textedit', '文本编辑'],
+  calendar: ['calendar', '日历'],
+  reminders: ['reminders', '提醒事项'],
+  messages: ['messages', '信息'],
+  music: ['music', '音乐'],
+  photos: ['photos', '照片'],
+  preview: ['preview', '预览'],
+  safari: ['safari'],
+  systempreferences: ['system settings', 'system preferences', '系统设置', '系统偏好设置'],
+  systemsettings: ['system settings', 'system preferences', '系统设置', '系统偏好设置'],
+  activitymonitor: ['activity monitor', '活动监视器'],
+});
+
+function buildAppMatchTokens(rawApp) {
+  const clean = String(rawApp || '').trim().toLowerCase();
+  if (!clean) return [];
+  const tokens = new Set([clean]);
+  // Handle macOS bundle IDs like `com.apple.calculator` or `.app` paths like `/System/Applications/Calculator.app`
+  const fromPath = clean.replace(/\/+$/, '').split('/').pop().replace(/\.app$/i, '');
+  if (fromPath) tokens.add(fromPath);
+  if (clean.includes('.')) {
+    const tail = clean.split('.').pop();
+    if (tail && tail.length >= 2) tokens.add(tail);
+  }
+  for (const tok of [...tokens]) {
+    const key = tok.replace(/[\s_-]+/g, '');
+    const aliases = APP_NAME_ALIASES[key];
+    if (aliases) {
+      for (const a of aliases) tokens.add(a);
+    }
+  }
+  return [...tokens];
+}
+
+export function matchWindowByTarget(windows, { pid = null, windowId = null, app = '' } = {}) {
+  const list = Array.isArray(windows) ? windows : [];
+  const numPid = Number(pid);
+  const numWid = Number(windowId);
+  if (Number.isInteger(numPid) && numPid > 0 && Number.isInteger(numWid) && numWid > 0) {
+    const exact = list.find((w) => w.pid === numPid && w.windowId === numWid);
+    if (exact) return exact;
+  }
+  if (Number.isInteger(numPid) && numPid > 0) {
+    const byPid = list.find((w) => w.pid === numPid);
+    if (byPid) return byPid;
+  }
+  const tokens = buildAppMatchTokens(app);
+  if (tokens.length > 0) {
+    const exactApp = list.find((w) => {
+      const a = String(w.appName || '').trim().toLowerCase();
+      return tokens.includes(a);
+    });
+    if (exactApp) return exactApp;
+    const partial = list.find((w) => {
+      const a = String(w.appName || '').trim().toLowerCase();
+      const t = String(w.title || '').trim().toLowerCase();
+      return tokens.some((tok) => tok.length >= 2 && (a.includes(tok) || t.includes(tok)));
+    });
+    if (partial) return partial;
+  }
+  return null;
+}
+
 export function createPipManager({
   getServerInfo,
   settingsStore,
@@ -104,6 +172,7 @@ export function createPipManager({
   let activeRunKey = '';
   let dismissedRunKey = '';
   let lastActivityAt = 0;
+  let lastDirectActivityAt = 0;
   let autoHideTimer = null;
   let destroyed = false;
 
@@ -211,13 +280,64 @@ export function createPipManager({
     autoHideTimer.unref?.();
   }
 
+  async function resolveTargetFromDiscovery({ pid = null, windowId = null, app = '', forceRefresh = false } = {}) {
+    const numPid = Number(pid);
+    const numWid = Number(windowId);
+    const hasPid = Number.isInteger(numPid) && numPid > 0;
+    const hasWid = Number.isInteger(numWid) && numWid > 0;
+    const cleanApp = String(app || '').trim();
+
+    if (discovery && (hasPid || cleanApp)) {
+      try {
+        let snap = await discovery.getSnapshot({ force: forceRefresh });
+        let hit = matchWindowByTarget(snap.windows, {
+          pid: hasPid ? numPid : null,
+          windowId: hasWid ? numWid : null,
+          app: cleanApp,
+        });
+        if (!hit && !forceRefresh) {
+          snap = await discovery.getSnapshot({ force: true });
+          hit = matchWindowByTarget(snap.windows, {
+            pid: hasPid ? numPid : null,
+            windowId: hasWid ? numWid : null,
+            app: cleanApp,
+          });
+        }
+        if (hit) {
+          return {
+            pid: hit.pid,
+            windowId: hit.windowId,
+            appName: hit.appName || cleanApp,
+            bounds: hit.bounds || null,
+          };
+        }
+      } catch {
+        // Fall through to explicit target fields below.
+      }
+    }
+
+    if (hasPid && hasWid) {
+      return { pid: numPid, windowId: numWid, appName: cleanApp, bounds: null };
+    }
+    if (hasPid) {
+      return { pid: numPid, windowId: null, appName: cleanApp, bounds: null };
+    }
+    return null;
+  }
+
   async function resolveTargetBounds(target) {
-    if (!target?.pid || !target?.windowId || !discovery) return null;
+    if (!target?.pid || !discovery) return null;
     try {
-      const snap = await discovery.getSnapshot();
-      const hit = (snap.windows || []).find(
-        (w) => w.pid === target.pid && w.windowId === target.windowId,
-      );
+      let snap = await discovery.getSnapshot();
+      let hit = matchWindowByTarget(snap.windows, { pid: target.pid, windowId: target.windowId });
+      if (!hit) {
+        snap = await discovery.getSnapshot({ force: true });
+        hit = matchWindowByTarget(snap.windows, { pid: target.pid, windowId: target.windowId });
+      }
+      if (hit && !target.windowId && hit.windowId) {
+        target.windowId = hit.windowId;
+        if (hit.appName) target.appName = hit.appName;
+      }
       return hit?.bounds || null;
     } catch {
       return null;
@@ -255,8 +375,22 @@ export function createPipManager({
     if (destroyed) return { shown: false, reason: 'destroyed' };
     const s = settingsStore.get();
 
-    if (pid && windowId) {
-      activeTarget = { pid: Number(pid), windowId: Number(windowId), appName: appName || activeTarget?.appName || '' };
+    let resolvedBounds = null;
+    if (pid || windowId || appName) {
+      const resolved = await resolveTargetFromDiscovery({ pid, windowId, app: appName });
+      if (resolved) {
+        const targetChanged =
+          !activeTarget ||
+          activeTarget.pid !== resolved.pid ||
+          activeTarget.windowId !== resolved.windowId;
+        activeTarget = {
+          pid: resolved.pid,
+          windowId: resolved.windowId,
+          appName: resolved.appName || appName || activeTarget?.appName || '',
+        };
+        resolvedBounds = resolved.bounds;
+        if (targetChanged) discovery?.invalidate?.();
+      }
     }
     if (manual) {
       dismissedRunKey = '';
@@ -268,7 +402,7 @@ export function createPipManager({
 
     if (platform === 'darwin' && ensureHelperProcess()) {
       const [bounds, anchorRect] = await Promise.all([
-        resolveTargetBounds(activeTarget),
+        resolvedBounds ? Promise.resolve(resolvedBounds) : resolveTargetBounds(activeTarget),
         resolveAnchorBounds(),
       ]);
       const dims = computePipDimensions(s.pipSize, bounds);
@@ -326,10 +460,21 @@ export function createPipManager({
     tool = '',
     session = '',
     ended = false,
+    source = 'mcp',
   } = {}) {
     if (destroyed) return { autoPopped: false };
     const now = Date.now();
+    const isPassive = source === 'passive';
+
+    // Never let generic passive daemon-session polling clobber a recent direct MCP target.
+    if (isPassive && lastDirectActivityAt > 0 && now - lastDirectActivityAt < 60_000) {
+      return { autoPopped: false, reason: 'direct_activity_recent' };
+    }
+
     lastActivityAt = now;
+    if (!isPassive) {
+      lastDirectActivityAt = now;
+    }
 
     if (ended) {
       actionLabel = '任务已完成';
@@ -351,13 +496,31 @@ export function createPipManager({
     }
 
     actionEnded = false;
+    if (pid || windowId || app) {
+      const resolved = await resolveTargetFromDiscovery({
+        pid,
+        windowId,
+        app,
+        forceRefresh: tool === 'launch_app',
+      });
+      if (resolved) {
+        const changed =
+          !activeTarget ||
+          activeTarget.pid !== resolved.pid ||
+          activeTarget.windowId !== resolved.windowId;
+        activeTarget = {
+          pid: resolved.pid,
+          windowId: resolved.windowId,
+          appName: resolved.appName || app || activeTarget?.appName || '',
+        };
+        if (changed) discovery?.invalidate?.();
+      }
+    }
+
     if (tool) {
       actionTool = tool;
-      actionApp = app || '';
-      actionLabel = formatActionLabel(tool, app);
-    }
-    if (pid && windowId) {
-      activeTarget = { pid: Number(pid), windowId: Number(windowId), appName: app || activeTarget?.appName || '' };
+      actionApp = activeTarget?.appName || app || '';
+      actionLabel = formatActionLabel(tool, actionApp);
     }
 
     const s = settingsStore.get();
@@ -390,6 +553,7 @@ export function createPipManager({
       actionApp,
       actionEnded,
       lastActivityAt,
+      lastDirectActivityAt,
       helperReady: Boolean(helperBin && proc && !proc.killed),
       error: compileError || null,
     };

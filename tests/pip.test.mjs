@@ -6,10 +6,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { createMcpFilterProxy } from '../src/mcp/proxy.mjs';
-import { computePipDimensions, createPipManager } from '../src/pip/manager.mjs';
+import { computePipDimensions, createPipManager, matchWindowByTarget } from '../src/pip/manager.mjs';
 import {
   clearRuntimeEndpoint,
   extractActivityFromToolCall,
+  extractSnapshotIdFromToken,
   notifySidecarActivity,
   readRuntimeEndpoint,
   writeRuntimeEndpoint,
@@ -366,4 +367,133 @@ test('MCP proxy emits onToolActivity only for allowed GUI tools and enriches lau
   assert.equal(activities[1].session, 'calc1');
 
   proxy.close();
+});
+
+test('MCP proxy resolves element_token via snapshot cache, nested run_steps, and localized Calculator target without passive clobber', async () => {
+  assert.equal(extractSnapshotIdFromToken('s0000002a:11'), 's0000002a');
+  assert.equal(extractSnapshotIdFromToken('invalid'), '');
+
+  // Nested run_steps + snapshot resolution
+  const nestedAct = extractActivityFromToolCall(
+    'run_steps',
+    { steps: [{ tool: 'click', args: { element_token: 's0000002a:11' } }], session: 'calc-3' },
+    { resolveSnapshot: (sid) => (sid === 's0000002a' ? { pid: 20473, windowId: 86787, app: '计算器' } : null) },
+  );
+  assert.deepEqual(nestedAct, {
+    tool: 'run_steps',
+    pid: 20473,
+    windowId: 86787,
+    app: '计算器',
+    session: 'calc-3',
+    ended: false,
+  });
+
+  // Localized macOS bundle_id / English name matching against Chinese macOS window title
+  const windows = [
+    { pid: 9178, windowId: 82356, appName: 'Code', title: 'workspace', bounds: { x: 0, y: 33, width: 1728, height: 1003 } },
+    { pid: 20473, windowId: 86787, appName: '计算器', title: '计算器', bounds: { x: 371, y: 372, width: 230, height: 408 } },
+  ];
+  assert.equal(matchWindowByTarget(windows, { app: 'com.apple.calculator' })?.pid, 20473);
+  assert.equal(matchWindowByTarget(windows, { app: 'Calculator' })?.windowId, 86787);
+  assert.equal(matchWindowByTarget(windows, { pid: 20473 })?.windowId, 86787);
+
+  // End-to-end proxy -> snapshot cache -> element_token click
+  const clientIn = new PassThrough();
+  const clientOut = new PassThrough();
+  const upIn = new PassThrough();
+  const upOut = new PassThrough();
+  const fakeChild = new EventEmitter();
+  fakeChild.stdin = upIn;
+  fakeChild.stdout = upOut;
+  fakeChild.stderr = new PassThrough();
+  fakeChild.kill = () => true;
+
+  const activities = [];
+  const proxy = createMcpFilterProxy({
+    profile: 'desktop',
+    binaryPath: '/fake/cua-driver',
+    spawnFn: () => fakeChild,
+    inStream: clientIn,
+    outStream: clientOut,
+    errStream: new PassThrough(),
+    onToolActivity: (ev) => activities.push(ev),
+  });
+
+  upIn.on('data', (chunk) => {
+    for (const line of chunk.toString('utf8').split('\n')) {
+      if (!line.trim()) continue;
+      const msg = JSON.parse(line);
+      assert.equal('__agyReqActivity' in msg, false, 'internal tracking fields must never leak over wire');
+      if (msg.method === 'initialize') {
+        upOut.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2024-11-05', capabilities: {}, instructions: '' } })}\n`);
+      } else if (msg.method === 'tools/call' && msg.params?.name === 'get_window_state') {
+        upOut.write(
+          `${JSON.stringify({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: {
+              content: [{ type: 'text', text: '{}' }],
+              structuredContent: { pid: 20473, window_id: 86787, app_name: '计算器', snapshot_id: 's0000cafe' },
+            },
+          })}\n`,
+        );
+      } else if (msg.method === 'tools/call' && msg.params?.name === 'click') {
+        upOut.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: '{}' }], structuredContent: { ok: true } } })}\n`);
+      }
+    }
+  });
+
+  clientIn.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })}\n`);
+  clientIn.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'get_window_state', arguments: { pid: 20473 } } })}\n`);
+  await new Promise((r) => setTimeout(r, 40));
+  clientIn.write(`${JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'click', arguments: { element_token: 's0000cafe:7' } } })}\n`);
+  await new Promise((r) => setTimeout(r, 40));
+
+  const clickEv = activities.find((a) => a.tool === 'click');
+  assert.ok(clickEv, 'element_token click should emit activity');
+  assert.equal(clickEv.pid, 20473);
+  assert.equal(clickEv.windowId, 86787);
+  assert.equal(clickEv.app, '计算器');
+  proxy.close();
+
+  // PipManager resolves pid-only Calculator target into portrait dimensions & rejects passive Code overwrite
+  const dir = makeTempDir();
+  try {
+    const settingsStore = createSettingsStore({ filePath: join(dir, 'settings.json') });
+    const { proc, sent } = createFakePipChild();
+    const mgr = createPipManager({
+      getServerInfo: () => ({ origin: 'http://127.0.0.1:55555', port: 55555, adminToken: 'adm' }),
+      settingsStore,
+      discovery: {
+        getSnapshot: async () => ({ windows }),
+        invalidate() {},
+      },
+      platform: 'darwin',
+      ensureBinary: () => ({ available: true, binaryPath: '/fake/agy-pip-helper' }),
+      spawnFn: () => proc,
+    });
+
+    const rCalc = await mgr.reportActivity({ tool: 'click', pid: 20473, session: 'calc-3' });
+    assert.equal(rCalc.autoPopped, true);
+    assert.equal(mgr.getStatus().activeTarget.pid, 20473);
+    assert.equal(mgr.getStatus().activeTarget.windowId, 86787);
+    assert.equal(mgr.getStatus().activeTarget.appName, '计算器');
+    assert.ok(sent[0].height > sent[0].width, 'Calculator portrait window should size PiP vertically');
+
+    const rPassive = await mgr.reportActivity({
+      tool: 'session_active',
+      pid: 9178,
+      windowId: 82356,
+      app: 'Code',
+      session: 'calc-3',
+      source: 'passive',
+    });
+    assert.equal(rPassive.autoPopped, false);
+    assert.equal(rPassive.reason, 'direct_activity_recent');
+    assert.equal(mgr.getStatus().activeTarget.pid, 20473, 'passive poll must never clobber active Calculator target');
+
+    mgr.destroy();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

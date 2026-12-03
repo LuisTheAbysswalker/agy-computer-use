@@ -41,6 +41,10 @@ const state = {
       ? { pid: BOOT.initialPid, windowId: BOOT.initialWindowId }
       : null,
   autoFollow: !(BOOT.initialPid && BOOT.initialWindowId),
+  previewOpen: IS_VIEWER,
+  userCollapsedPreview: false,
+  agentTarget: null,
+  agentActive: false,
   paused: false,
   expanded: IS_VIEWER,
   fps: IS_VIEWER ? 4 : 3,
@@ -56,6 +60,7 @@ const state = {
   lastSavedKb: 0,
   dedup304Count: 0,
   lastOptionsSignature: '',
+  lastListSignature: '',
   pendingOptionsRefresh: false,
   snapshotBusy: false,
   lastErrorPollAt: 0,
@@ -70,7 +75,12 @@ const el = {
   livePill: document.getElementById('live-pill'),
   livePillText: document.getElementById('live-pill-text'),
   statePanel: document.getElementById('state-panel'),
+  standbyCard: document.getElementById('standby-card'),
+  standbyDot: document.getElementById('standby-dot'),
+  standbyTitle: document.getElementById('standby-title'),
+  btnStandbyPip: document.getElementById('btn-standby-pip'),
   previewCard: document.getElementById('preview-card'),
+  btnCollapsePreview: document.getElementById('btn-collapse-preview'),
   stageWrap: document.getElementById('stage-wrap'),
   previewCanvas: document.getElementById('preview-canvas'),
   stageEmpty: document.getElementById('stage-empty'),
@@ -79,6 +89,8 @@ const el = {
   captionVdisp: document.getElementById('caption-vdisp'),
   captionMeta: document.getElementById('caption-meta'),
   windowSelect: document.getElementById('window-select'),
+  windowList: document.getElementById('window-list'),
+  windowCountBadge: document.getElementById('window-count-badge'),
   fpsSelect: document.getElementById('fps-select'),
   btnOpenSettings: document.getElementById('btn-open-settings'),
   btnPipToggle: document.getElementById('btn-pip-toggle'),
@@ -88,6 +100,8 @@ const el = {
   btnAutoFollow: document.getElementById('btn-autofollow'),
   btnVdisp: document.getElementById('btn-vdisp'),
   vdispBtnLabel: document.getElementById('vdisp-btn-label'),
+  btnVdispInline: document.getElementById('btn-vdisp-inline'),
+  vdispInlineLabel: document.getElementById('vdisp-inline-label'),
   btnMoveVdisp: document.getElementById('btn-move-vdisp'),
   btnPause: document.getElementById('btn-pause'),
   pauseIcon: document.getElementById('pause-icon'),
@@ -95,6 +109,7 @@ const el = {
   btnPopout: document.getElementById('btn-popout'),
   btnPopoutRow: document.getElementById('btn-popout-row'),
   btnRevoke: document.getElementById('btn-revoke'),
+  btnRevokeInline: document.getElementById('btn-revoke-inline'),
   teleSessions: document.getElementById('tele-sessions'),
   teleVdisp: document.getElementById('tele-vdisp'),
   telePerf: document.getElementById('tele-perf'),
@@ -307,9 +322,138 @@ function renderWindowOptions() {
   }
 }
 
+function renderWindowList() {
+  if (!el.windowList) return;
+  if (el.windowCountBadge) {
+    el.windowCountBadge.textContent = String(state.windows.length);
+  }
+  const activeKey =
+    state.agentActive && state.agentTarget ? `${state.agentTarget.pid}:${state.agentTarget.windowId || ''}` : '';
+  const selectedKey =
+    state.previewOpen && state.selected ? `${state.selected.pid}:${state.selected.windowId}` : '';
+  const langKey = I18N?.lang || 'zh-CN';
+  const sig = `${langKey}|${activeKey}|${selectedKey}|${computeWindowOptionsSignature(state.windows)}`;
+  if (sig === state.lastListSignature) return;
+  state.lastListSignature = sig;
+
+  el.windowList.innerHTML = '';
+  if (state.windows.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'window-list-empty';
+    empty.textContent = t('aux.windows.empty');
+    el.windowList.append(empty);
+    return;
+  }
+
+  for (const w of state.windows) {
+    const isAgent = Boolean(
+      state.agentActive &&
+        state.agentTarget &&
+        w.pid === state.agentTarget.pid &&
+        (!state.agentTarget.windowId || w.windowId === state.agentTarget.windowId),
+    );
+    const isSelected = Boolean(
+      state.previewOpen &&
+        state.selected &&
+        w.pid === state.selected.pid &&
+        w.windowId === state.selected.windowId,
+    );
+
+    const row = document.createElement('div');
+    row.className = `window-row${isSelected ? ' selected' : ''}${isAgent ? ' agent-active' : ''}`;
+    row.setAttribute('role', 'listitem');
+    row.tabIndex = 0;
+
+    const dot = document.createElement('span');
+    dot.className = 'window-row-dot';
+
+    const info = document.createElement('div');
+    info.className = 'window-row-info';
+
+    const top = document.createElement('div');
+    top.className = 'window-row-top';
+    const appEl = document.createElement('span');
+    appEl.className = 'window-row-app';
+    appEl.textContent = w.appName;
+    top.append(appEl);
+
+    if (isAgent) {
+      const badge = document.createElement('span');
+      badge.className = 'window-row-badge badge-agent';
+      badge.textContent = t('aux.windows.agent_tag');
+      top.append(badge);
+    } else if (w.inVirtualDisplay) {
+      const badge = document.createElement('span');
+      badge.className = 'window-row-badge badge-vdisp';
+      badge.textContent = t('aux.vdisp_tag', { id: w.displayId });
+      top.append(badge);
+    }
+
+    info.append(top);
+    if (w.title && w.title !== w.appName) {
+      const sub = document.createElement('span');
+      sub.className = 'window-row-sub';
+      sub.textContent = w.title;
+      info.append(sub);
+    }
+
+    const dims = document.createElement('span');
+    dims.className = 'window-row-dims';
+    dims.textContent = `${w.bounds.width}×${w.bounds.height}`;
+
+    const pipBtn = document.createElement('button');
+    pipBtn.type = 'button';
+    pipBtn.className = 'window-row-pip';
+    pipBtn.textContent = 'PiP';
+    pipBtn.title = t('aux.windows.pip_title');
+    pipBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      void openWindowInPip(w);
+    });
+
+    const selectForInlinePreview = () => {
+      state.selected = { pid: w.pid, windowId: w.windowId };
+      state.autoFollow = false;
+      state.previewOpen = true;
+      state.userCollapsedPreview = false;
+      state.lastEtag = '';
+      renderWindowList();
+      syncControlsUI();
+      scheduleNextFrame(10);
+    };
+
+    row.addEventListener('click', selectForInlinePreview);
+    row.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault();
+        selectForInlinePreview();
+      }
+    });
+
+    row.append(dot, info, dims, pipBtn);
+    el.windowList.append(row);
+  }
+}
+
 function syncControlsUI() {
   const win = getSelectedWindow();
   const hasDisplay = state.displays.length > 0;
+
+  if (!IS_VIEWER) {
+    if (el.standbyCard) el.standbyCard.classList.toggle('hidden', state.previewOpen);
+    if (el.previewCard) el.previewCard.classList.toggle('hidden', !state.previewOpen);
+    if (el.standbyDot) el.standbyDot.classList.toggle('active', state.pipVisible || state.agentActive);
+    if (el.standbyTitle) {
+      el.standbyTitle.textContent =
+        state.pipVisible || state.agentActive ? t('aux.standby.title_active') : t('aux.standby.title');
+    }
+    if (el.btnStandbyPip) {
+      el.btnStandbyPip.textContent = state.pipVisible ? t('aux.standby.hide_pip') : t('aux.standby.pop_pip');
+    }
+    if (!state.previewOpen && state.status === 'ready') {
+      setPill(state.pipVisible || state.agentActive ? 'live' : 'idle', t('aux.pill_standby'));
+    }
+  }
 
   if (el.captionApp) {
     el.captionApp.textContent = win
@@ -339,27 +483,39 @@ function syncControlsUI() {
     }
   }
 
-  if (el.btnVdisp && el.vdispBtnLabel) {
-    const isMac = BOOT.platform === 'darwin';
-    el.btnVdisp.classList.toggle('hidden', !isMac);
-    const ownedDisplay = state.displays.find((d) => state.ownedDisplayIds.includes(d.displayId));
+  if (el.btnAutoFollow) {
+    el.btnAutoFollow.classList.toggle('active', state.autoFollow);
+    el.btnAutoFollow.textContent = t('aux.follow_agent');
+  }
+
+  const vdispPairs = [
+    [el.btnVdisp, el.vdispBtnLabel],
+    [el.btnVdispInline, el.vdispInlineLabel],
+  ];
+  const isMac = BOOT.platform === 'darwin';
+  const ownedDisplay = state.displays.find((d) => state.ownedDisplayIds.includes(d.displayId));
+  for (const [btn, label] of vdispPairs) {
+    if (!btn || !label) continue;
+    btn.classList.toggle('hidden', !isMac);
     if (ownedDisplay) {
-      el.btnVdisp.classList.add('active');
-      el.btnVdisp.disabled = false;
-      el.vdispBtnLabel.textContent = t('aux.vdisp_remove', { id: ownedDisplay.displayId });
+      btn.classList.add('active');
+      btn.disabled = false;
+      label.textContent = t('aux.vdisp_remove', { id: ownedDisplay.displayId });
     } else if (hasDisplay) {
-      el.btnVdisp.classList.add('active');
-      el.btnVdisp.disabled = true;
-      el.vdispBtnLabel.textContent = t('aux.vdisp_agent', { id: state.displays[0].displayId });
+      btn.classList.add('active');
+      btn.disabled = true;
+      label.textContent = t('aux.vdisp_agent', { id: state.displays[0].displayId });
     } else {
-      el.btnVdisp.classList.remove('active');
-      el.btnVdisp.disabled = false;
-      el.vdispBtnLabel.textContent = t('aux.vdisp_add');
+      btn.classList.remove('active');
+      btn.disabled = false;
+      label.textContent = t('aux.vdisp_add');
     }
   }
 
-  if (el.btnRevoke && !state.revokeArmed) {
-    el.btnRevoke.textContent = t('aux.stop');
+  for (const rBtn of [el.btnRevoke, el.btnRevokeInline]) {
+    if (rBtn && !state.revokeArmed) {
+      rBtn.textContent = t('aux.stop');
+    }
   }
 
   if (el.pauseIcon) {
@@ -411,6 +567,15 @@ async function pollState({ force = false } = {}) {
     if (data.pip) {
       state.pipVisible = Boolean(data.pip.visible);
       state.pipSupported = Boolean(data.pip.supported);
+      state.agentTarget = data.pip.activeTarget || null;
+      const recentlyActive =
+        Boolean(data.pip.activeTarget?.pid) &&
+        !data.pip.actionEnded &&
+        (Boolean(data.pip.visible) || Date.now() - Number(data.pip.lastDirectActivityAt || 0) < 20_000);
+      if (recentlyActive && !state.agentActive && !state.userCollapsedPreview && !IS_VIEWER) {
+        state.previewOpen = true;
+      }
+      state.agentActive = recentlyActive;
     }
 
     if (data.status === 'binary_missing' || data.status === 'permissions_needed') {
@@ -420,26 +585,45 @@ async function pollState({ force = false } = {}) {
       hideOnboardingPanel();
     }
 
+    // Prefer active agent target before generic recommendedTarget so side pane & viewer follow the agent accurately.
+    let agentPreferred = null;
+    if (state.agentActive && state.agentTarget?.pid) {
+      const hit =
+        (state.agentTarget.windowId &&
+          state.windows.find(
+            (w) => w.pid === state.agentTarget.pid && w.windowId === state.agentTarget.windowId,
+          )) ||
+        state.windows.find((w) => w.pid === state.agentTarget.pid);
+      if (hit) {
+        agentPreferred = { pid: hit.pid, windowId: hit.windowId };
+      } else if (state.agentTarget.windowId) {
+        agentPreferred = { pid: state.agentTarget.pid, windowId: state.agentTarget.windowId };
+      }
+    }
+    const autoTarget = agentPreferred || data.recommendedTarget || null;
+
     // Reconcile target selection
     const stillAlive =
       state.selected &&
       state.windows.some((w) => w.pid === state.selected.pid && w.windowId === state.selected.windowId);
 
-    if (state.autoFollow && data.recommendedTarget) {
+    if (state.autoFollow && autoTarget) {
       const changed =
         !state.selected ||
-        state.selected.pid !== data.recommendedTarget.pid ||
-        state.selected.windowId !== data.recommendedTarget.windowId;
+        state.selected.pid !== autoTarget.pid ||
+        state.selected.windowId !== autoTarget.windowId;
       if (changed) {
-        state.selected = { ...data.recommendedTarget };
+        state.selected = { ...autoTarget };
         state.lastEtag = '';
+        if (state.previewOpen) scheduleNextFrame(10);
       }
     } else if (!stillAlive) {
-      state.selected = data.recommendedTarget ? { ...data.recommendedTarget } : null;
+      state.selected = autoTarget ? { ...autoTarget } : null;
       state.lastEtag = '';
     }
 
     renderWindowOptions();
+    renderWindowList();
     syncControlsUI();
 
     if (!state.selected) {
@@ -472,6 +656,10 @@ function scheduleNextFrame(delayOverride = null) {
 }
 
 async function fetchFrameTick() {
+  if (!IS_VIEWER && !state.previewOpen) {
+    scheduleNextFrame(900);
+    return;
+  }
   if (state.paused || document.hidden) {
     setPill('paused', document.hidden ? 'HIDDEN' : 'PAUSED');
     scheduleNextFrame(600);
@@ -579,6 +767,30 @@ function updateFrameMeta(w, h, latencyMs, was304) {
   }
   if (el.telePerf) {
     el.telePerf.textContent = t('aux.tele_perf', { lat: `${latencyMs}ms`, kb: state.lastSavedKb });
+  }
+}
+
+async function openWindowInPip(win) {
+  try {
+    const res = await apiFetch('/api/pip/show', {
+      method: 'POST',
+      body: JSON.stringify({
+        pid: win.pid,
+        windowId: win.windowId,
+        appName: win.appName,
+        manual: true,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      showToast(data.error || 'PiP error');
+      return;
+    }
+    state.pipVisible = Boolean(data.pip?.visible ?? data.shown);
+    syncControlsUI();
+    showToast(t('aux.toast.pip_on'));
+  } catch (err) {
+    showToast(err.message);
   }
 }
 
@@ -711,9 +923,29 @@ function wireEvents() {
   });
 
   el.btnPipToggle?.addEventListener('click', toggleFloatingPip);
+  el.btnStandbyPip?.addEventListener('click', toggleFloatingPip);
   el.btnPipStage?.addEventListener('click', (ev) => {
     ev.stopPropagation();
     toggleFloatingPip();
+  });
+
+  el.btnCollapsePreview?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    state.previewOpen = false;
+    state.userCollapsedPreview = true;
+    frameAbort?.abort();
+    renderWindowList();
+    syncControlsUI();
+  });
+
+  el.btnAutoFollow?.addEventListener('click', () => {
+    state.autoFollow = !state.autoFollow;
+    state.lastEtag = '';
+    syncControlsUI();
+    if (state.autoFollow) {
+      pollState({ force: true });
+      showToast(t('aux.toast.autofollow_on'));
+    }
   });
 
   el.livePill?.addEventListener('click', () => {
@@ -774,9 +1006,10 @@ function wireEvents() {
   el.btnPopoutRow?.addEventListener('click', triggerPopout);
   el.lbPopout?.addEventListener('click', triggerPopout);
 
-  el.btnVdisp?.addEventListener('click', async () => {
+  const onToggleVdisp = async () => {
     const owned = state.displays.find((d) => state.ownedDisplayIds.includes(d.displayId));
-    el.btnVdisp.disabled = true;
+    if (el.btnVdisp) el.btnVdisp.disabled = true;
+    if (el.btnVdispInline) el.btnVdispInline.disabled = true;
     try {
       if (owned) {
         const res = await apiFetch('/api/display/remove', {
@@ -811,7 +1044,9 @@ function wireEvents() {
     } finally {
       syncControlsUI();
     }
-  });
+  };
+  el.btnVdisp?.addEventListener('click', onToggleVdisp);
+  el.btnVdispInline?.addEventListener('click', onToggleVdisp);
 
   el.btnMoveVdisp?.addEventListener('click', async () => {
     if (!state.selected || !state.displays[0]) return;
@@ -839,24 +1074,29 @@ function wireEvents() {
   });
 
   // Two-step safe arm/confirm Emergency Stop (Revoke)
-  el.btnRevoke?.addEventListener('click', async () => {
+  const setRevokeVisual = (armed) => {
+    for (const rBtn of [el.btnRevoke, el.btnRevokeInline]) {
+      if (!rBtn) continue;
+      rBtn.classList.toggle('armed', armed);
+      rBtn.textContent = armed ? t('aux.stop_confirm') : t('aux.stop');
+    }
+  };
+
+  const onRevokeClick = async () => {
     if (!state.revokeArmed) {
       state.revokeArmed = true;
-      el.btnRevoke.classList.add('armed');
-      el.btnRevoke.textContent = t('aux.stop_confirm');
+      setRevokeVisual(true);
       clearTimeout(state.revokeTimer);
       state.revokeTimer = setTimeout(() => {
         state.revokeArmed = false;
-        el.btnRevoke.classList.remove('armed');
-        el.btnRevoke.textContent = t('aux.stop');
+        setRevokeVisual(false);
       }, 4000);
       return;
     }
 
     clearTimeout(state.revokeTimer);
     state.revokeArmed = false;
-    el.btnRevoke.classList.remove('armed');
-    el.btnRevoke.textContent = t('aux.stop');
+    setRevokeVisual(false);
     try {
       const res = await apiFetch('/api/revoke', { method: 'POST', body: '{}' });
       const data = await res.json();
@@ -866,7 +1106,9 @@ function wireEvents() {
     } catch (err) {
       showToast(err.message);
     }
-  });
+  };
+  el.btnRevoke?.addEventListener('click', onRevokeClick);
+  el.btnRevokeInline?.addEventListener('click', onRevokeClick);
 
   // Lightbox / Viewer Zoom & Pan Controls
   el.lbClose?.addEventListener('click', closeLightbox);
@@ -937,6 +1179,7 @@ async function loadUserSettings({ initial = false } = {}) {
 I18N?.applyDom();
 I18N?.onChange(() => {
   renderWindowOptions();
+  renderWindowList();
   syncControlsUI();
 });
 wireEvents();

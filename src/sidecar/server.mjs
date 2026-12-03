@@ -162,6 +162,7 @@ export async function createLivePaneServer(options = {}) {
       actionApp: '',
       actionEnded: false,
       lastActivityAt: 0,
+      lastDirectActivityAt: 0,
       helperReady: false,
       error: null,
     };
@@ -172,7 +173,11 @@ export async function createLivePaneServer(options = {}) {
     const s = settingsStore.get();
     if (!s.autoPip) return;
     const st = pipManager.getStatus();
-    if (st.visible || Date.now() - st.lastActivityAt < 4_500) return;
+    const now = Date.now();
+    // Never let passive daemon-session polling override recent direct MCP activity or visible PiP.
+    if (st.visible || now - st.lastActivityAt < 4_500 || (st.lastDirectActivityAt > 0 && now - st.lastDirectActivityAt < 60_000)) {
+      return;
+    }
     if (typeof bridge.listDaemonSessions !== 'function') return;
 
     passivePipChecking = true;
@@ -188,8 +193,18 @@ export async function createLivePaneServer(options = {}) {
       );
       if (!activeExt) return;
       const snap = await discovery.getSnapshot({ force: true }).catch(() => null);
+      const existingAlive =
+        st.activeTarget &&
+        snap?.windows?.find(
+          (w) =>
+            w.pid === st.activeTarget.pid &&
+            (!st.activeTarget.windowId || w.windowId === st.activeTarget.windowId),
+        );
+      // Prefer a virtual-display window (unambiguously agent-owned) or keep last explicit target;
+      // only fall back to frontmost non-host window if nothing else is available.
       const target =
         snap?.windows?.find((w) => w.inVirtualDisplay && !w.isHostApp) ||
+        existingAlive ||
         snap?.windows?.find((w) => !w.isHostApp) ||
         null;
       await pipManager.reportActivity({
@@ -198,6 +213,7 @@ export async function createLivePaneServer(options = {}) {
         app: target?.appName || '',
         tool: 'session_active',
         session: String(activeExt.session || ''),
+        source: 'passive',
       });
     } catch {
       // Passive observer must never crash sidecar.
@@ -522,6 +538,7 @@ export async function createLivePaneServer(options = {}) {
         tool: typeof body.tool === 'string' ? body.tool : '',
         session: typeof body.session === 'string' ? body.session : '',
         ended: Boolean(body.ended),
+        source: body.source === 'passive' ? 'passive' : 'mcp',
       });
       sendJson(res, 200, { ok: true, ...result, pip: getPipStatus() });
       return;

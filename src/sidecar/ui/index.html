@@ -12,7 +12,9 @@
     <div id="app" class="shell">
       <header class="topbar">
         <div class="brand">
-          <img class="brand-icon" src="/assets/logo.svg" alt="AGY Computer Use" />
+          <svg class="brand-glyph" viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true">
+            <path d="M340-140v-60h110v-80H180q-33 0-56.5-23.5T100-360v-380q0-33 23.5-56.5T180-820h600q33 0 56.5 23.5T860-740v380q0 33-23.5 56.5T780-280H510v80h110v60H340ZM180-340h600q8 0 14-6t6-14v-380q0-8-6-14t-14-6H180q-8 0-14 6t-6 14v380q0 8 6 14t14 6Zm210-310 215 112-86 24-28 86-101-222Z"/>
+          </svg>
           <span class="brand-title">Computer Use</span>
           <span id="live-pill" class="pill pill-idle" data-i18n-title="aux.refresh_title" title="点击刷新状态">
             <span class="dot"></span>
@@ -40,8 +42,32 @@
         <!-- State: Onboarding / Error -->
         <section id="state-panel" class="state-card hidden" aria-live="polite"></section>
 
-        <!-- Primary Frameless Codex-Minimal Preview Stage -->
-        <section id="preview-card" class="preview-card">
+        <!-- Clean Native Standby Card (shown when idle & user has not pinned an inline preview) -->
+        <section id="standby-card" class="standby-card">
+          <div class="standby-head">
+            <span id="standby-dot" class="standby-dot"></span>
+            <div class="standby-copy">
+              <div id="standby-title" class="standby-title" data-i18n="aux.standby.title">悬浮 PiP 待命中</div>
+              <p id="standby-desc" class="standby-desc" data-i18n="aux.standby.desc">
+                Agent 操控应用时会自动弹出置顶浮窗；点击下方任意窗口可在此展开分屏预览。
+              </p>
+            </div>
+          </div>
+          <div class="standby-actions">
+            <button type="button" id="btn-standby-pip" class="console-btn console-btn-primary" data-i18n="aux.standby.pop_pip">
+              弹出悬浮 PiP
+            </button>
+            <button type="button" id="btn-vdisp" class="console-btn">
+              <span id="vdisp-btn-label" data-i18n="aux.vdisp_add">＋ 虚拟屏</span>
+            </button>
+            <button type="button" id="btn-revoke" class="console-btn console-btn-danger" data-i18n="aux.stop">
+              急停
+            </button>
+          </div>
+        </section>
+
+        <!-- Inline Split Preview Card (expands smoothly when an agent is active or user picks a window) -->
+        <section id="preview-card" class="preview-card hidden">
           <div id="stage-wrap" class="stage-wrap" tabindex="0" role="button" aria-label="点击放大实时画面">
             <canvas id="preview-canvas" class="preview-canvas"></canvas>
             <div id="stage-empty" class="stage-empty">
@@ -49,13 +75,11 @@
               <p id="stage-empty-text" data-i18n="aux.stage_waiting">等待可监控的后台窗口…</p>
             </div>
 
-            <!-- Subtle Codex-style floating top-left badge -->
             <div class="stage-badge">
               <span id="caption-app" class="caption-app" data-i18n="aux.stage_no_window">未选择窗口</span>
               <span id="caption-vdisp" class="vdisp-tag hidden">VDisplay</span>
             </div>
 
-            <!-- Hover-only translucent controls -->
             <div class="stage-hover-bar">
               <div class="stage-quick-btns">
                 <button id="btn-pip-stage" class="glass-btn glass-btn-accent" title="弹出置顶悬浮 PiP" aria-label="悬浮 PiP">
@@ -70,28 +94,45 @@
                 <button id="btn-popout" class="glass-btn" title="独立高清大窗" aria-label="独立大窗">
                   ⤢
                 </button>
+                <button id="btn-collapse-preview" class="glass-btn" data-i18n-title="aux.collapse_preview" title="收起分屏预览" aria-label="收起预览">
+                  ✕
+                </button>
               </div>
             </div>
 
-            <!-- Hover-only subtle bottom-right latency hint -->
             <div class="stage-hover-meta">
               <span class="hover-hint-plain" data-i18n="aux.hover_hint">点击放大 · 悬浮不抢焦点</span>
               <span id="caption-meta" class="caption-meta">--</span>
             </div>
           </div>
+
+          <div class="preview-toolbar">
+            <button type="button" id="btn-vdisp-inline" class="console-btn console-btn-sm">
+              <span id="vdisp-inline-label" data-i18n="aux.vdisp_add">＋ 虚拟屏</span>
+            </button>
+            <button type="button" id="btn-autofollow" class="console-btn console-btn-sm active" data-i18n="aux.follow_agent">
+              跟随 Agent
+            </button>
+            <button type="button" id="btn-revoke-inline" class="console-btn console-btn-sm console-btn-danger" data-i18n="aux.stop">
+              急停
+            </button>
+          </div>
         </section>
 
-        <!-- Ultra-Minimal Single-Row Bottom Dock -->
-        <section class="compact-dock">
-          <select id="window-select" class="select-input" aria-label="Target window">
-            <option value="">…</option>
-          </select>
-          <button id="btn-vdisp" class="dock-btn">
-            <span id="vdisp-btn-label" data-i18n="aux.vdisp_add">＋ 虚拟屏</span>
-          </button>
-          <button id="btn-revoke" class="dock-btn dock-danger" data-i18n="aux.stop">
-            急停
-          </button>
+        <!-- Native-Style Scrollable Window List -->
+        <section class="window-panel">
+          <div class="window-panel-head">
+            <div class="window-panel-title-wrap">
+              <span class="window-panel-title" data-i18n="aux.windows.title">后台与桌面窗口</span>
+              <span id="window-count-badge" class="count-badge">0</span>
+            </div>
+            <button type="button" id="btn-refresh" class="icon-btn icon-btn-sm" data-i18n-title="aux.refresh_title" title="点击刷新状态" aria-label="Refresh">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6M13.5 2.5v2.9h-2.9" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </button>
+          </div>
+          <div id="window-list" class="window-list" role="list"></div>
         </section>
       </main>
     </div>

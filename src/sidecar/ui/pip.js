@@ -204,15 +204,25 @@
 
       const windows = data.windows || [];
       const activeT = pipSt.activeTarget;
-      const preferred =
-        (activeT && windows.find((w) => w.pid === activeT.pid && w.windowId === activeT.windowId)) ||
-        (state.selected && windows.find((w) => w.pid === state.selected.pid && w.windowId === state.selected.windowId)) ||
-        (data.recommendedTarget &&
-          windows.find(
-            (w) => w.pid === data.recommendedTarget.pid && w.windowId === data.recommendedTarget.windowId,
-          )) ||
-        windows[0] ||
-        null;
+      let preferred = null;
+      if (activeT && activeT.pid) {
+        preferred =
+          (activeT.windowId && windows.find((w) => w.pid === activeT.pid && w.windowId === activeT.windowId)) ||
+          windows.find((w) => w.pid === activeT.pid) ||
+          (activeT.windowId
+            ? { pid: activeT.pid, windowId: activeT.windowId, appName: activeT.appName || '' }
+            : null);
+      }
+      if (!preferred) {
+        preferred =
+          (state.selected && windows.find((w) => w.pid === state.selected.pid && w.windowId === state.selected.windowId)) ||
+          (data.recommendedTarget &&
+            windows.find(
+              (w) => w.pid === data.recommendedTarget.pid && w.windowId === data.recommendedTarget.windowId,
+            )) ||
+          windows[0] ||
+          null;
+      }
 
       if (preferred) {
         const changed =
@@ -222,6 +232,7 @@
         if (changed) {
           state.selected = { pid: preferred.pid, windowId: preferred.windowId };
           state.lastEtag = '';
+          scheduleNextFrame(10);
         }
         state.appName = preferred.appName || preferred.title || 'Desktop';
       } else {

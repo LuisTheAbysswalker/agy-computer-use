@@ -10,7 +10,7 @@ import {
 } from '../shared/constants.mjs';
 import { NdjsonLineFramer } from '../shared/ndjson.mjs';
 import { terminateChildProcess } from '../shared/process.mjs';
-import { extractActivityFromToolCall } from '../pip/runtime-bridge.mjs';
+import { GUI_ACTIVITY_TOOLS, extractActivityFromToolCall } from '../pip/runtime-bridge.mjs';
 import { createToolPolicy } from './profiles.mjs';
 
 const PREVIEW_HINT =
@@ -73,6 +73,22 @@ export function createMcpFilterProxy({
 
   // Map upstream request id -> metadata so we know how to post-process its response.
   const inflightMeta = new Map();
+  // Associate parsed request activity with JSON-RPC message objects without mutating wire payloads.
+  const reqActivityMap = new WeakMap();
+  // Bounded caches mapping `snapshot_id` (for element_token calls) and `session` -> target window identity.
+  const MAX_TRACKED_TARGETS = 64;
+  const snapshotTargets = new Map();
+  const sessionTargets = new Map();
+
+  function rememberBounded(map, key, value) {
+    if (!key || !value) return;
+    if (map.has(key)) map.delete(key);
+    map.set(key, value);
+    while (map.size > MAX_TRACKED_TARGETS) {
+      const oldest = map.keys().next().value;
+      map.delete(oldest);
+    }
+  }
 
   function emitActivity(payload) {
     if (!payload || typeof onToolActivity !== 'function') return;
@@ -101,15 +117,35 @@ export function createMcpFilterProxy({
       }
     }
     if (!sc || typeof sc !== 'object') return null;
-    const pid = Number(sc.pid ?? sc.window?.pid ?? sc.windows?.[0]?.pid);
-    const windowId = Number(
-      sc.window_id ?? sc.windowId ?? sc.window?.window_id ?? sc.windows?.[0]?.window_id,
+    const rawPid = Number(sc.pid ?? sc.window?.pid ?? sc.windows?.[0]?.pid ?? sc.observe?.pid);
+    const rawWid = Number(
+      sc.window_id ??
+        sc.windowId ??
+        sc.window?.window_id ??
+        sc.window?.windowId ??
+        sc.windows?.[0]?.window_id ??
+        sc.windows?.[0]?.windowId ??
+        sc.observe?.window_id ??
+        sc.observe?.windowId,
     );
-    const app = String(sc.app_name ?? sc.app ?? sc.window?.app_name ?? '').trim();
-    if (!Number.isInteger(pid) || pid <= 0 || !Number.isInteger(windowId) || windowId <= 0) {
+    const pid = Number.isInteger(rawPid) && rawPid > 0 ? rawPid : null;
+    const windowId = Number.isInteger(rawWid) && rawWid > 0 ? rawWid : null;
+    const app = String(
+      sc.windows?.[0]?.app_name ??
+        sc.window?.app_name ??
+        sc.app_name ??
+        sc.name ??
+        sc.app ??
+        sc.bundle_id ??
+        '',
+    ).trim();
+    const snapshotId = String(
+      sc.snapshot_id ?? sc.snapshotId ?? sc.observe?.snapshot_id ?? sc.observe?.snapshotId ?? '',
+    ).trim();
+    if (!pid && !windowId && !snapshotId) {
       return null;
     }
-    return { pid, windowId, app };
+    return { pid, windowId, app, snapshotId };
   }
 
   function logErr(text) {
@@ -331,18 +367,46 @@ export function createMcpFilterProxy({
         } else if (
           meta.method === 'tools/call' &&
           !msg.result.isError &&
-          (meta.toolName === 'launch_app' || meta.toolName === 'get_window_state')
+          GUI_ACTIVITY_TOOLS.has(meta.toolName)
         ) {
           const hit = extractResultTarget(msg.result);
           if (hit) {
-            emitActivity({
-              tool: meta.toolName,
-              pid: hit.pid,
-              windowId: hit.windowId,
-              app: hit.app || String(meta.toolArgs?.app || meta.toolArgs?.name || '').trim(),
-              session: typeof meta.toolArgs?.session === 'string' ? meta.toolArgs.session : '',
-              ended: false,
-            });
+            const session = typeof meta.toolArgs?.session === 'string' ? meta.toolArgs.session : '';
+            const mergedPid = hit.pid || meta.reqActivity?.pid || null;
+            const mergedWid = hit.windowId || meta.reqActivity?.windowId || null;
+            const mergedApp =
+              hit.app ||
+              meta.reqActivity?.app ||
+              String(meta.toolArgs?.app || meta.toolArgs?.name || meta.toolArgs?.bundle_id || '').trim();
+            if (hit.snapshotId && (mergedPid || mergedWid)) {
+              rememberBounded(snapshotTargets, hit.snapshotId, {
+                pid: mergedPid,
+                windowId: mergedWid,
+                app: mergedApp,
+              });
+            }
+            if (session && (mergedPid || mergedWid)) {
+              rememberBounded(sessionTargets, session, {
+                pid: mergedPid,
+                windowId: mergedWid,
+                app: mergedApp,
+              });
+            }
+            const enrichesTarget =
+              (mergedPid && mergedPid !== meta.reqActivity?.pid) ||
+              (mergedWid && mergedWid !== meta.reqActivity?.windowId) ||
+              meta.toolName === 'launch_app' ||
+              meta.toolName === 'get_window_state';
+            if ((mergedPid || mergedWid) && enrichesTarget) {
+              emitActivity({
+                tool: meta.toolName,
+                pid: mergedPid,
+                windowId: mergedWid,
+                app: mergedApp,
+                session,
+                ended: false,
+              });
+            }
           }
         }
       }
@@ -389,11 +453,13 @@ export function createMcpFilterProxy({
   }
 
   function forwardToUpstream(msg) {
+    const reqActivity = reqActivityMap.get(msg) || null;
     if (hasRequestId(msg)) {
       inflightMeta.set(msg.id, {
         method: msg.method,
         toolName: msg.method === 'tools/call' ? msg.params?.name || '' : '',
         toolArgs: msg.method === 'tools/call' ? msg.params?.arguments || null : null,
+        reqActivity,
       });
     }
     if (!writeUpstream(msg) && hasRequestId(msg)) {
@@ -448,7 +514,37 @@ export function createMcpFilterProxy({
         }
         return;
       }
-      emitActivity(extractActivityFromToolCall(toolName, msg.params?.arguments));
+      const activity = extractActivityFromToolCall(toolName, msg.params?.arguments, {
+        resolveSnapshot: (sid) => snapshotTargets.get(sid),
+      });
+      if (activity) {
+        if (activity.ended) {
+          if (activity.session) sessionTargets.delete(activity.session);
+        } else {
+          if (!activity.pid && !activity.windowId && activity.session && sessionTargets.has(activity.session)) {
+            const cached = sessionTargets.get(activity.session);
+            const launchingDifferentApp =
+              activity.tool === 'launch_app' &&
+              activity.app &&
+              cached.app &&
+              !cached.app.toLowerCase().includes(activity.app.toLowerCase());
+            if (!launchingDifferentApp) {
+              activity.pid = cached.pid || null;
+              activity.windowId = cached.windowId || null;
+              if (!activity.app && cached.app) activity.app = cached.app;
+            }
+          }
+          if (activity.session && (activity.pid || activity.windowId)) {
+            rememberBounded(sessionTargets, activity.session, {
+              pid: activity.pid,
+              windowId: activity.windowId,
+              app: activity.app,
+            });
+          }
+        }
+        emitActivity(activity);
+      }
+      if (activity) reqActivityMap.set(msg, activity);
     }
 
     if (msg.method === 'initialize') {
