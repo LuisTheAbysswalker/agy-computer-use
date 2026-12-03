@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "pluginRoot": ".",
+  "categories": ["automation", "mcp-integrations"],
+  "tags": ["computer-use", "cua-driver", "sidecar", "live-preview", "virtual-display", "macos"],
+  "platforms": ["darwin", "win32", "linux"],
+  "preservePaths": []
+}

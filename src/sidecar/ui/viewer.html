@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AGY Computer Use · HD Live Monitor</title>
+    <link rel="icon" type="image/svg+xml" href="/assets/logo.svg" />
+    <link rel="stylesheet" href="/assets/styles.css" />
+    <!--__SIDECAR_BOOT__-->
+  </head>
+  <body class="mode-viewer">
+    <div id="app" class="viewer-shell">
+      <header class="viewer-bar">
+        <div class="brand">
+          <img class="brand-icon" src="/assets/logo.svg" alt="AGY Computer Use" />
+          <span id="viewer-title" class="brand-title">AGY Computer Use · HD Monitor</span>
+          <span id="live-pill" class="pill pill-idle">
+            <span class="dot"></span>
+            <span id="live-pill-text">IDLE</span>
+          </span>
+          <span id="caption-vdisp" class="vdisp-tag hidden">虚拟屏</span>
+        </div>
+        <div class="viewer-controls">
+          <select id="window-select" class="select-compact select-viewer" aria-label="选择监控窗口">
+            <option value="">正在扫描窗口…</option>
+          </select>
+          <select id="fps-select" class="select-compact" title="刷新帧率" aria-label="刷新帧率">
+            <option value="2">2 fps</option>
+            <option value="4" selected>4 fps</option>
+            <option value="8">8 fps</option>
+            <option value="12">12 fps</option>
+          </select>
+          <button id="lb-zoom-out" class="glass-btn" title="缩小">−</button>
+          <span id="lb-zoom-label" class="zoom-label">Fit</span>
+          <button id="lb-zoom-in" class="glass-btn" title="放大">＋</button>
+          <button id="lb-zoom-reset" class="glass-btn" title="适配窗口">重置</button>
+          <button id="btn-pause" class="glass-btn" title="暂停 / 恢复">
+            <span id="pause-icon">⏸</span>
+          </button>
+          <button id="btn-snapshot" class="glass-btn" title="抓拍 PNG">📷</button>
+        </div>
+      </header>
+
+      <main id="lb-viewport" class="viewer-stage">
+        <canvas id="lb-canvas" class="lb-canvas"></canvas>
+        <div id="stage-empty" class="stage-empty">
+          <div class="shimmer-ring"></div>
+          <p id="stage-empty-text">正在连接实时高清画面…</p>
+        </div>
+      </main>
+
+      <footer class="viewer-foot">
+        <span id="caption-meta">只读监控模式（不会抢占焦点）</span>
+        <span id="tele-perf">延迟: --</span>
+      </footer>
+    </div>
+    <div id="toast" class="toast hidden" role="status"></div>
+    <script type="module" src="/assets/app.js"></script>
+  </body>
+</html>

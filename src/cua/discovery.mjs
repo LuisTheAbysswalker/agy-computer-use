@@ -1,0 +1,224 @@
+// Window, virtual display, session & permission discovery (`src/cua/discovery.mjs`).
+
+import { STATE_CACHE_TTL_MS } from '../shared/constants.mjs';
+import { extractStructuredContent } from './bridge.mjs';
+
+const IGNORED_TITLES = new Set(['Save Panel Accessory View']);
+const IGNORED_APP_NAMES = new Set(['Window Server', 'Dock', 'Control Center', 'Notification Center']);
+
+function findContainingDisplay(bounds, displays) {
+  if (!bounds || !Array.isArray(displays) || displays.length === 0) return null;
+  const cx = Number(bounds.x) + Number(bounds.width) / 2;
+  const cy = Number(bounds.y) + Number(bounds.height) / 2;
+  for (const d of displays) {
+    const insideX = cx >= d.x && cx <= d.x + d.width;
+    const insideY = cy >= d.y && cy <= d.y + d.height;
+    if (insideX && insideY) return d;
+  }
+  return null;
+}
+
+/**
+ * Pure filtering, virtual-display matching, and auto-follow ranking.
+ */
+export function analyzeTargets({
+  windows = [],
+  displays = [],
+  sessions = [],
+  ownAppNames = ['Antigravity'],
+} = {}) {
+  const normalizedDisplays = (displays || []).map((d) => ({
+    displayId: Number(d.display_id ?? d.displayId),
+    name: String(d.name || 'Agent Desktop'),
+    x: Number(d.x || 0),
+    y: Number(d.y || 0),
+    width: Number(d.width || 0),
+    height: Number(d.height || 0),
+  }));
+
+  const cleanedWindows = [];
+  for (const w of windows || []) {
+    if (!w || !w.pid || !w.window_id) continue;
+    if (w.kind === 'window_sharing_indicator') continue;
+    if (IGNORED_TITLES.has(w.title)) continue;
+    if (IGNORED_APP_NAMES.has(w.app_name)) continue;
+
+    const bounds = w.bounds || {};
+    const width = Number(bounds.width || 0);
+    const height = Number(bounds.height || 0);
+    if (width < 48 || height < 48) continue;
+
+    const matchedDisplay = findContainingDisplay(bounds, normalizedDisplays);
+    const onScreen = Boolean(w.is_on_screen);
+    if (!onScreen && !matchedDisplay) continue;
+
+    const appName = String(w.app_name || 'App');
+    const title = String(w.title || appName);
+    const isHostApp = ownAppNames.some((n) => appName.toLowerCase() === n.toLowerCase());
+
+    cleanedWindows.push({
+      pid: Number(w.pid),
+      windowId: Number(w.window_id),
+      appName,
+      title,
+      bounds: {
+        x: Math.round(Number(bounds.x || 0)),
+        y: Math.round(Number(bounds.y || 0)),
+        width: Math.round(width),
+        height: Math.round(height),
+      },
+      isOnScreen: onScreen,
+      zIndex: typeof w.z_index === 'number' ? w.z_index : 999,
+      inVirtualDisplay: Boolean(matchedDisplay),
+      displayId: matchedDisplay ? matchedDisplay.displayId : null,
+      isHostApp,
+    });
+  }
+
+  // Sort: virtual-display windows first, then non-host apps, then frontmost z-index.
+  cleanedWindows.sort((a, b) => {
+    if (a.inVirtualDisplay !== b.inVirtualDisplay) return a.inVirtualDisplay ? -1 : 1;
+    if (a.isHostApp !== b.isHostApp) return a.isHostApp ? 1 : -1;
+    if (a.zIndex !== b.zIndex) return a.zIndex - b.zIndex;
+    return a.appName.localeCompare(b.appName);
+  });
+
+  const activeSessions = (sessions || [])
+    .filter((s) => s && s.state === 'active')
+    .map((s) => ({
+      session: s.session || '(implicit)',
+      clientKind: s.client_kind || s.transport || 'mcp',
+      idleSeconds: Number(s.idle_seconds ?? 0),
+      recordingActive: Boolean(s.recording_active),
+      cursorVisible: Boolean(s.cursor_visible),
+    }));
+
+  const recommendedTarget =
+    cleanedWindows.find((w) => w.inVirtualDisplay && !w.isHostApp) ||
+    cleanedWindows.find((w) => !w.isHostApp) ||
+    cleanedWindows[0] ||
+    null;
+
+  return {
+    windows: cleanedWindows,
+    displays: normalizedDisplays,
+    sessions: activeSessions,
+    recommendedTarget: recommendedTarget
+      ? { pid: recommendedTarget.pid, windowId: recommendedTarget.windowId }
+      : null,
+  };
+}
+
+export class DiscoveryService {
+  #bridge;
+  #cacheTtlMs;
+  #cached = null;
+  #cachedAt = 0;
+  #inFlight = null;
+
+  constructor(bridge, { cacheTtlMs = STATE_CACHE_TTL_MS } = {}) {
+    this.#bridge = bridge;
+    this.#cacheTtlMs = cacheTtlMs;
+  }
+
+  invalidate() {
+    this.#cached = null;
+    this.#cachedAt = 0;
+  }
+
+  async getSnapshot({ force = false } = {}) {
+    const now = Date.now();
+    if (!force && this.#cached && now - this.#cachedAt < this.#cacheTtlMs) {
+      return this.#cached;
+    }
+    if (this.#inFlight) {
+      return this.#inFlight;
+    }
+
+    this.#inFlight = this.#fetchFresh().finally(() => {
+      this.#inFlight = null;
+    });
+    return this.#inFlight;
+  }
+
+  async #fetchFresh() {
+    const bridgeStatus = this.#bridge.getStatus();
+    if (!bridgeStatus.binaryFound) {
+      return {
+        status: 'binary_missing',
+        bridge: bridgeStatus,
+        permissions: null,
+        windows: [],
+        displays: [],
+        sessions: [],
+        recommendedTarget: null,
+        updatedAt: Date.now(),
+      };
+    }
+
+    const [winRes, dispRes, sessRes, permRes] = await Promise.allSettled([
+      this.#bridge.callTool('list_windows', {}),
+      this.#bridge.callTool('agent_display', { action: 'list' }),
+      this.#bridge.callTool('list_sessions', {}),
+      this.#bridge.callTool('check_permissions', {}),
+    ]);
+
+    if (winRes.status === 'rejected') {
+      throw winRes.reason;
+    }
+
+    const windowsRaw = extractStructuredContent(winRes.value)?.windows || [];
+    const displaysRaw =
+      dispRes.status === 'fulfilled'
+        ? extractStructuredContent(dispRes.value)?.displays || []
+        : [];
+    const sessionsRaw =
+      sessRes.status === 'fulfilled'
+        ? extractStructuredContent(sessRes.value)?.sessions || []
+        : [];
+    const permissions =
+      permRes.status === 'fulfilled'
+        ? normalizePermissions(extractStructuredContent(permRes.value))
+        : null;
+
+    const analyzed = analyzeTargets({
+      windows: windowsRaw,
+      displays: displaysRaw,
+      sessions: sessionsRaw,
+    });
+
+    const snapshot = {
+      status: permissions && (!permissions.accessibility || !permissions.screenRecording)
+        ? 'permissions_needed'
+        : 'ready',
+      bridge: this.#bridge.getStatus(),
+      permissions,
+      ...analyzed,
+      updatedAt: Date.now(),
+    };
+
+    this.#cached = snapshot;
+    this.#cachedAt = Date.now();
+    return snapshot;
+  }
+}
+
+export function normalizePermissions(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const acc =
+    raw.accessibility ??
+    raw.accessibility_granted ??
+    raw.permissions?.accessibility ??
+    true;
+  const scr =
+    raw.screen_recording ??
+    raw.screenRecording ??
+    raw.screen_recording_granted ??
+    raw.permissions?.screen_recording ??
+    true;
+  return {
+    accessibility: Boolean(acc),
+    screenRecording: Boolean(scr),
+    raw,
+  };
+}

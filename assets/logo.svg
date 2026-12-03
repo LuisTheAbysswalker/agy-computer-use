@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="16" y1="12" x2="112" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#111827"/>
+      <stop offset="100%" stop-color="#1E293B"/>
+    </linearGradient>
+    <linearGradient id="screen" x1="28" y1="30" x2="100" y2="90" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#172554"/>
+    </linearGradient>
+    <linearGradient id="cursor" x1="56" y1="46" x2="88" y2="86" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="3" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+  <!-- Outer squircle with ~10% safe padding -->
+  <rect x="12" y="12" width="104" height="104" rx="26" fill="url(#bg)" stroke="#334155" stroke-width="2"/>
+  <!-- Inner glass desktop frame -->
+  <rect x="26" y="30" width="76" height="54" rx="11" fill="url(#screen)" stroke="#475569" stroke-width="2"/>
+  <!-- Subtle window top bar dots -->
+  <circle cx="36" cy="40" r="2.5" fill="#475569"/>
+  <circle cx="44" cy="40" r="2.5" fill="#475569"/>
+  <!-- Live emerald indicator dot -->
+  <circle cx="91" cy="40" r="4" fill="#34D399" filter="url(#glow)"/>
+  <!-- Monitor stand bar -->
+  <rect x="49" y="92" width="30" height="5" rx="2.5" fill="#64748B"/>
+  <!-- Crisp glowing AI cursor -->
+  <path d="M56 49L56 80L64.5 72.5L70.5 85L76.5 82L70.5 69.5L81 69.5L56 49Z" fill="url(#cursor)" stroke="#0F172A" stroke-width="2" stroke-linejoin="round" filter="url(#glow)"/>
+</svg>

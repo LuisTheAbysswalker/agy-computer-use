@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AGY Computer Use</title>
+    <link rel="icon" type="image/svg+xml" href="/assets/logo.svg" />
+    <link rel="stylesheet" href="/assets/styles.css" />
+    <!--__SIDECAR_BOOT__-->
+  </head>
+  <body class="mode-auxpane">
+    <div id="app" class="shell">
+      <header class="topbar">
+        <div class="brand">
+          <img class="brand-icon" src="/assets/logo.svg" alt="AGY Computer Use" />
+          <div class="brand-text">
+            <span class="brand-title">AGY Computer Use</span>
+            <span id="status-sub" class="brand-sub">连接中…</span>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <span id="live-pill" class="pill pill-idle">
+            <span class="dot"></span>
+            <span id="live-pill-text">IDLE</span>
+          </span>
+          <button id="btn-refresh" class="icon-btn" title="刷新窗口与状态" aria-label="刷新">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+              <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6M13.5 2.5v2.9h-2.9" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <main class="main">
+        <!-- State: Loading / Onboarding / Error -->
+        <section id="state-panel" class="state-card hidden" aria-live="polite"></section>
+
+        <!-- Primary Codex-style Live Preview Card -->
+        <section id="preview-card" class="preview-card">
+          <div id="stage-wrap" class="stage-wrap" tabindex="0" role="button" aria-label="点击放大实时画面">
+            <canvas id="preview-canvas" class="preview-canvas"></canvas>
+            <div id="stage-empty" class="stage-empty">
+              <div class="shimmer-ring"></div>
+              <p id="stage-empty-text">正在等待可监控的后台窗口…</p>
+            </div>
+            <div class="stage-hover-bar">
+              <span class="hover-hint">点击放大查看 · 滚轮缩放</span>
+              <div class="stage-quick-btns">
+                <button id="btn-pause" class="glass-btn" title="暂停 / 恢复实时刷新" aria-label="暂停或恢复">
+                  <span id="pause-icon">⏸</span>
+                </button>
+                <button id="btn-snapshot" class="glass-btn" title="下载当前画面 PNG" aria-label="抓拍">
+                  📷
+                </button>
+                <button id="btn-popout" class="glass-btn glass-btn-accent" title="弹出独立高清大窗" aria-label="弹出大窗">
+                  ⤢
+                </button>
+              </div>
+            </div>
+            <div class="stage-caption">
+              <div class="caption-left">
+                <span id="caption-app" class="caption-app">未选择窗口</span>
+                <span id="caption-vdisp" class="vdisp-tag hidden">虚拟屏</span>
+              </div>
+              <div class="caption-right">
+                <span id="caption-meta" class="caption-meta">--</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Lightweight Control Bar -->
+        <section class="controls-card">
+          <div class="control-row">
+            <select id="window-select" class="select-input" aria-label="选择监控窗口">
+              <option value="">正在扫描窗口…</option>
+            </select>
+            <button id="btn-autofollow" class="chip-btn active" title="自动跟踪虚拟屏或活跃后台窗口">
+              自动跟随
+            </button>
+          </div>
+
+          <div class="control-row control-row-wrap">
+            <button id="btn-vdisp" class="action-btn" title="创建或回收 macOS 独立虚拟屏幕">
+              <span id="vdisp-btn-label">＋ 建虚拟屏</span>
+            </button>
+            <button id="btn-move-vdisp" class="action-btn hidden" title="将当前监控窗口移入虚拟屏幕">
+              移入虚拟屏
+            </button>
+            <select id="fps-select" class="select-compact" title="刷新帧率" aria-label="刷新帧率">
+              <option value="1">1 fps</option>
+              <option value="3" selected>3 fps</option>
+              <option value="6">6 fps</option>
+              <option value="10">10 fps</option>
+            </select>
+            <button id="btn-popout-row" class="action-btn" title="打开独立高清大窗">
+              独立大窗
+            </button>
+            <button id="btn-revoke" class="action-btn action-danger" title="立即终止并撤销全部 Cua 权限会话">
+              急停
+            </button>
+          </div>
+        </section>
+
+        <!-- Compact Telemetry Footer -->
+        <footer class="telemetry-bar">
+          <span id="tele-sessions">会话: 0</span>
+          <span class="sep">·</span>
+          <span id="tele-vdisp">虚拟屏: 0</span>
+          <span class="sep">·</span>
+          <span id="tele-perf">延迟: --</span>
+        </footer>
+      </main>
+    </div>
+
+    <!-- Layer 1 Expand: In-Pane Interactive Zoom/Pan Lightbox -->
+    <div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true" aria-label="放大实时视图">
+      <div class="lightbox-bar">
+        <div class="lightbox-title-wrap">
+          <span id="lb-live-dot" class="dot"></span>
+          <span id="lb-title" class="lb-title">HD 实时预览</span>
+          <span id="lb-dims" class="lb-meta">--</span>
+        </div>
+        <div class="lightbox-tools">
+          <button id="lb-zoom-out" class="glass-btn" title="缩小">−</button>
+          <span id="lb-zoom-label" class="zoom-label">Fit</span>
+          <button id="lb-zoom-in" class="glass-btn" title="放大">＋</button>
+          <button id="lb-zoom-reset" class="glass-btn" title="适配窗口">重置</button>
+          <button id="lb-popout" class="glass-btn glass-btn-accent" title="弹出独立高清大窗">独立大窗 ⤢</button>
+          <button id="lb-close" class="glass-btn" title="关闭放大视图 (Esc)">✕</button>
+        </div>
+      </div>
+      <div id="lb-viewport" class="lb-viewport">
+        <canvas id="lb-canvas" class="lb-canvas"></canvas>
+      </div>
+      <div class="lightbox-foot">
+        <span>滚轮缩放 · 按住拖拽平移 · 双击重置 · Esc 退出</span>
+        <span id="lb-perf">--</span>
+      </div>
+    </div>
+
+    <div id="toast" class="toast hidden" role="status"></div>
+    <script type="module" src="/assets/app.js"></script>
+  </body>
+</html>
