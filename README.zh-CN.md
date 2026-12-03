@@ -20,6 +20,58 @@
 
 ---
 
+## 效果预览
+
+### 仿 Codex 置顶悬浮 PiP 小窗（macOS 原生 `NSPanel`，多会话独立隔离）
+
+<p align="center">
+  <img src="assets/screenshots/pip-zh.png" alt="AGY Computer Use 悬浮 PiP 效果（简体中文）" width="100%" />
+</p>
+
+### 全宽设置与诊断页 + 原生右侧分屏控制台
+
+<table>
+  <tr>
+    <td width="68%" align="center" valign="top">
+      <img src="assets/screenshots/settings-zh.png" alt="AGY Computer Use 全宽设置与诊断页（简体中文）" width="100%" />
+      <br /><sub><b>全宽设置与诊断页</b> — 驱动状态 KPI、PiP 配置、一键检查更新并自动刷新 Antigravity、macOS 权限引导</sub>
+    </td>
+    <td width="32%" align="center" valign="top">
+      <img src="assets/screenshots/auxpane-zh.png" alt="AGY Computer Use 右侧分屏控制台（简体中文）" width="100%" />
+      <br /><sub><b>右侧分屏控制台</b> — 实时低延迟画面流、虚拟屏开关与可监控窗口列表</sub>
+    </td>
+  </tr>
+</table>
+
+### 可视化 MCP 工具档位精简（省 38%–71% Schema）
+
+<p align="center">
+  <img src="assets/screenshots/mcp-tools-zh.png" alt="AGY Computer Use MCP 工具精简页（简体中文）" width="92%" />
+</p>
+
+<details>
+<summary><b>查看英文界面预览（English UI Screenshots）</b></summary>
+<br />
+<p align="center">
+  <img src="assets/screenshots/pip-en.png" alt="AGY Computer Use Floating PiP (English)" width="100%" />
+</p>
+<table>
+  <tr>
+    <td width="68%" align="center" valign="top">
+      <img src="assets/screenshots/settings-en.png" alt="AGY Computer Use Settings (English)" width="100%" />
+    </td>
+    <td width="32%" align="center" valign="top">
+      <img src="assets/screenshots/auxpane-en.png" alt="AGY Computer Use Right Split Console (English)" width="100%" />
+    </td>
+  </tr>
+</table>
+<p align="center">
+  <img src="assets/screenshots/mcp-tools-en.png" alt="AGY Computer Use MCP Tool Profiles (English)" width="92%" />
+</p>
+</details>
+
+---
+
 ## 为什么做 AGY Computer Use？
 
 直接挂载原版 `cua-driver` 会一次性暴露 **63 个工具（约 212 KB JSON Schema）**——包含 12 个与 Antigravity 内置 `/browser` 及 Chrome DevTools 重叠的浏览器工具、已废弃接口和光标动效调参工具；同时在后台或 macOS 虚拟屏（`agent_display`）执行任务时缺少 Antigravity 原生实时围观视图。
@@ -40,7 +92,7 @@
 ### 2. 仿 Codex 自动弹出置顶悬浮 PiP 小窗（macOS 原生，默认开启）（`src/pip/`）
 - **原生非激活 `NSPanel` 浮窗**：使用 Swift + Cocoa + `WKWebView` 原生构建（首次自动编译并按哈希缓存）——无 Dock 图标（`.accessory`）、跨全屏/多桌面空间置顶（`.canJoinAllSpaces`），**绝不抢占当前键鼠焦点**。
 - **锚定在 Antigravity 主内容区**：默认停靠主对话区域左上角（不遮挡左侧栏与顶栏），随窗口移动、缩放与多屏自动适配，手动拖拽后记住位置，切换角落立即平滑归位。
-- **精准目标追踪 + 空闲自动收起**：内置 MCP 代理支持解析 `pid`、`window_id`、`element_token` 快照句柄、`run_steps` 嵌套步骤以及中英文应用名（如 `Calculator` ↔ `计算器`），实时锁定 Agent 正在后台操控的真实窗口并按横竖屏比例自适应尺寸；任务空闲后按设定秒数（默认 `8s`）淡出收起。
+- **精准目标追踪、多会话隔离与防闪烁保活**：内置 MCP 代理成对上报 `start`/`finish` 在途状态，解析 `pid`、`window_id`、`element_token` 快照句柄、`run_steps` 嵌套步骤以及中英文应用别名（如 `Calculator` ↔ `计算器`），并结合显式 `conversation_id` 与本地会话日志精确归因——切换不同 Antigravity 对话时自动隐藏/切换对应会话的 PiP，彻底杜绝并发串窗与执行中闪烁。
 - **跨平台自动兜底**：在 Windows / Linux（或 macOS 缺少 Swift 编译环境）下，自动兜底展开 Antigravity 右侧分屏控制台（同一任务最多兜底拉起一次，无 CDP 时手动点击退回独立大窗）。
 
 ### 3. 原生风格右侧分屏控制台与双层高清视图（`sidecars/live_pane` + `src/sidecar/`）
@@ -48,8 +100,9 @@
 - **零干扰极速实时流**：复用单条常驻 `cua-driver mcp` 管道，全程 `display_only: true` + `include_accessibility_tree: false`，默认 JPEG 流（`q=82`，单帧体积比 PNG **缩小 3.5×–4.3×**），配合单飞 + 40 ms 微缓存合并、SHA-1 ETag `304` 去重、点击灯箱 `1600px` 真高清放大与按需无损 **PNG** 抓拍。
 - **只读独立高清大窗（`⤢`）**：使用隔离的只读 `viewerToken`（地址栏自动清除 + `HttpOnly; SameSite=Strict` 刷新 Cookie 维持重载可用，API 严格要求 Header Token 防 CSRF）。
 
-### 4. 原生左侧栏单栏设置与诊断页（`src/cdp/` + `/settings`）
-- **原生单栏大屏设置**：当 Antigravity 开启本地调试端口时，使用与特定插件解耦的纯结构化 CSS 零冲突挂载单色 **Computer Use** 入口，点击在主区域展开仿 Powertools 单栏吸顶设置大屏，并支持 **中英双语自动实时同步**。
+### 4. 原生左侧栏单栏设置、诊断与一键更新（`src/cdp/` + `/settings`）
+- **原生单栏大屏设置**：当 Antigravity 开启本地调试端口时，使用与特定插件解耦的纯结构化 CSS 零冲突挂载单色 **Computer Use** 入口，点击在主区域展开单栏吸顶设置大屏，并支持 **中英双语自动实时同步**。
+- **内置检查更新与自动刷新 Antigravity**：设置页支持一键检查 GitHub 最新版本并原地更新（兼容 `git clone` 无损 fast-forward 拉取与脏工作区保护，以及 AGY Market / 压缩包安装模式）；更新完成后自动通过 CDP 刷新 Antigravity 宿主并重启 Sidecar 立即生效。
 - **无调试端口无缝回退**：即使未开启 CDP 调试端口，点击右侧控制台顶栏的 **`⚙`** 图标也能直接打开完全一致的设置页。
 - **共享原子配置（`settings.json`）**：配置保存在 `~/.gemini/antigravity/plugin_data/agy-computer-use/settings.json`，**Sidecar 与 MCP 代理实时共享热读取**——可视化切换工具档位（`minimal` / `desktop` / `full`）并按需勾选全部 63 个单工具、配置悬浮 PiP 角落/尺寸/收起延迟、调节帧率画质、预设 macOS 虚拟屏规格、开关遥测、触发权限引导与复制诊断报告。
 

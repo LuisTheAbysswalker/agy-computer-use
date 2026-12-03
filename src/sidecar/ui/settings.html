@@ -29,7 +29,8 @@
               <div class="cu-brand">
                 <img class="cu-brand-logo" src="/assets/logo.svg" alt="AGY Computer Use" />
                 <h1 class="cu-brand-title">Computer Use</h1>
-                <span id="nav-version" class="cu-version-pill">v0.1.1</span>
+                <span id="nav-version" class="cu-version-pill">v0.1.2</span>
+                <button type="button" id="nav-update-pill" class="cu-update-pill hidden"></button>
               </div>
             </div>
 
@@ -177,6 +178,22 @@
                   <div class="card-sub" data-i18n="ops.sub">
                     直接管理本地 CuaDriver.app 的权限授权、匿名遥测与诊断信息。
                   </div>
+                </div>
+              </div>
+              <div class="row-item">
+                <div class="row-info">
+                  <div class="row-title" data-i18n="ops.update.title">插件版本与自动更新</div>
+                  <div id="update-detail" class="row-desc" data-i18n="ops.update.idle">
+                    点击检查 GitHub 最新版本，更新完成后自动刷新 Antigravity。
+                  </div>
+                </div>
+                <div class="inline-form">
+                  <button type="button" id="btn-check-update" class="btn-secondary" data-i18n="ops.update.check">
+                    检查更新
+                  </button>
+                  <button type="button" id="btn-apply-update" class="btn-primary hidden" data-i18n="ops.update.apply">
+                    更新并刷新
+                  </button>
                 </div>
               </div>
               <div class="row-item">

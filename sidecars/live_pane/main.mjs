@@ -12,9 +12,11 @@ const WATCH_FILES = [
   fileURLToPath(import.meta.url),
   resolve(REPO_ROOT, 'package.json'),
   resolve(REPO_ROOT, 'src', 'sidecar', 'server.mjs'),
+  resolve(REPO_ROOT, 'src', 'shared', 'updater.mjs'),
   resolve(REPO_ROOT, 'src', 'cdp', 'injector.mjs'),
   resolve(REPO_ROOT, 'src', 'cdp', 'client-script.mjs'),
   resolve(REPO_ROOT, 'src', 'pip', 'manager.mjs'),
+  resolve(REPO_ROOT, 'src', 'pip', 'transcript-attribution.mjs'),
   resolve(REPO_ROOT, 'src', 'pip', 'macos-pip.swift'),
   resolve(REPO_ROOT, 'src', 'pip', 'runtime-bridge.mjs'),
 ];
@@ -42,15 +44,9 @@ function isDirectRun() {
 
 if (isDirectRun()) {
   const bootStamp = readMtimeStamp();
-  const instance = await createLivePaneServer({
-    enableHostInjector: true,
-    enablePipManager: true,
-    enableRuntimeFile: true,
-  });
-  console.log(`[agy-computer-use/live_pane] listening on ${instance.origin} (pid=${process.pid})`);
-
   let shuttingDown = false;
   let watchTimer = null;
+  let instance = null;
   const shutdown = (code = 0) => {
     if (shuttingDown) return;
     shuttingDown = true;
@@ -58,8 +54,23 @@ if (isDirectRun()) {
       clearInterval(watchTimer);
       watchTimer = null;
     }
+    if (!instance) {
+      process.exit(code);
+      return;
+    }
     instance.close().finally(() => process.exit(code));
   };
+
+  instance = await createLivePaneServer({
+    enableHostInjector: true,
+    enablePipManager: true,
+    enableRuntimeFile: true,
+    onUpdateApplied: () => {
+      console.log('[agy-computer-use/live_pane] update applied; exiting cleanly for Antigravity reload');
+      setTimeout(() => shutdown(1), 250).unref?.();
+    },
+  });
+  console.log(`[agy-computer-use/live_pane] listening on ${instance.origin} (pid=${process.pid})`);
 
   let pendingStamp = '';
   let stableCount = 0;

@@ -32,6 +32,10 @@
     toolsCatalog: [],
     profileSets: { desktop: [], minimal: [] },
     diagnostics: null,
+    updateInfo: null,
+    updateBusy: false,
+    updateError: '',
+    updateNotice: '',
     searchQuery: '',
   };
 
@@ -316,7 +320,7 @@
     if (!d) return;
 
     if ($('nav-version')) {
-      $('nav-version').textContent = `v${d.version || BOOT.version || '0.1.1'}`;
+      $('nav-version').textContent = `v${d.version || BOOT.version || '0.1.2'}`;
     }
 
     // Driver KPI
@@ -411,6 +415,155 @@
             : t('pip.status.autohide_manual'),
         });
       }
+    }
+    renderUpdateState();
+  }
+
+  function renderUpdateState() {
+    const detailEl = $('update-detail');
+    const checkBtn = $('btn-check-update');
+    const applyBtn = $('btn-apply-update');
+    const navBadge = $('nav-update-pill');
+    if (!detailEl || !checkBtn || !applyBtn) return;
+
+    const info = state.updateInfo;
+    if (state.updateBusy) {
+      checkBtn.disabled = true;
+      applyBtn.disabled = true;
+      return;
+    }
+
+    checkBtn.disabled = false;
+    checkBtn.textContent = t('ops.update.check');
+    applyBtn.textContent = t('ops.update.apply');
+
+    if (state.updateNotice) {
+      detailEl.textContent = state.updateNotice;
+      applyBtn.classList.add('hidden');
+      navBadge?.classList.add('hidden');
+      return;
+    }
+
+    if (state.updateError) {
+      detailEl.textContent = t('ops.update.failed', { err: state.updateError });
+      applyBtn.classList.add('hidden');
+      navBadge?.classList.add('hidden');
+      return;
+    }
+
+    if (!info) {
+      detailEl.textContent = t('ops.update.idle');
+      applyBtn.classList.add('hidden');
+      navBadge?.classList.add('hidden');
+      return;
+    }
+
+    if (info.hasUpdate) {
+      if (navBadge) {
+        navBadge.textContent = t('ops.update.badge', { ver: info.latestVersion });
+        navBadge.classList.remove('hidden');
+      }
+      if (info.dirtyWorkingTree) {
+        detailEl.textContent = t('ops.update.available_dirty', {
+          latest: info.latestVersion,
+          cur: info.currentVersion,
+        });
+        applyBtn.classList.remove('hidden');
+        applyBtn.disabled = true;
+      } else {
+        const msgPart = info.commitMessage ? ` · ${info.commitMessage}` : '';
+        detailEl.textContent = t('ops.update.available', {
+          latest: info.latestVersion,
+          cur: info.currentVersion,
+          msg: msgPart,
+        });
+        applyBtn.classList.remove('hidden');
+        applyBtn.disabled = false;
+      }
+      return;
+    }
+
+    navBadge?.classList.add('hidden');
+    applyBtn.classList.add('hidden');
+    const shaPart = info.commitSha ? ` (${info.commitSha})` : '';
+    detailEl.textContent = t('ops.update.latest', {
+      cur: info.currentVersion,
+      sha: shaPart,
+    });
+  }
+
+  async function runUpdateCheck({ force = false, silent = false } = {}) {
+    if (state.updateBusy) return;
+    state.updateBusy = true;
+    state.updateError = '';
+    state.updateNotice = '';
+    const detailEl = $('update-detail');
+    if (detailEl && !silent) detailEl.textContent = t('ops.update.checking');
+    renderUpdateState();
+    try {
+      const res = await apiFetch('/api/update/check', {
+        method: 'POST',
+        body: JSON.stringify({ force: Boolean(force) }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      state.updateInfo = data;
+      if (!silent) {
+        if (data.hasUpdate) {
+          showToast(t('ops.update.badge', { ver: data.latestVersion }));
+        } else {
+          showToast(t('ops.update.latest', { cur: data.currentVersion, sha: '' }));
+        }
+      }
+    } catch (err) {
+      if (!silent) {
+        state.updateError = err.message || 'unknown';
+        showToast(t('ops.update.failed', { err: state.updateError }));
+      }
+    } finally {
+      state.updateBusy = false;
+      renderUpdateState();
+    }
+  }
+
+  async function runApplyUpdate() {
+    if (state.updateBusy) return;
+    state.updateBusy = true;
+    state.updateError = '';
+    state.updateNotice = '';
+    const applyBtn = $('btn-apply-update');
+    const detailEl = $('update-detail');
+    if (applyBtn) applyBtn.textContent = t('ops.update.updating');
+    if (detailEl) detailEl.textContent = t('ops.update.updating');
+    renderUpdateState();
+    try {
+      const res = await apiFetch('/api/update/apply', {
+        method: 'POST',
+        body: JSON.stringify({ autoRefresh: true }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      if (data.alreadyLatest) {
+        state.updateInfo = { ...(state.updateInfo || {}), hasUpdate: false, currentVersion: data.newVersion };
+        showToast(t('ops.update.latest', { cur: data.newVersion, sha: '' }));
+        return;
+      }
+      const msg = data.hostReloadCapable
+        ? t('ops.update.applied_refresh', { ver: data.newVersion })
+        : t('ops.update.applied_manual', { ver: data.newVersion });
+      state.updateNotice = msg;
+      showToast(msg);
+      state.updateInfo = { ...(state.updateInfo || {}), hasUpdate: false, currentVersion: data.newVersion };
+      if ($('nav-version')) $('nav-version').textContent = `v${data.newVersion}`;
+      if (!data.hostReloadCapable) {
+        setTimeout(() => window.location.reload(), 1600);
+      }
+    } catch (err) {
+      state.updateError = err.message || 'update_failed';
+      showToast(t('ops.update.failed', { err: state.updateError }));
+    } finally {
+      state.updateBusy = false;
+      renderUpdateState();
     }
   }
 
@@ -543,6 +696,19 @@
     $('btn-refresh-diag')?.addEventListener('click', async () => {
       await loadAll();
       showToast(t('toast.refreshed'));
+    });
+
+    $('btn-check-update')?.addEventListener('click', () => {
+      void runUpdateCheck({ force: true, silent: false });
+    });
+
+    $('btn-apply-update')?.addEventListener('click', () => {
+      void runApplyUpdate();
+    });
+
+    $('nav-update-pill')?.addEventListener('click', () => {
+      switchTab('overview');
+      $('btn-apply-update')?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
     });
 
     $('btn-grant-perms')?.addEventListener('click', async () => {
@@ -731,6 +897,7 @@
       updateSectionHeader();
       if (state.settings) renderToolsSection();
       if (state.diagnostics) renderDiagnostics();
+      renderUpdateState();
     } finally {
       renderingLang = false;
     }
@@ -739,5 +906,7 @@
   I18N?.applyDom();
   updateSectionHeader();
   wireEvents();
-  loadAll();
+  loadAll().then(() => {
+    void runUpdateCheck({ force: false, silent: true });
+  });
 })();

@@ -179,6 +179,24 @@ body {
   color: var(--s-muted);
 }
 
+.cu-update-pill {
+  padding: 2px 9px;
+  border-radius: 9999px;
+  border: 1px solid var(--s-accent-border);
+  background: var(--s-accent-soft);
+  color: var(--s-accent);
+  font-family: var(--s-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+
+.cu-update-pill:hover {
+  opacity: 0.9;
+}
+
 .cu-header-actions {
   display: flex;
   align-items: center;

@@ -1,0 +1,368 @@
+// Self-update checker and safe updater for AGY Computer Use (`src/shared/updater.mjs`).
+// Supports both git-cloned installs (clean fast-forward pull) and tarball/AGY-Market installs
+// (HTTPS tarball download + manifest validation + atomic copy preserving receipts & user data).
+
+import { execFileSync } from 'node:child_process';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { PLUGIN_ID } from './constants.mjs';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const DEFAULT_REPO_ROOT = resolve(__dirname, '..', '..');
+
+const DEFAULT_OWNER = 'LuisTheAbysswalker';
+const DEFAULT_REPO = 'agy-computer-use';
+const DEFAULT_BRANCH = 'main';
+const CHECK_CACHE_TTL_MS = 10 * 60 * 1000;
+const MAX_TARBALL_BYTES = 24 * 1024 * 1024;
+const ALLOWED_GITHUB_HOSTS = new Set([
+  'raw.githubusercontent.com',
+  'api.github.com',
+  'github.com',
+  'codeload.github.com',
+]);
+const PRESERVE_LOCAL_FILES = new Set([
+  '.git',
+  'node_modules',
+  '.agy-market-receipt.json',
+  '.agy-install.json',
+]);
+
+export function parseSemver(raw) {
+  const clean = String(raw || '').trim().replace(/^v/i, '');
+  const m = clean.match(/^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/);
+  if (!m) return null;
+  return { major: Number(m[1]), minor: Number(m[2]), patch: Number(m[3]), raw: `${m[1]}.${m[2]}.${m[3]}` };
+}
+
+export function compareSemver(a, b) {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+  if (!pa || !pb) return 0;
+  if (pa.major !== pb.major) return pa.major > pb.major ? 1 : -1;
+  if (pa.minor !== pb.minor) return pa.minor > pb.minor ? 1 : -1;
+  if (pa.patch !== pb.patch) return pa.patch > pb.patch ? 1 : -1;
+  return 0;
+}
+
+export function parseGithubRepo(repoUrl) {
+  const raw = String(repoUrl || '').trim();
+  const m = raw.match(/github\.com[:/]([a-zA-Z0-9_.-]+)\/([a-zA-Z0-9_.-]+?)(?:\.git|\/|$)/i);
+  if (m) return { owner: m[1], repo: m[2] };
+  return { owner: DEFAULT_OWNER, repo: DEFAULT_REPO };
+}
+
+function assertAllowedGithubUrl(rawUrl) {
+  const parsed = new URL(rawUrl);
+  if (parsed.protocol !== 'https:' || !ALLOWED_GITHUB_HOSTS.has(parsed.hostname) || parsed.username || parsed.password) {
+    throw new Error(`Disallowed update URL host: ${parsed.hostname}`);
+  }
+  return parsed.toString();
+}
+
+function readLocalPackage(repoRoot) {
+  const pkgPath = join(repoRoot, 'package.json');
+  const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
+  const version = typeof pkg.version === 'string' && pkg.version.trim() ? pkg.version.trim() : '0.0.0';
+  const repoUrl = typeof pkg.repository === 'string' ? pkg.repository : pkg.repository?.url || '';
+  const { owner, repo } = parseGithubRepo(repoUrl);
+  return { version, owner, repo };
+}
+
+function resolveRealRoot(repoRoot) {
+  try {
+    return realpathSync(repoRoot);
+  } catch {
+    return resolve(repoRoot);
+  }
+}
+
+export function detectInstallMode(repoRoot = DEFAULT_REPO_ROOT) {
+  const realRoot = resolveRealRoot(repoRoot);
+  return existsSync(join(realRoot, '.git')) ? 'git' : 'tarball';
+}
+
+function inspectGitState(realRoot, execFn) {
+  try {
+    const sha = String(
+      execFn('git', ['rev-parse', '--short', 'HEAD'], {
+        cwd: realRoot,
+        timeout: 5_000,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }),
+    ).trim();
+    const porcelain = String(
+      execFn('git', ['status', '--porcelain'], {
+        cwd: realRoot,
+        timeout: 5_000,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }),
+    ).trim();
+    const branch = String(
+      execFn('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
+        cwd: realRoot,
+        timeout: 5_000,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }),
+    ).trim();
+    return {
+      available: true,
+      localSha: sha,
+      branch,
+      dirtyWorkingTree: porcelain.length > 0,
+    };
+  } catch {
+    return { available: false, localSha: '', branch: '', dirtyWorkingTree: false };
+  }
+}
+
+export function createPluginUpdater({
+  repoRoot = DEFAULT_REPO_ROOT,
+  branch = DEFAULT_BRANCH,
+  fetchFn = globalThis.fetch,
+  execFileSyncFn = execFileSync,
+  nowFn = () => Date.now(),
+} = {}) {
+  let cachedCheck = null;
+  let updateInFlight = false;
+
+  async function checkForUpdate({ force = false } = {}) {
+    const now = nowFn();
+    const realRoot = resolveRealRoot(repoRoot);
+    const local = readLocalPackage(realRoot);
+    const installMode = detectInstallMode(realRoot);
+
+    if (
+      !force &&
+      cachedCheck &&
+      cachedCheck.currentVersion === local.version &&
+      now - cachedCheck.checkedAt < CHECK_CACHE_TTL_MS
+    ) {
+      return { ...cachedCheck, cached: true };
+    }
+
+    const rawPkgUrl = assertAllowedGithubUrl(
+      `https://raw.githubusercontent.com/${local.owner}/${local.repo}/${branch}/package.json`,
+    );
+    const pkgRes = await fetchFn(rawPkgUrl, {
+      headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' },
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!pkgRes.ok) {
+      throw new Error(`Failed to fetch remote version (HTTP ${pkgRes.status})`);
+    }
+    const remotePkg = await pkgRes.json();
+    const latestVersion = parseSemver(remotePkg?.version)?.raw;
+    if (!latestVersion) {
+      throw new Error('Remote package.json does not contain a valid SemVer version');
+    }
+
+    // Best-effort commit metadata from GitHub API (never fail check on API rate limits).
+    let commitSha = '';
+    let commitMessage = '';
+    let publishedAt = '';
+    try {
+      const apiUrl = assertAllowedGithubUrl(
+        `https://api.github.com/repos/${local.owner}/${local.repo}/commits/${branch}`,
+      );
+      const apiRes = await fetchFn(apiUrl, {
+        headers: {
+          Accept: 'application/vnd.github+json',
+          'User-Agent': `${PLUGIN_ID}/${local.version}`,
+        },
+        signal: AbortSignal.timeout(5_000),
+      });
+      if (apiRes.ok) {
+        const commitData = await apiRes.json();
+        commitSha = String(commitData?.sha || '').slice(0, 7);
+        commitMessage = String(commitData?.commit?.message || '').split('\n')[0].trim().slice(0, 140);
+        publishedAt = String(commitData?.commit?.committer?.date || '');
+      }
+    } catch {
+      // Non-fatal metadata enrichment.
+    }
+
+    const gitInfo = installMode === 'git' ? inspectGitState(realRoot, execFileSyncFn) : null;
+    const hasUpdate = compareSemver(latestVersion, local.version) > 0;
+    const result = {
+      currentVersion: local.version,
+      latestVersion,
+      hasUpdate,
+      installMode,
+      dirtyWorkingTree: Boolean(gitInfo?.dirtyWorkingTree),
+      localSha: gitInfo?.localSha || '',
+      localBranch: gitInfo?.branch || '',
+      commitSha,
+      commitMessage,
+      publishedAt,
+      repoUrl: `https://github.com/${local.owner}/${local.repo}`,
+      commitsUrl: `https://github.com/${local.owner}/${local.repo}/commits/${branch}`,
+      checkedAt: now,
+      cached: false,
+    };
+
+    cachedCheck = result;
+    return { ...result };
+  }
+
+  async function applyTarballUpdate(realRoot, local) {
+    const tarballUrl = assertAllowedGithubUrl(
+      `https://codeload.github.com/${local.owner}/${local.repo}/tar.gz/refs/heads/${branch}`,
+    );
+    const res = await fetchFn(tarballUrl, {
+      headers: { 'User-Agent': `${PLUGIN_ID}/${local.version}` },
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!res.ok) {
+      throw new Error(`Failed to download update archive (HTTP ${res.status})`);
+    }
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length === 0 || buf.length > MAX_TARBALL_BYTES) {
+      throw new Error(`Invalid update archive size (${buf.length} bytes)`);
+    }
+
+    const stageDir = mkdtempSync(join(tmpdir(), 'agy-cu-update-'));
+    try {
+      const archivePath = join(stageDir, 'release.tar.gz');
+      const extractDir = join(stageDir, 'extract');
+      mkdirSync(extractDir, { recursive: true });
+      writeFileSync(archivePath, buf);
+
+      execFileSyncFn('tar', ['-xzf', archivePath, '-C', extractDir], {
+        timeout: 20_000,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+
+      const topDirs = readdirSync(extractDir, { withFileTypes: true }).filter((d) => d.isDirectory());
+      if (topDirs.length !== 1) {
+        throw new Error('Unexpected archive directory layout');
+      }
+      const extractedRoot = join(extractDir, topDirs[0].name);
+
+      // Verify manifest identity and SemVer before touching installed files.
+      const manifestPath = join(extractedRoot, 'plugin.json');
+      const pkgPath = join(extractedRoot, 'package.json');
+      if (!existsSync(manifestPath) || !existsSync(pkgPath)) {
+        throw new Error('Downloaded archive is missing plugin.json or package.json');
+      }
+      const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+      const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
+      if (manifest?.name !== PLUGIN_ID || !parseSemver(pkg?.version)) {
+        throw new Error('Downloaded archive failed plugin identity verification');
+      }
+
+      for (const entry of readdirSync(extractedRoot, { withFileTypes: true })) {
+        if (PRESERVE_LOCAL_FILES.has(entry.name)) continue;
+        const src = join(extractedRoot, entry.name);
+        const dest = join(realRoot, entry.name);
+        cpSync(src, dest, { recursive: true, force: true });
+      }
+
+      // Keep optional AGY Market receipt version in sync when present.
+      const receiptPath = join(realRoot, '.agy-market-receipt.json');
+      if (existsSync(receiptPath)) {
+        try {
+          const receipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
+          if (receipt && typeof receipt === 'object') {
+            receipt.version = pkg.version;
+            receipt.updatedAt = new Date().toISOString();
+            writeFileSync(receiptPath, `${JSON.stringify(receipt, null, 2)}\n`, 'utf8');
+          }
+        } catch {
+          // Non-fatal receipt update.
+        }
+      }
+
+      return pkg.version;
+    } finally {
+      rmSync(stageDir, { recursive: true, force: true });
+    }
+  }
+
+  async function applyUpdate() {
+    if (updateInFlight) {
+      throw new Error('An update is already in progress');
+    }
+    updateInFlight = true;
+    try {
+      const check = await checkForUpdate({ force: true });
+      const realRoot = resolveRealRoot(repoRoot);
+      const local = readLocalPackage(realRoot);
+
+      if (!check.hasUpdate) {
+        return {
+          updated: false,
+          alreadyLatest: true,
+          previousVersion: check.currentVersion,
+          newVersion: check.currentVersion,
+          installMode: check.installMode,
+        };
+      }
+
+      if (check.installMode === 'git') {
+        if (check.dirtyWorkingTree) {
+          const err = new Error(
+            'Local plugin directory has uncommitted changes; commit or stash them before auto-updating',
+          );
+          err.code = 'DIRTY_WORKTREE';
+          throw err;
+        }
+        execFileSyncFn('git', ['fetch', 'origin', branch], {
+          cwd: realRoot,
+          timeout: 25_000,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        execFileSyncFn('git', ['merge', '--ff-only', `origin/${branch}`], {
+          cwd: realRoot,
+          timeout: 15_000,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        const after = readLocalPackage(realRoot);
+        cachedCheck = null;
+        return {
+          updated: true,
+          alreadyLatest: false,
+          previousVersion: check.currentVersion,
+          newVersion: after.version,
+          installMode: 'git',
+          commitSha: check.commitSha,
+        };
+      }
+
+      const newVersion = await applyTarballUpdate(realRoot, local);
+      cachedCheck = null;
+      return {
+        updated: true,
+        alreadyLatest: false,
+        previousVersion: check.currentVersion,
+        newVersion,
+        installMode: 'tarball',
+        commitSha: check.commitSha,
+      };
+    } finally {
+      updateInFlight = false;
+    }
+  }
+
+  return {
+    checkForUpdate,
+    applyUpdate,
+  };
+}

@@ -174,11 +174,13 @@ export function createHostSidebarInjector({
   let pollTimer = null;
   let inFlight = null;
 
+  const resolvedPortFile = portFilePath || resolveDevToolsActivePortPath();
+  const initialPortInfo = readCdpPort(resolvedPortFile);
   const state = {
     enabled: isEnabled,
-    portFilePath: portFilePath || resolveDevToolsActivePortPath(),
-    portFileFound: false,
-    cdpPort: null,
+    portFilePath: resolvedPortFile,
+    portFileFound: Boolean(initialPortInfo),
+    cdpPort: initialPortInfo ? initialPortInfo.port : null,
     targetCount: 0,
     mounted: false,
     lastSyncAt: 0,
@@ -421,6 +423,42 @@ export function createHostSidebarInjector({
     return { opened };
   }
 
+  async function reloadHostTargets({ ignoreCache = true, timeoutMs = 3_000 } = {}) {
+    try {
+      const info = readCdpPort(state.portFilePath);
+      if (!info) return { refreshed: false, reloadedCount: 0, reason: 'no_cdp_port' };
+      const res = await fetchFn(`http://127.0.0.1:${info.port}/json/list`, {
+        signal: AbortSignal.timeout(Math.min(timeoutMs, 2_000)),
+      });
+      if (!res.ok) return { refreshed: false, reloadedCount: 0, reason: `cdp_http_${res.status}` };
+      const targets = await res.json();
+      const hubs = (Array.isArray(targets) ? targets : []).filter(isHubTarget);
+      if (hubs.length === 0) return { refreshed: false, reloadedCount: 0, reason: 'no_hub_target' };
+
+      let reloadedCount = 0;
+      for (const hub of hubs) {
+        let client = null;
+        try {
+          client = await connectFn(hub.webSocketDebuggerUrl, { timeoutMs: Math.min(timeoutMs, 2_000) });
+          await client.send('Page.reload', { ignoreCache: Boolean(ignoreCache) }, timeoutMs);
+          reloadedCount += 1;
+        } catch {
+          // Try next hub target if any.
+        } finally {
+          client?.close();
+        }
+      }
+      return {
+        refreshed: reloadedCount > 0,
+        reloadedCount,
+        via: 'cdp_page_reload',
+        reason: reloadedCount > 0 ? '' : 'reload_failed',
+      };
+    } catch {
+      return { refreshed: false, reloadedCount: 0, reason: 'cdp_error' };
+    }
+  }
+
   async function setEnabled(next) {
     isEnabled = Boolean(next);
     state.enabled = isEnabled;
@@ -463,6 +501,7 @@ export function createHostSidebarInjector({
     setEnabled,
     openSettingsInHost,
     openAuxPaneInHost,
+    reloadHostTargets,
     getHostContentBounds,
     getActiveConversationId,
     getStatus,

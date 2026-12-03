@@ -22,6 +22,7 @@ import {
   SESSION_LABEL,
 } from '../shared/constants.mjs';
 import { DEFAULT_SETTINGS, createSettingsStore, detectAntigravityHostLanguage } from '../shared/settings.mjs';
+import { createPluginUpdater } from '../shared/updater.mjs';
 import {
   ADMIN_PAGE_COOKIE,
   VIEWER_PAGE_COOKIE,
@@ -89,6 +90,8 @@ export async function createLivePaneServer(options = {}) {
   const discovery = options.discovery || new DiscoveryService(bridge);
   capture = options.capture || new FrameCaptureService(bridge);
   const popoutLauncher = options.launchPopout || launchPopoutWindow;
+  const pluginUpdater = options.pluginUpdater || createPluginUpdater();
+  const onUpdateApplied = typeof options.onUpdateApplied === 'function' ? options.onUpdateApplied : null;
   const auth = createAuthGuard({
     adminToken: options.adminToken,
     viewerToken: options.viewerToken,
@@ -647,6 +650,61 @@ export async function createLivePaneServer(options = {}) {
       const settingsUrl = `${actualOrigin}/settings?token=${encodeURIComponent(auth.adminToken)}`;
       const launch = popoutLauncher(settingsUrl, { width: 980, height: 700 });
       sendJson(res, 200, { ok: true, openedInHost: false, ...launch });
+      return;
+    }
+
+    if (pathname === '/api/host/reload') {
+      if (!hostInjector || typeof hostInjector.reloadHostTargets !== 'function') {
+        sendJson(res, 200, { ok: true, refreshed: false, reloadedCount: 0, reason: 'cdp_disabled' });
+        return;
+      }
+      const resReload = await hostInjector.reloadHostTargets({ ignoreCache: true });
+      sendJson(res, 200, { ok: true, ...resReload });
+      return;
+    }
+
+    if (pathname === '/api/update/check') {
+      const body = await readJsonBody(req);
+      const force = Boolean(body.force);
+      const checkRes = await pluginUpdater.checkForUpdate({ force });
+      sendJson(res, 200, { ok: true, ...checkRes });
+      return;
+    }
+
+    if (pathname === '/api/update/apply') {
+      const body = await readJsonBody(req);
+      const autoRefresh = body.autoRefresh !== false;
+      const applyRes = await pluginUpdater.applyUpdate();
+      const canReloadHost = Boolean(
+        applyRes.updated &&
+          autoRefresh &&
+          hostInjector &&
+          typeof hostInjector.reloadHostTargets === 'function' &&
+          hostInjector.getStatus?.().portFileFound !== false,
+      );
+      sendJson(res, 200, {
+        ok: true,
+        ...applyRes,
+        autoRefreshScheduled: Boolean(applyRes.updated && autoRefresh),
+        hostReloadCapable: canReloadHost,
+      });
+      if (applyRes.updated && autoRefresh) {
+        const timer = setTimeout(async () => {
+          try {
+            if (hostInjector && typeof hostInjector.reloadHostTargets === 'function') {
+              await hostInjector.reloadHostTargets({ ignoreCache: true });
+            }
+          } catch {
+            // Best-effort host refresh.
+          }
+          try {
+            onUpdateApplied?.(applyRes);
+          } catch {
+            // Ignore shutdown callback errors.
+          }
+        }, 500);
+        timer.unref?.();
+      }
       return;
     }
 

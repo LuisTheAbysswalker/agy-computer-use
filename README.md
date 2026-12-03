@@ -20,6 +20,58 @@
 
 ---
 
+## Visual Preview
+
+### Always-on-Top Floating PiP (macOS Native `NSPanel`, Per-Chat Isolated)
+
+<p align="center">
+  <img src="assets/screenshots/pip-en.png" alt="AGY Computer Use Floating PiP inside Antigravity (English)" width="100%" />
+</p>
+
+### Full-Width Settings & Diagnostics + Native Right Split Console
+
+<table>
+  <tr>
+    <td width="68%" align="center" valign="top">
+      <img src="assets/screenshots/settings-en.png" alt="AGY Computer Use Settings and Diagnostics (English)" width="100%" />
+      <br /><sub><b>Full-Width Settings &amp; Diagnostics</b> — Live KPIs, PiP controls, one-click update &amp; auto-refresh, macOS permissions</sub>
+    </td>
+    <td width="32%" align="center" valign="top">
+      <img src="assets/screenshots/auxpane-en.png" alt="AGY Computer Use Right Split Console (English)" width="100%" />
+      <br /><sub><b>Right Split Console</b> — Live JPEG stream, Virtual Display toggle &amp; monitorable window list</sub>
+    </td>
+  </tr>
+</table>
+
+### Visual MCP Tool Filtering (`-38%` to `-71%` Schema Size)
+
+<p align="center">
+  <img src="assets/screenshots/mcp-tools-en.png" alt="AGY Computer Use MCP Tool Profiles (English)" width="92%" />
+</p>
+
+<details>
+<summary><b>Preview Simplified Chinese UI (简体中文界面预览)</b></summary>
+<br />
+<p align="center">
+  <img src="assets/screenshots/pip-zh.png" alt="AGY Computer Use Floating PiP (Simplified Chinese)" width="100%" />
+</p>
+<table>
+  <tr>
+    <td width="68%" align="center" valign="top">
+      <img src="assets/screenshots/settings-zh.png" alt="AGY Computer Use Settings (Simplified Chinese)" width="100%" />
+    </td>
+    <td width="32%" align="center" valign="top">
+      <img src="assets/screenshots/auxpane-zh.png" alt="AGY Computer Use Right Split Console (Simplified Chinese)" width="100%" />
+    </td>
+  </tr>
+</table>
+<p align="center">
+  <img src="assets/screenshots/mcp-tools-zh.png" alt="AGY Computer Use MCP Tools (Simplified Chinese)" width="92%" />
+</p>
+</details>
+
+---
+
 ## Why AGY Computer Use?
 
 Raw `cua-driver` exposes **63 MCP tools (~212 KB of JSON schemas)** — including 12 browser tools that overlap with Antigravity's built-in `/browser` and Chrome DevTools plugin, deprecated endpoints, and cursor-animation knobs — and ships no built-in live preview UI inside Antigravity when operating background apps or macOS virtual displays (`agent_display`).
@@ -42,7 +94,7 @@ Raw `cua-driver` exposes **63 MCP tools (~212 KB of JSON schemas)** — includin
 ### 2. Automatic Always-on-Top Floating PiP (macOS, Codex-Style, ON by Default) (`src/pip/`)
 - **Native Non-Activating `NSPanel`**: Built directly with Swift + Cocoa + `WKWebView` (auto-compiled & hash-cached on first run) — zero Dock icon (`NSApplication.ActivationPolicy.accessory`), floats across all Spaces (`canJoinAllSpaces`), and **never steals keyboard/mouse focus**.
 - **Anchored Inside Antigravity's Main Content Area**: Defaults to `top-left` inside the conversation content area (clear of the left sidebar and titlebar), dynamically tracking window movement/resizing and multi-monitor coordinates, while remembering manually dragged positions.
-- **Exact Target Tracking & Idle Auto-Hide**: The bundled MCP proxy pushes non-blocking activity signals to the Sidecar — resolving `pid`, `window_id`, `element_token` snapshot handles, nested `run_steps`, and localized app names (e.g. `Calculator` ↔ `计算器`) — so the floating PiP immediately locks onto the active background app, adapts to portrait/landscape aspect ratios, and fades away after configurable idle seconds (default `8s`).
+- **Exact Target Tracking, Multi-Chat Isolation & Idle Auto-Hide**: The bundled MCP proxy pushes paired in-flight (`start`/`finish`) activity signals to the Sidecar — resolving `pid`, `window_id`, `element_token` snapshot handles, nested `run_steps`, localized app aliases (`Calculator` ↔ `计算器`), and deterministic per-conversation attribution (explicit `conversation_id` + local transcript fallback) — so switching Antigravity chats cleanly isolates each conversation's PiP with zero flicker or cross-talk.
 - **Cross-Platform Automatic Fallback**: On Windows/Linux (or macOS without Swift CLI tools), native PiP automatically falls back to expanding Antigravity's Right Split Console (once per task run, or standalone HD browser window if CDP is unavailable).
 
 ### 3. Native Right Split Console & Dual-Layer HD View (`sidecars/live_pane` + `src/sidecar/`)
@@ -50,8 +102,9 @@ Raw `cua-driver` exposes **63 MCP tools (~212 KB of JSON schemas)** — includin
 - **Zero-Interference Fast Streaming**: Streams over a single persistent `cua-driver mcp` bridge using `display_only: true, include_accessibility_tree: false` in JPEG (`q=82`, **3.5×–4.3× smaller** than PNG) with single-flight + 40 ms micro-cache coalescing, SHA-1 ETag `304` deduplication, `max_image_dimension` `1600px` HD zoom, and on-demand lossless **PNG** snapshots.
 - **Read-Only Standalone HD Pop-out (`⤢`)**: Launches a chromeless monitor window scoped with a read-only `viewerToken` (scrubbed from browser history, backed by `HttpOnly; SameSite=Strict` reload cookies while APIs strictly enforce header tokens).
 
-### 4. Native Left-Sidebar Settings & Diagnostics Page (`src/cdp/` + `/settings`)
+### 4. Native Left-Sidebar Settings, Diagnostics & One-Click Auto-Update (`src/cdp/` + `/settings`)
 - **Single-Column Native Settings Canvas**: When Antigravity runs with `--remote-debugging-port` (sharing local `DevToolsActivePort` cleanly alongside other plugins via plugin-agnostic structural CSS with zero React/router patching), a monochrome **Computer Use** entry mounts in Antigravity's left sidebar and opens a clean centered Settings & Diagnostics canvas with real-time bilingual (`zh-CN` / `en`) auto-sync.
+- **Built-In Update Checker & Auto-Refresh**: Checks GitHub for newer releases right inside Settings (supports both `git clone` fast-forward pulls with dirty-worktree protection and tarball/AGY-Market installs), applies updates safely, and automatically reloads Antigravity via CDP + respawns the Sidecar cleanly.
 - **Graceful Fallback**: Even without a CDP debug port, clicking the **`⚙`** icon in the Right Split Console opens the exact same Settings page cleanly in a standalone window.
 - **Shared Atomic Config (`settings.json`)**: Stored at `~/.gemini/antigravity/plugin_data/agy-computer-use/settings.json` and hot-read by **both** the Sidecar and the MCP proxy — visually switch tool profiles (`minimal` / `desktop` / `full`), toggle any of the 63 individual tools, configure Floating PiP & FPS/JPEG quality, preset macOS virtual displays, toggle `cua-driver` telemetry, launch macOS permission grants, or copy full diagnostics JSON.
 

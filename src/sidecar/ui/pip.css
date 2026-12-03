@@ -78,7 +78,7 @@ body {
   position: absolute;
   top: 9px;
   left: 9px;
-  max-width: calc(100% - 140px);
+  max-width: calc(100% - 20px);
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -94,7 +94,12 @@ body {
   color: #f8fafc;
   pointer-events: none;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
-  transition: opacity 0.16s ease;
+  transition: opacity 0.16s ease, max-width 0.16s ease;
+}
+
+.pip-shell:hover .pip-badge,
+.pip-shell.expanded .pip-badge {
+  max-width: calc(100% - 144px);
 }
 
 .pip-dot {
