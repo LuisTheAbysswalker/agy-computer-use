@@ -1,0 +1,730 @@
+// Admin-scoped POST control route handlers for AGY Computer Use Sidecar (`src/sidecar/routes-control.mjs`).
+
+import { execFile, spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import { CuaError, extractStructuredContent } from '../cua/bridge.mjs';
+import {
+  DEFAULT_EXPANDED_DIMENSION,
+  DEFAULT_VIRTUAL_DISPLAY,
+  PLUGIN_VERSION,
+  SESSION_LABEL,
+} from '../shared/constants.mjs';
+import { readJsonBody, sendJson } from './http-utils.mjs';
+
+const execFileAsync = promisify(execFile);
+
+export function resolveMacAppBundlePath(kind, bridgeStatus = null) {
+  const home = homedir();
+  const candidates = [];
+  if (kind === 'cua') {
+    const binPath = String(bridgeStatus?.binaryPath || '');
+    const appIdx = binPath.indexOf('.app/');
+    if (appIdx > 0) candidates.push(binPath.slice(0, appIdx + 4));
+    candidates.push('/Applications/CuaDriver.app', join(home, 'Applications', 'CuaDriver.app'));
+  } else if (kind === 'antigravity') {
+    const execPath = String(process.execPath || '');
+    const appIdx = execPath.indexOf('.app/');
+    if (appIdx > 0) candidates.push(execPath.slice(0, appIdx + 4));
+    candidates.push('/Applications/Antigravity.app', join(home, 'Applications', 'Antigravity.app'));
+  }
+  for (const p of candidates) {
+    if (p && existsSync(p)) return p;
+  }
+  return candidates[0] || '';
+}
+
+export function computeVirtualDisplayFrame(win, targetDisplay) {
+  const pad = 40;
+  const maxW = Math.max(320, targetDisplay.width - pad * 2);
+  const maxH = Math.max(240, targetDisplay.height - pad * 2);
+  const width = win ? Math.min(Math.max(win.bounds.width, 360), maxW) : Math.min(960, maxW);
+  const height = win ? Math.min(Math.max(win.bounds.height, 300), maxH) : Math.min(680, maxH);
+  const x = Math.round(targetDisplay.x + (targetDisplay.width - width) / 2);
+  const y = Math.round(targetDisplay.y + (targetDisplay.height - height) / 2);
+  return { x, y, width, height };
+}
+
+export function computeMainDisplayFrame(win, screenSize) {
+  const screenW = Math.max(800, Number(screenSize?.width || 1440));
+  const screenH = Math.max(600, Number(screenSize?.height || 900));
+  const padX = 64;
+  const padTop = 72;
+  const maxW = Math.max(360, screenW - padX * 2);
+  const maxH = Math.max(300, screenH - padTop - 64);
+  const width = win ? Math.min(Math.max(win.bounds.width, 360), maxW) : Math.min(960, maxW);
+  const height = win ? Math.min(Math.max(win.bounds.height, 300), maxH) : Math.min(680, maxH);
+  const x = Math.round((screenW - width) / 2);
+  const y = Math.round(padTop + Math.max(0, (screenH - padTop - 64 - height) / 2));
+  return { x, y, width, height };
+}
+
+async function defaultCopyPngToClipboard(pngBuffer) {
+  if (process.platform !== 'darwin') {
+    throw new CuaError('UNSUPPORTED_PLATFORM', 'Server-side clipboard PNG copy is supported on macOS only');
+  }
+  const stageDir = mkdtempSync(join(tmpdir(), 'agy-cu-clip-'));
+  const imgPath = join(stageDir, 'snapshot.png');
+  try {
+    writeFileSync(imgPath, pngBuffer, { mode: 0o600 });
+    await execFileAsync(
+      'osascript',
+      ['-e', 'on run argv', '-e', 'set the clipboard to (read POSIX file (item 1 of argv) as «class PNGf»)', '-e', 'end run', imgPath],
+      { timeout: 4_000 },
+    );
+    return { copied: true, bytes: pngBuffer.length };
+  } finally {
+    rmSync(stageDir, { recursive: true, force: true });
+  }
+}
+
+export function createControlRouteHandler({
+  options = {},
+  bridge,
+  discovery,
+  capture,
+  settingsStore,
+  auth,
+  hostInjector,
+  pipManager,
+  popoutLauncher,
+  pluginUpdater,
+  updateCoordinator,
+  ownedDisplayIds,
+  getActualOrigin,
+  getPipStatus,
+  clearToolsCatalogCache,
+  onUpdateApplied,
+  onReloadRequested,
+}) {
+  const copyPngToClipboard =
+    typeof options.copyPngToClipboard === 'function' ? options.copyPngToClipboard : defaultCopyPngToClipboard;
+
+  return async function handleMutatingApi(req, res, pathname) {
+    if (pathname === '/api/display/create') {
+      if (process.platform !== 'darwin' && !options.allowNonMacDisplay) {
+        sendJson(res, 400, {
+          ok: false,
+          code: 'UNSUPPORTED_PLATFORM',
+          error: 'Virtual displays (agent_display) are supported on macOS only',
+        });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const width = Math.max(800, Math.min(2560, Math.round(Number(body.width) || DEFAULT_VIRTUAL_DISPLAY.width)));
+      const height = Math.max(600, Math.min(1600, Math.round(Number(body.height) || DEFAULT_VIRTUAL_DISPLAY.height)));
+      const name = String(body.name || DEFAULT_VIRTUAL_DISPLAY.name).slice(0, 64);
+
+      const resTool = await bridge.callTool('agent_display', {
+        action: 'create',
+        session: SESSION_LABEL,
+        width,
+        height,
+        name,
+      });
+      const data = extractStructuredContent(resTool) || {};
+      const displayId = Number(data.display_id);
+      if (Number.isInteger(displayId) && displayId > 0) ownedDisplayIds.add(displayId);
+      discovery.invalidate();
+      sendJson(res, 200, {
+        ok: true,
+        display: {
+          displayId,
+          name,
+          x: Number(data.x || 0),
+          y: Number(data.y || 0),
+          width: Number(data.width || width),
+          height: Number(data.height || height),
+        },
+      });
+      return;
+    }
+
+    if (pathname === '/api/display/remove') {
+      const body = await readJsonBody(req);
+      const displayId = Number(body.displayId ?? body.display_id);
+      if (!Number.isInteger(displayId) || displayId <= 0) {
+        throw new CuaError('INVALID_ARGUMENT', 'displayId must be a positive integer');
+      }
+      await bridge.callTool('agent_display', {
+        action: 'remove',
+        display_id: displayId,
+        session: SESSION_LABEL,
+      });
+      ownedDisplayIds.delete(displayId);
+      discovery.invalidate();
+      sendJson(res, 200, { ok: true, removedDisplayId: displayId });
+      return;
+    }
+
+    if (pathname === '/api/window/move-to-display') {
+      const body = await readJsonBody(req);
+      const pid = Number(body.pid);
+      const windowId = Number(body.windowId ?? body.window_id);
+      if (!Number.isInteger(pid) || pid <= 0 || !Number.isInteger(windowId) || windowId <= 0) {
+        throw new CuaError('INVALID_TARGET', 'pid and windowId must be positive integers');
+      }
+
+      const rawDisplayId = body.displayId ?? body.display_id;
+      const hasExplicitDisplayId =
+        rawDisplayId !== undefined && rawDisplayId !== null && rawDisplayId !== '';
+      let requestedDisplayId = null;
+      if (hasExplicitDisplayId) {
+        requestedDisplayId = Number(rawDisplayId);
+        if (!Number.isInteger(requestedDisplayId) || requestedDisplayId <= 0) {
+          throw new CuaError('INVALID_ARGUMENT', 'displayId must be a positive integer');
+        }
+      }
+
+      const snap = await discovery.getSnapshot({ force: true });
+      const targetDisplay = requestedDisplayId !== null
+        ? snap.displays.find((d) => d.displayId === requestedDisplayId)
+        : snap.displays[0];
+      if (!targetDisplay) {
+        sendJson(res, 404, {
+          ok: false,
+          code: 'NO_VIRTUAL_DISPLAY',
+          error: 'No active virtual display found; create one first',
+        });
+        return;
+      }
+
+      const win = snap.windows.find((w) => w.pid === pid && w.windowId === windowId);
+      const frame = computeVirtualDisplayFrame(win, targetDisplay);
+
+      const moveRes = await bridge.callTool('set_window_frame', {
+        pid,
+        window_id: windowId,
+        x: frame.x,
+        y: frame.y,
+        width: frame.width,
+        height: frame.height,
+        session: SESSION_LABEL,
+      });
+      discovery.invalidate();
+      capture.clearCache();
+      sendJson(res, 200, {
+        ok: true,
+        frame,
+        result: extractStructuredContent(moveRes),
+      });
+      return;
+    }
+
+    if (pathname === '/api/window/move-to-main') {
+      const body = await readJsonBody(req);
+      const pid = Number(body.pid);
+      const windowId = Number(body.windowId ?? body.window_id);
+      if (!Number.isInteger(pid) || pid <= 0 || !Number.isInteger(windowId) || windowId <= 0) {
+        throw new CuaError('INVALID_TARGET', 'pid and windowId must be positive integers');
+      }
+      const [snap, screenRes] = await Promise.all([
+        discovery.getSnapshot({ force: true }),
+        bridge.callTool('get_screen_size', {}).catch(() => null),
+      ]);
+      const screenSize = extractStructuredContent(screenRes) || { width: 1440, height: 900 };
+      const win = snap.windows.find((w) => w.pid === pid && w.windowId === windowId);
+      const frame = computeMainDisplayFrame(win, screenSize);
+
+      const moveRes = await bridge.callTool('set_window_frame', {
+        pid,
+        window_id: windowId,
+        x: frame.x,
+        y: frame.y,
+        width: frame.width,
+        height: frame.height,
+        session: SESSION_LABEL,
+      });
+      if (body.focus !== false) {
+        await bridge.callTool('bring_to_front', { pid, window_id: windowId, session: SESSION_LABEL }).catch(() => {});
+      }
+      discovery.invalidate();
+      capture.clearCache();
+      sendJson(res, 200, {
+        ok: true,
+        frame,
+        result: extractStructuredContent(moveRes),
+      });
+      return;
+    }
+
+    if (pathname === '/api/window/bring-to-front') {
+      const body = await readJsonBody(req);
+      const pid = Number(body.pid);
+      if (!Number.isInteger(pid) || pid <= 0) {
+        throw new CuaError('INVALID_TARGET', 'pid must be a positive integer');
+      }
+      const args = { pid, session: SESSION_LABEL };
+      const rawWid = body.windowId ?? body.window_id;
+      if (rawWid !== undefined && rawWid !== null && rawWid !== '') {
+        const wid = Number(rawWid);
+        if (!Number.isInteger(wid) || wid <= 0) {
+          throw new CuaError('INVALID_TARGET', 'windowId must be a positive integer');
+        }
+        args.window_id = wid;
+      }
+      const frontRes = await bridge.callTool('bring_to_front', args);
+      discovery.invalidate();
+      sendJson(res, 200, { ok: true, result: extractStructuredContent(frontRes) });
+      return;
+    }
+
+    if (pathname === '/api/snapshot/copy') {
+      const body = await readJsonBody(req);
+      const pid = Number(body.pid);
+      const windowId = Number(body.windowId ?? body.window_id);
+      if (!Number.isInteger(pid) || pid <= 0 || !Number.isInteger(windowId) || windowId <= 0) {
+        throw new CuaError('INVALID_TARGET', 'pid and windowId must be positive integers');
+      }
+      const dim = Number(body.dim) || settingsStore.get().expandedDimension || DEFAULT_EXPANDED_DIMENSION;
+      const frame = await capture.capture({
+        pid,
+        windowId,
+        maxDimension: dim,
+        format: 'png',
+        bypassMicroCache: true,
+      });
+      const copyRes = await copyPngToClipboard(frame.buffer);
+      sendJson(res, 200, {
+        ok: true,
+        width: frame.width,
+        height: frame.height,
+        format: frame.format,
+        ...copyRes,
+      });
+      return;
+    }
+
+    if (pathname === '/api/revoke') {
+      const result = await bridge.revokeAll();
+      discovery.invalidate();
+      capture.clearCache();
+      sendJson(res, 200, { ok: true, ...result });
+      return;
+    }
+
+    if (pathname === '/api/popout') {
+      const body = await readJsonBody(req);
+      const rawPid = Number(body.pid);
+      const rawWid = Number(body.windowId ?? body.window_id);
+      const qs = new URLSearchParams({ viewerToken: auth.viewerToken });
+      if (Number.isInteger(rawPid) && rawPid > 0) qs.set('pid', String(rawPid));
+      if (Number.isInteger(rawWid) && rawWid > 0) qs.set('window_id', String(rawWid));
+      const viewerUrl = `${getActualOrigin()}/viewer?${qs.toString()}`;
+      const launch = popoutLauncher(viewerUrl);
+      sendJson(res, 200, { ok: true, ...launch });
+      return;
+    }
+
+    if (pathname === '/api/settings') {
+      const body = await readJsonBody(req);
+      const prev = settingsStore.get();
+      const next = settingsStore.update(body);
+      if (prev.customDriverPath !== next.customDriverPath && typeof bridge.setCustomBinaryPath === 'function') {
+        bridge.setCustomBinaryPath(next.customDriverPath);
+        discovery.invalidate();
+        capture.clearCache();
+        clearToolsCatalogCache();
+      }
+      if (prev.leftSidebarEntry !== next.leftSidebarEntry && hostInjector) {
+        await hostInjector.setEnabled(next.leftSidebarEntry);
+      }
+      if (pipManager && prev.pipOnlyWhenHostActive !== next.pipOnlyWhenHostActive) {
+        pipManager.syncConfig?.();
+      }
+      if (
+        pipManager &&
+        pipManager.getStatus().visible &&
+        (prev.pipCorner !== next.pipCorner ||
+          prev.pipSize !== next.pipSize ||
+          prev.defaultFps !== next.defaultFps ||
+          prev.pipOnlyWhenHostActive !== next.pipOnlyWhenHostActive)
+      ) {
+        await pipManager.show({ manual: false });
+      }
+      if (prev.autoCheckUpdates !== next.autoCheckUpdates) {
+        if (next.autoCheckUpdates) {
+          void updateCoordinator.runBackgroundUpdateCheck();
+        } else {
+          updateCoordinator.clearIdleHotUpdateTimer();
+        }
+      }
+      if (prev.autoInstallUpdates !== next.autoInstallUpdates) {
+        if (next.autoInstallUpdates) {
+          void updateCoordinator.maybeAutoInstallUpdate();
+        } else {
+          updateCoordinator.clearIdleHotUpdateTimer();
+        }
+      }
+      sendJson(res, 200, { ok: true, settings: next, pip: getPipStatus() });
+      return;
+    }
+
+    if (pathname === '/api/settings/reset') {
+      const next = settingsStore.reset();
+      if (typeof bridge.setCustomBinaryPath === 'function') {
+        bridge.setCustomBinaryPath(next.customDriverPath);
+      }
+      if (hostInjector) {
+        await hostInjector.setEnabled(next.leftSidebarEntry);
+      }
+      pipManager?.syncConfig?.();
+      updateCoordinator.clearIdleHotUpdateTimer();
+      discovery.invalidate();
+      sendJson(res, 200, { ok: true, settings: next, pip: getPipStatus() });
+      return;
+    }
+
+    if (pathname === '/api/pip/show') {
+      const body = await readJsonBody(req);
+      const pid = Number(body.pid);
+      const windowId = Number(body.windowId ?? body.window_id);
+      const appName = typeof body.appName === 'string' ? body.appName : typeof body.app === 'string' ? body.app : '';
+      const manual = body.manual !== false;
+      if (!pipManager) {
+        sendJson(res, 200, { ok: true, shown: false, reason: 'pip_disabled', pip: getPipStatus() });
+        return;
+      }
+      const result = await pipManager.show({
+        pid: Number.isInteger(pid) && pid > 0 ? pid : null,
+        windowId: Number.isInteger(windowId) && windowId > 0 ? windowId : null,
+        appName,
+        manual,
+      });
+      sendJson(res, 200, { ok: true, ...result, pip: getPipStatus() });
+      return;
+    }
+
+    if (pathname === '/api/pip/hide') {
+      const body = await readJsonBody(req);
+      const userDismissed = Boolean(body.userDismissed);
+      const result = pipManager ? pipManager.hide({ userDismissed }) : { hidden: true };
+      sendJson(res, 200, { ok: true, ...result, pip: getPipStatus() });
+      return;
+    }
+
+    if (pathname === '/api/pip/pin') {
+      const body = await readJsonBody(req);
+      if (!pipManager || typeof pipManager.setPinned !== 'function') {
+        sendJson(res, 200, { ok: true, pinned: false, pip: getPipStatus() });
+        return;
+      }
+      const currentPinned = Boolean(pipManager.getStatus().pinned);
+      const nextPinned = typeof body.pinned === 'boolean' ? body.pinned : !currentPinned;
+      const result = pipManager.setPinned(nextPinned);
+      sendJson(res, 200, { ok: true, ...result, pip: getPipStatus() });
+      return;
+    }
+
+    if (pathname === '/api/pip/toggle') {
+      const body = await readJsonBody(req);
+      if (!pipManager) {
+        sendJson(res, 200, { ok: true, visible: false, reason: 'pip_disabled', pip: getPipStatus() });
+        return;
+      }
+      if (pipManager.getStatus().visible) {
+        const result = pipManager.hide({ userDismissed: true });
+        sendJson(res, 200, { ok: true, ...result, visible: false, pip: getPipStatus() });
+        return;
+      }
+      const pid = Number(body.pid);
+      const windowId = Number(body.windowId ?? body.window_id);
+      const result = await pipManager.show({
+        pid: Number.isInteger(pid) && pid > 0 ? pid : null,
+        windowId: Number.isInteger(windowId) && windowId > 0 ? windowId : null,
+        manual: true,
+      });
+      sendJson(res, 200, { ok: true, ...result, visible: Boolean(result.shown), pip: getPipStatus() });
+      return;
+    }
+
+    if (pathname === '/api/pip/activity') {
+      const body = await readJsonBody(req);
+      if (!pipManager) {
+        sendJson(res, 200, { ok: true, autoPopped: false, reason: 'pip_disabled', pip: getPipStatus() });
+        return;
+      }
+      const pid = Number(body.pid);
+      const windowId = Number(body.windowId ?? body.window_id);
+      const result = await pipManager.reportActivity({
+        pid: Number.isInteger(pid) && pid > 0 ? pid : null,
+        windowId: Number.isInteger(windowId) && windowId > 0 ? windowId : null,
+        app: typeof body.app === 'string' ? body.app : '',
+        tool: typeof body.tool === 'string' ? body.tool : '',
+        session: typeof body.session === 'string' ? body.session : '',
+        conversationId: typeof body.conversationId === 'string' ? body.conversationId : '',
+        phase: typeof body.phase === 'string' ? body.phase : 'instant',
+        ended: Boolean(body.ended),
+        source: body.source === 'passive' ? 'passive' : 'mcp',
+      });
+      sendJson(res, 200, { ok: true, ...result, pip: getPipStatus() });
+      return;
+    }
+
+    if (pathname === '/api/activity/clear') {
+      const cleared = pipManager?.clearActivityLog?.() || { cleared: true };
+      sendJson(res, 200, { ok: true, ...cleared });
+      return;
+    }
+
+    if (pathname === '/api/diagnostics/doctor') {
+      if (typeof bridge.runCli !== 'function') {
+        throw new CuaError('UNSUPPORTED', 'CLI runner unavailable');
+      }
+      const out = await bridge.runCli(['doctor'], { timeoutMs: 8_000 });
+      sendJson(res, 200, {
+        ok: true,
+        stdout: out.stdout || '',
+        stderr: out.stderr || '',
+        ranAt: Date.now(),
+      });
+      return;
+    }
+
+    if (pathname === '/api/host/context') {
+      const body = await readJsonBody(req);
+      const convId =
+        body.conversationId === null || body.conversationId === undefined
+          ? ''
+          : String(body.conversationId).trim().slice(0, 128);
+      const resCtx =
+        pipManager && typeof pipManager.setActiveConversation === 'function'
+          ? await pipManager.setActiveConversation(convId)
+          : { changed: false, conversationId: convId };
+      sendJson(res, 200, { ok: true, ...resCtx, pip: getPipStatus() });
+      return;
+    }
+
+    if (pathname === '/api/telemetry') {
+      const body = await readJsonBody(req);
+      if (typeof body.enabled !== 'boolean') {
+        throw new CuaError('INVALID_ARGUMENT', 'enabled must be a boolean');
+      }
+      if (typeof bridge.runCli !== 'function') {
+        throw new CuaError('UNSUPPORTED', 'CLI runner unavailable');
+      }
+      const resCli = await bridge.runCli(['telemetry', body.enabled ? 'enable' : 'disable']);
+      sendJson(res, 200, { ok: true, enabled: body.enabled, output: resCli.stdout });
+      return;
+    }
+
+    if (pathname === '/api/permissions/grant') {
+      if (process.platform !== 'darwin' && !options.allowNonMacDisplay) {
+        sendJson(res, 400, {
+          ok: false,
+          code: 'UNSUPPORTED_PLATFORM',
+          error: 'Permissions grant guide is macOS only',
+        });
+        return;
+      }
+      if (typeof bridge.launchPermissionsGrant !== 'function') {
+        throw new CuaError('UNSUPPORTED', 'Permission grant launcher unavailable');
+      }
+      const resLaunch = bridge.launchPermissionsGrant();
+      sendJson(res, 200, { ok: true, ...resLaunch });
+      return;
+    }
+
+    if (pathname === '/api/permissions/open' || pathname === '/api/permissions/screen-recording') {
+      if (process.platform !== 'darwin' && !options.allowNonMacDisplay) {
+        sendJson(res, 400, {
+          ok: false,
+          code: 'UNSUPPORTED_PLATFORM',
+          error: 'macOS privacy settings are macOS only',
+        });
+        return;
+      }
+      const body = pathname === '/api/permissions/screen-recording' ? { target: 'antigravity_screen_recording' } : await readJsonBody(req);
+      const target = String(body.target || '').trim();
+      const DEEP_LINKS = {
+        accessibility: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
+        screen_recording: 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture',
+        antigravity_screen_recording:
+          'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture',
+      };
+      const isReveal = target === 'reveal_cua_app' || target === 'reveal_antigravity_app';
+      if (!(target in DEEP_LINKS) && !isReveal) {
+        sendJson(res, 400, { ok: false, code: 'INVALID_TARGET', error: 'Unknown permission target' });
+        return;
+      }
+      if (typeof options.openPermissionTarget === 'function') {
+        const customRes = await options.openPermissionTarget(target);
+        sendJson(res, 200, { ok: true, target, ...customRes });
+        return;
+      }
+      if (target in DEEP_LINKS) {
+        let requested = false;
+        if (target === 'antigravity_screen_recording') {
+          try {
+            requested = Boolean(pipManager?.requestNativeScreenCaptureAccess?.()?.requested);
+          } catch {
+            // Best-effort TCC registration before opening System Settings.
+          }
+        }
+        const child = spawn('open', [DEEP_LINKS[target]], { detached: true, stdio: 'ignore' });
+        child.unref?.();
+        sendJson(res, 200, { ok: true, opened: true, target, requested });
+        return;
+      }
+      if (isReveal) {
+        const appPath = resolveMacAppBundlePath(
+          target === 'reveal_cua_app' ? 'cua' : 'antigravity',
+          bridge.getStatus(),
+        );
+        if (!appPath || !existsSync(appPath)) {
+          sendJson(res, 404, {
+            ok: false,
+            code: 'APP_NOT_FOUND',
+            error: `Application bundle not found (${appPath || target})`,
+          });
+          return;
+        }
+        const child = spawn('open', ['-R', appPath], { detached: true, stdio: 'ignore' });
+        child.unref?.();
+        sendJson(res, 200, { ok: true, revealed: true, target, path: appPath });
+        return;
+      }
+      return;
+    }
+
+    if (pathname === '/api/host/open-repo') {
+      const repoUrl = 'https://github.com/LuisTheAbysswalker/agy-computer-use';
+      if (typeof options.openExternalUrl === 'function') {
+        await options.openExternalUrl(repoUrl);
+      } else {
+        const cmd =
+          process.platform === 'darwin'
+            ? ['open', [repoUrl]]
+            : process.platform === 'win32'
+              ? ['cmd', ['/c', 'start', '', repoUrl]]
+              : ['xdg-open', [repoUrl]];
+        const child = spawn(cmd[0], cmd[1], { detached: true, stdio: 'ignore' });
+        child.unref?.();
+      }
+      sendJson(res, 200, { ok: true, opened: true, url: repoUrl });
+      return;
+    }
+
+    if (pathname === '/api/host/open-settings') {
+      if (hostInjector) {
+        const resOpen = await hostInjector.openSettingsInHost();
+        if (resOpen.opened) {
+          sendJson(res, 200, { ok: true, openedInHost: true });
+          return;
+        }
+      }
+      const settingsUrl = `${getActualOrigin()}/settings?token=${encodeURIComponent(auth.adminToken)}`;
+      const launch = popoutLauncher(settingsUrl, { width: 980, height: 700 });
+      sendJson(res, 200, { ok: true, openedInHost: false, ...launch });
+      return;
+    }
+
+    if (pathname === '/api/host/reload') {
+      if (!hostInjector || typeof hostInjector.reloadHostTargets !== 'function') {
+        sendJson(res, 200, { ok: true, refreshed: false, reloadedCount: 0, reason: 'cdp_disabled' });
+        return;
+      }
+      const resReload = await hostInjector.reloadHostTargets({ ignoreCache: true });
+      sendJson(res, 200, { ok: true, ...resReload });
+      return;
+    }
+
+    if (pathname === '/api/plugin/reload') {
+      const body = await readJsonBody(req);
+      const reloadHost = body.reloadHost !== false;
+      discovery.invalidate();
+      capture.clearCache();
+      clearToolsCatalogCache();
+      try {
+        pipManager?.hide?.({ userDismissed: false });
+      } catch {
+        // Best-effort PiP reset before reload.
+      }
+      const hostReloadCapable = Boolean(
+        reloadHost &&
+          hostInjector &&
+          typeof hostInjector.reloadHostTargets === 'function' &&
+          hostInjector.getStatus?.().portFileFound !== false,
+      );
+      sendJson(res, 200, {
+        ok: true,
+        reloading: true,
+        hostReloadCapable,
+        sidecarRestartScheduled: Boolean(onReloadRequested),
+      });
+      const timer = setTimeout(async () => {
+        try {
+          if (reloadHost && hostInjector && typeof hostInjector.reloadHostTargets === 'function') {
+            await hostInjector.reloadHostTargets({ ignoreCache: true });
+          }
+        } catch {
+          // Best-effort host refresh.
+        }
+        try {
+          onReloadRequested?.({ reason: 'manual_reload' });
+        } catch {
+          // Ignore shutdown callback errors.
+        }
+      }, 400);
+      timer.unref?.();
+      return;
+    }
+
+    if (pathname === '/api/update/check') {
+      const body = await readJsonBody(req);
+      const force = Boolean(body.force);
+      const checkRes = await pluginUpdater.checkForUpdate({ force });
+      updateCoordinator.publishUpdateNotice(checkRes);
+      sendJson(res, 200, { ok: true, ...checkRes });
+      return;
+    }
+
+    if (pathname === '/api/update/apply') {
+      const body = await readJsonBody(req);
+      const autoRefresh = body.autoRefresh !== false;
+      const applyRes = await pluginUpdater.applyUpdate();
+      if (applyRes.updated || applyRes.alreadyLatest) {
+        updateCoordinator.publishUpdateNotice({
+          hasUpdate: false,
+          latestVersion: applyRes.newVersion || PLUGIN_VERSION,
+          currentVersion: applyRes.newVersion || PLUGIN_VERSION,
+        });
+      }
+      const canReloadHost = Boolean(
+        applyRes.updated &&
+          autoRefresh &&
+          hostInjector &&
+          typeof hostInjector.reloadHostTargets === 'function' &&
+          hostInjector.getStatus?.().portFileFound !== false,
+      );
+      sendJson(res, 200, {
+        ok: true,
+        ...applyRes,
+        autoRefreshScheduled: Boolean(applyRes.updated && autoRefresh),
+        hostReloadCapable: canReloadHost,
+      });
+      if (applyRes.updated && autoRefresh) {
+        const timer = setTimeout(async () => {
+          try {
+            if (hostInjector && typeof hostInjector.reloadHostTargets === 'function') {
+              await hostInjector.reloadHostTargets({ ignoreCache: true });
+            }
+          } catch {
+            // Best-effort host refresh.
+          }
+          try {
+            onUpdateApplied?.(applyRes);
+          } catch {
+            // Ignore shutdown callback errors.
+          }
+        }, 500);
+        timer.unref?.();
+      }
+      return;
+    }
+
+    sendJson(res, 404, { ok: false, error: 'Not found' });
+  };
+}

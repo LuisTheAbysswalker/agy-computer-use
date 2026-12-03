@@ -148,21 +148,40 @@ export function analyzeTargets({
 export class DiscoveryService {
   #bridge;
   #cacheTtlMs;
+  #permissionsTtlMs;
+  #sessionsTtlMs;
   #cached = null;
   #cachedAt = 0;
+  #cachedPermissions = null;
+  #cachedPermissionsAt = 0;
+  #cachedSessions = null;
+  #cachedSessionsAt = 0;
   #inFlight = null;
   #inFlightGen = 0;
   #generation = 0;
 
-  constructor(bridge, { cacheTtlMs = STATE_CACHE_TTL_MS } = {}) {
+  constructor(
+    bridge,
+    {
+      cacheTtlMs = STATE_CACHE_TTL_MS,
+      permissionsTtlMs = 15_000,
+      sessionsTtlMs = 3_000,
+    } = {},
+  ) {
     this.#bridge = bridge;
     this.#cacheTtlMs = cacheTtlMs;
+    this.#permissionsTtlMs = permissionsTtlMs;
+    this.#sessionsTtlMs = sessionsTtlMs;
   }
 
   invalidate() {
     this.#generation += 1;
     this.#cached = null;
     this.#cachedAt = 0;
+    this.#cachedPermissions = null;
+    this.#cachedPermissionsAt = 0;
+    this.#cachedSessions = null;
+    this.#cachedSessionsAt = 0;
   }
 
   async getSnapshot({ force = false } = {}) {
@@ -177,7 +196,7 @@ export class DiscoveryService {
     }
 
     const gen = this.#generation;
-    const req = this.#fetchFresh(gen).finally(() => {
+    const req = this.#fetchFresh(gen, { force }).finally(() => {
       if (this.#inFlight === req) {
         this.#inFlight = null;
       }
@@ -187,7 +206,7 @@ export class DiscoveryService {
     return req;
   }
 
-  async #fetchFresh(gen) {
+  async #fetchFresh(gen, { force = false } = {}) {
     const bridgeStatus = this.#bridge.getStatus();
     if (!bridgeStatus.binaryFound) {
       return {
@@ -202,24 +221,59 @@ export class DiscoveryService {
       };
     }
 
+    const now = Date.now();
+    const reusePerms =
+      !force &&
+      this.#permissionsTtlMs > 0 &&
+      this.#cachedPermissions &&
+      this.#cachedPermissions.accessibility &&
+      this.#cachedPermissions.screenRecording &&
+      now - this.#cachedPermissionsAt < this.#permissionsTtlMs;
+
+    const reuseSessions =
+      !force &&
+      this.#sessionsTtlMs > 0 &&
+      this.#cachedSessions !== null &&
+      now - this.#cachedSessionsAt < this.#sessionsTtlMs;
+
     const fetchSessions = async () => {
+      if (reuseSessions) return this.#cachedSessions;
+      let sessions;
       if (typeof this.#bridge.listDaemonSessions === 'function') {
         try {
           const daemonSessions = await this.#bridge.listDaemonSessions();
-          if (Array.isArray(daemonSessions)) return daemonSessions;
+          if (Array.isArray(daemonSessions)) sessions = daemonSessions;
         } catch {
           // Fall back to lease-scoped MCP list_sessions if CLI subcommand is unavailable.
         }
       }
-      const res = await this.#bridge.callTool('list_sessions', {});
-      return extractStructuredContent(res)?.sessions || [];
+      if (!sessions) {
+        const res = await this.#bridge.callTool('list_sessions', {});
+        sessions = extractStructuredContent(res)?.sessions || [];
+      }
+      if (gen === this.#generation) {
+        this.#cachedSessions = sessions;
+        this.#cachedSessionsAt = Date.now();
+      }
+      return sessions;
+    };
+
+    const fetchPermissions = async () => {
+      if (reusePerms) return { reused: true, permissions: this.#cachedPermissions };
+      const res = await this.#bridge.callTool('check_permissions', {});
+      const normalized = normalizePermissions(extractStructuredContent(res));
+      if (gen === this.#generation && normalized) {
+        this.#cachedPermissions = normalized;
+        this.#cachedPermissionsAt = Date.now();
+      }
+      return { reused: false, permissions: normalized };
     };
 
     const [winRes, dispRes, sessRes, permRes] = await Promise.allSettled([
       this.#bridge.callTool('list_windows', {}),
       this.#bridge.callTool('agent_display', { action: 'list' }),
       fetchSessions(),
-      this.#bridge.callTool('check_permissions', {}),
+      fetchPermissions(),
     ]);
 
     if (winRes.status === 'rejected') {
@@ -236,7 +290,7 @@ export class DiscoveryService {
       : [];
     const permissions =
       permRes.status === 'fulfilled'
-        ? normalizePermissions(extractStructuredContent(permRes.value))
+        ? permRes.value.permissions
         : null;
 
     const analyzed = analyzeTargets({

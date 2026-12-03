@@ -833,9 +833,19 @@ test('MCP proxy injects/strips conversation_id cleanly and prevents background c
 test('plugin version stays in strict lockstep across package.json, plugin.json, and runtime constants', () => {
   const pkg = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8'));
   const manifest = JSON.parse(readFileSync(join(REPO_ROOT, 'plugin.json'), 'utf8'));
-  assert.match(pkg.version, /^\d+\.\d+\.\d+$/);
-  assert.equal(manifest.version, pkg.version, 'plugin.json version must match package.json');
-  assert.equal(PLUGIN_VERSION, pkg.version, 'PLUGIN_VERSION constant must match package.json');
+  const ver = pkg.version;
+  assert.match(ver, /^\d+\.\d+\.\d+$/);
+  assert.equal(manifest.version, ver, 'plugin.json version must match package.json');
+  assert.equal(PLUGIN_VERSION, ver, 'PLUGIN_VERSION constant must match package.json');
+
+  const constantsSrc = readFileSync(join(REPO_ROOT, 'src/shared/constants.mjs'), 'utf8');
+  assert.ok(constantsSrc.includes(`return '${ver}';`), 'constants.mjs fallback version must match package.json');
+  const clientScriptSrc = readFileSync(join(REPO_ROOT, 'src/cdp/client-script.mjs'), 'utf8');
+  assert.ok(clientScriptSrc.includes(`'${ver}'`), 'client-script.mjs default version must match package.json');
+  const settingsHtml = readFileSync(join(REPO_ROOT, 'src/sidecar/ui/settings.html'), 'utf8');
+  assert.ok(settingsHtml.includes(`>v${ver}<`), 'settings.html version pills must match package.json');
+  const settingsJs = readFileSync(join(REPO_ROOT, 'src/sidecar/ui/settings.js'), 'utf8');
+  assert.ok(settingsJs.includes(`'${ver}'`), 'settings.js fallback version must match package.json');
 });
 
 function writeTranscriptLines(brainDir, convId, lines, mtimeDate = new Date()) {
@@ -1217,6 +1227,105 @@ test('createPipManager eliminates Calculator<->Video ping-pong even when old cha
 
     mgr.destroy();
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('createPipManager records bounded activity timeline, pairs durations, supports pin toggle, and exposes /api/activity & /api/pip/pin', async () => {
+  const dir = makeTempDir();
+  let srv;
+  try {
+    const settingsStore = createSettingsStore({ filePath: join(dir, 'settings.json') });
+    const { proc, sent } = createFakePipChild();
+    const mgr = createPipManager({
+      getServerInfo: () => ({ origin: srv?.origin || 'http://127.0.0.1:55555', port: srv?.port || 55555, adminToken: 'adm-act' }),
+      settingsStore,
+      discovery: {
+        getSnapshot: async () => ({
+          windows: [{ pid: 77, windowId: 707, appName: 'Calculator', title: 'Calculator', bounds: { x: 0, y: 0, width: 240, height: 420 } }],
+        }),
+        invalidate() {},
+      },
+      platform: 'darwin',
+      ensureBinary: () => ({ available: true, binaryPath: '/fake/agy-pip-helper' }),
+      spawnFn: () => proc,
+    });
+
+    await mgr.reportActivity({
+      tool: 'launch_app',
+      pid: 77,
+      windowId: 707,
+      app: 'Calculator',
+      session: 's-calc',
+      conversationId: 'conv-1',
+      phase: 'start',
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    await mgr.reportActivity({
+      tool: 'launch_app',
+      pid: 77,
+      windowId: 707,
+      app: 'Calculator',
+      session: 's-calc',
+      conversationId: 'conv-1',
+      phase: 'finish',
+    });
+
+    const log1 = mgr.getActivityLog({ conversationId: 'conv-1' });
+    assert.equal(log1.length, 1, 'start+finish for same tool/session should merge cleanly into one timeline item');
+    assert.equal(log1[0].phase, 'finish');
+    assert.ok(typeof log1[0].durationMs === 'number' && log1[0].durationMs >= 10);
+    assert.equal(mgr.getActivityLog({ conversationId: 'conv-other' }).length, 0);
+
+    // Pin toggle forwards { cmd: 'pin', pinned } to Swift helper and reflects in status
+    mgr.setPinned(true);
+    assert.equal(mgr.getStatus().pinned, true);
+    assert.ok(sent.some((m) => m.cmd === 'pin' && m.pinned === true));
+    mgr.setPinned(false);
+    assert.equal(mgr.getStatus().pinned, false);
+
+    // Verify HTTP /api/activity, /api/activity/clear, and /api/pip/pin
+    srv = await createLivePaneServer({
+      port: 0,
+      adminToken: 'adm-act',
+      viewerToken: 'view-act',
+      settingsStore,
+      pipManager: mgr,
+      enablePassivePipObserver: false,
+      enableConversationWatcher: false,
+      disableHostPreload: true,
+      bridge: {
+        getStatus: () => ({ binaryFound: true, binaryPath: '/fake/cua-driver' }),
+        callTool: async () => ({ structuredContent: {} }),
+        destroy() {},
+      },
+    });
+
+    const actRes = await fetch(`${srv.origin}/api/activity?conversationId=conv-1`, {
+      headers: { 'X-Sidecar-Token': 'adm-act' },
+    }).then((r) => r.json());
+    assert.equal(actRes.ok, true);
+    assert.equal(actRes.items.length, 1);
+    assert.equal(actRes.items[0].tool, 'launch_app');
+
+    const pinRes = await fetch(`${srv.origin}/api/pip/pin`, {
+      method: 'POST',
+      headers: { 'X-Sidecar-Token': 'adm-act', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pinned: true }),
+    }).then((r) => r.json());
+    assert.equal(pinRes.ok, true);
+    assert.equal(pinRes.pinned, true);
+    assert.equal(pinRes.pip.pinned, true);
+
+    const clrRes = await fetch(`${srv.origin}/api/activity/clear`, {
+      method: 'POST',
+      headers: { 'X-Sidecar-Token': 'adm-act', 'Content-Type': 'application/json' },
+      body: '{}',
+    }).then((r) => r.json());
+    assert.equal(clrRes.ok, true);
+    assert.equal(mgr.getActivityLog().length, 0);
+  } finally {
+    if (srv) await srv.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

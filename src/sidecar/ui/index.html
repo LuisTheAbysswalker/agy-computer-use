@@ -82,20 +82,25 @@
 
             <div class="stage-hover-bar">
               <div class="stage-quick-btns">
-                <button id="btn-pip-stage" class="glass-btn glass-btn-accent" title="弹出置顶悬浮 PiP" aria-label="悬浮 PiP">
+                <button id="btn-pip-stage" class="glass-btn glass-btn-accent" data-i18n-title="aux.pip_btn_title" title="弹出置顶悬浮 PiP" aria-label="Floating PiP">
                   PiP
                 </button>
-                <button id="btn-pause" class="glass-btn" title="暂停 / 恢复实时刷新" aria-label="暂停或恢复">
-                  <span id="pause-icon">⏸</span>
+                <button id="btn-pause" class="glass-btn glass-btn-icon" data-i18n-title="pip.ui.title_pause" title="暂停 / 恢复实时刷新" aria-label="Pause or resume">
+                  <span id="pause-icon" class="svg-glyph">
+                    <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="4" y="3.2" width="2.8" height="9.6" rx="0.9"/><rect x="9.2" y="3.2" width="2.8" height="9.6" rx="0.9"/></svg>
+                  </span>
                 </button>
-                <button id="btn-snapshot" class="glass-btn" title="下载当前画面无损 PNG" aria-label="抓拍">
-                  📷
+                <button id="btn-copy-snap" class="glass-btn glass-btn-icon" data-i18n-title="aux.copy_snap_title" title="复制当前画面 PNG 到剪贴板" aria-label="Copy PNG">
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.2" y="5.2" width="8.2" height="8.2" rx="1.6"/><path d="M3.8 10.8h-.6a1.4 1.4 0 0 1-1.4-1.4V3.6a1.4 1.4 0 0 1 1.4-1.4h5.8a1.4 1.4 0 0 1 1.4 1.4v.6"/></svg>
                 </button>
-                <button id="btn-popout" class="glass-btn" title="独立高清大窗" aria-label="独立大窗">
-                  ⤢
+                <button id="btn-snapshot" class="glass-btn glass-btn-icon" title="下载无损 PNG" aria-label="Download PNG">
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.2 5.4a1.4 1.4 0 0 1 1.4-1.4h1.6l.9-1.3h3.8l.9 1.3h1.6a1.4 1.4 0 0 1 1.4 1.4v6.2a1.4 1.4 0 0 1-1.4 1.4H3.6a1.4 1.4 0 0 1-1.4-1.4V5.4z"/><circle cx="8" cy="8.5" r="2.3"/></svg>
                 </button>
-                <button id="btn-collapse-preview" class="glass-btn" data-i18n-title="aux.collapse_preview" title="收起分屏预览" aria-label="收起预览">
-                  ✕
+                <button id="btn-popout" class="glass-btn glass-btn-icon" data-i18n-title="aux.windows.popout_title" title="独立高清大窗" aria-label="Pop out viewer">
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 2.5h4v4M13.5 2.5L7.5 8.5M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3"/></svg>
+                </button>
+                <button id="btn-collapse-preview" class="glass-btn glass-btn-icon" data-i18n-title="aux.collapse_preview" title="收起分屏预览" aria-label="Collapse preview">
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg>
                 </button>
               </div>
             </div>
@@ -110,13 +115,31 @@
             <button type="button" id="btn-vdisp-inline" class="console-btn console-btn-sm">
               <span id="vdisp-inline-label" data-i18n="aux.vdisp_add">＋ 虚拟屏</span>
             </button>
+            <button type="button" id="btn-move-vdisp" class="console-btn console-btn-sm hidden">
+              <span id="move-vdisp-label" data-i18n="aux.move_to_vdisp">移入虚拟屏</span>
+            </button>
             <button type="button" id="btn-autofollow" class="console-btn console-btn-sm active" data-i18n="aux.follow_agent">
-              跟随 Agent
+              自动跟随
             </button>
             <button type="button" id="btn-revoke-inline" class="console-btn console-btn-sm console-btn-danger" data-i18n="aux.stop">
               急停
             </button>
           </div>
+        </section>
+
+        <!-- Collapsible Recent Agent Actions Timeline (shown cleanly when activity exists) -->
+        <section id="activity-panel" class="activity-panel hidden">
+          <div class="activity-head" id="activity-head" role="button" tabindex="0" aria-expanded="false">
+            <div class="activity-head-left">
+              <span class="activity-chevron" id="activity-chevron">▸</span>
+              <span class="window-panel-title" data-i18n="aux.activity.title">最近操作记录</span>
+              <span id="activity-count-badge" class="count-badge">0</span>
+            </div>
+            <button type="button" id="btn-activity-clear" class="activity-clear-btn" data-i18n="aux.activity.clear">
+              清空
+            </button>
+          </div>
+          <div id="activity-list" class="activity-list hidden" role="list"></div>
         </section>
 
         <!-- Native-Style Scrollable Window List -->
@@ -126,11 +149,21 @@
               <span class="window-panel-title" data-i18n="aux.windows.title">后台与桌面窗口</span>
               <span id="window-count-badge" class="count-badge">0</span>
             </div>
-            <button type="button" id="btn-refresh" class="icon-btn icon-btn-sm" data-i18n-title="aux.refresh_title" title="点击刷新状态" aria-label="Refresh">
-              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
-                <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6M13.5 2.5v2.9h-2.9" stroke-linecap="round" stroke-linejoin="round" />
-              </svg>
-            </button>
+            <div class="window-panel-tools">
+              <input
+                type="search"
+                id="window-filter"
+                class="window-filter-input hidden"
+                data-i18n-placeholder="aux.windows.filter_placeholder"
+                placeholder="筛选应用或窗口标题…"
+                aria-label="Filter windows"
+              />
+              <button type="button" id="btn-refresh" class="icon-btn icon-btn-sm" data-i18n-title="aux.refresh_title" title="点击刷新状态" aria-label="Refresh">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                  <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6M13.5 2.5v2.9h-2.9" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </button>
+            </div>
           </div>
           <div id="window-list" class="window-list" role="list"></div>
         </section>
@@ -146,12 +179,21 @@
           <span id="lb-dims" class="lb-meta">--</span>
         </div>
         <div class="lightbox-tools">
-          <button id="lb-zoom-out" class="glass-btn">−</button>
+          <button id="lb-zoom-out" class="glass-btn glass-btn-icon" aria-label="Zoom out">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3.5 8h9"/></svg>
+          </button>
           <span id="lb-zoom-label" class="zoom-label">Fit</span>
-          <button id="lb-zoom-in" class="glass-btn">＋</button>
+          <button id="lb-zoom-in" class="glass-btn glass-btn-icon" aria-label="Zoom in">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3.5v9M3.5 8h9"/></svg>
+          </button>
           <button id="lb-zoom-reset" class="glass-btn" data-i18n="common.reset">重置</button>
+          <button id="lb-copy-snap" class="glass-btn glass-btn-icon" data-i18n-title="aux.copy_snap_title" title="复制截图" aria-label="Copy PNG">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><rect x="5.2" y="5.2" width="8.2" height="8.2" rx="1.6"/><path d="M3.8 10.8h-.6a1.4 1.4 0 0 1-1.4-1.4V3.6a1.4 1.4 0 0 1 1.4-1.4h5.8a1.4 1.4 0 0 1 1.4 1.4v.6"/></svg>
+          </button>
           <button id="lb-popout" class="glass-btn glass-btn-accent" data-i18n="aux.lb_popout">独立大窗 ⤢</button>
-          <button id="lb-close" class="glass-btn">✕</button>
+          <button id="lb-close" class="glass-btn glass-btn-icon" aria-label="Close">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg>
+          </button>
         </div>
       </div>
       <div id="lb-viewport" class="lb-viewport">
@@ -164,6 +206,7 @@
     </div>
 
     <div id="toast" class="toast hidden" role="status"></div>
+    <script defer src="/assets/shared.js"></script>
     <script defer src="/assets/i18n.js"></script>
     <script defer src="/assets/viewport.js"></script>
     <script defer src="/assets/app.js"></script>

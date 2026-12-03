@@ -26,10 +26,20 @@
 
       <!-- Hover-only ultra-minimal floating glass controls -->
       <div class="pip-hover-controls">
+        <button id="pip-pin" type="button" class="pip-btn pip-btn-secondary" data-tip-key="pip.ui.tip_pin" data-tip="跨应用置顶" aria-label="Pin across apps">
+          <span id="pip-pin-glyph" class="pip-btn-glyph" aria-hidden="true">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9.7 2.4l3.9 3.9-1.4 1.4-1.3-.3-2.5 2.5.4 1.8-1.1 1.1-2.5-2.5-2.8 2.8m2.8-2.8L2.7 7.8l1.1-1.1 1.8.4 2.5-2.5-.3-1.3 1.9-.9z"/></svg>
+          </span>
+        </button>
+        <button id="pip-snap" type="button" class="pip-btn pip-btn-secondary" data-tip-key="pip.ui.tip_snap" data-tip="复制截图" aria-label="Copy PNG snapshot">
+          <span id="pip-snap-glyph" class="pip-btn-glyph" aria-hidden="true">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 5.4a1.4 1.4 0 0 1 1.4-1.4h1.6l.9-1.3h3.8l.9 1.3h1.6a1.4 1.4 0 0 1 1.4 1.4v6.2a1.4 1.4 0 0 1-1.4 1.4H3.6a1.4 1.4 0 0 1-1.4-1.4V5.4z"/><circle cx="8" cy="8.5" r="2.3"/></svg>
+          </span>
+        </button>
         <button id="pip-expand" type="button" class="pip-btn" data-tip-key="pip.ui.tip_expand" data-tip="放大" aria-label="Expand or restore">
-          <svg id="pip-expand-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M9.8 2.6h3.6v3.6M6.2 13.4H2.6V9.8M13.2 2.8L9.2 6.8M2.8 13.2l4-4" />
-          </svg>
+          <span id="pip-expand-glyph" class="pip-btn-glyph" aria-hidden="true">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M9.8 2.6h3.6v3.6M6.2 13.4H2.6V9.8M13.2 2.8L9.2 6.8M2.8 13.2l4-4" /></svg>
+          </span>
         </button>
         <button id="pip-pause" type="button" class="pip-btn" data-tip-key="pip.ui.tip_pause" data-tip="暂停" aria-label="Pause or resume">
           <span id="pip-pause-glyph" class="pip-btn-glyph" aria-hidden="true">
@@ -48,10 +58,14 @@
         </button>
       </div>
 
+      <!-- Transient mini toast inside PiP -->
+      <div id="pip-toast" class="pip-toast hidden" role="status"></div>
+
       <!-- Subtle hover footer hint -->
       <div class="pip-hover-foot">
         <span id="pip-hint" data-i18n="pip.ui.hint_compact">拖拽 · 双击放大</span>
         <span class="pip-meta-wrap">
+          <span id="pip-zoom-badge" class="pip-zoom-pill hidden">100%</span>
           <button
             type="button"
             id="pip-unlock-gpu"
@@ -80,6 +94,7 @@
       </div>
     </div>
 
+    <script defer src="/assets/shared.js"></script>
     <script defer src="/assets/i18n.js"></script>
     <script defer src="/assets/pip.js"></script>
   </body>

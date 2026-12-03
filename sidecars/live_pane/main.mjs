@@ -1,29 +1,43 @@
 #!/usr/bin/env node
 // Sidecar entrypoint (`sidecars/live_pane/main.mjs`).
 
-import { realpathSync, statSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { readdirSync, realpathSync, statSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createLivePaneServer } from '../../src/sidecar/server.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..', '..');
-const WATCH_FILES = [
-  fileURLToPath(import.meta.url),
-  resolve(REPO_ROOT, 'package.json'),
-  resolve(REPO_ROOT, 'src', 'sidecar', 'server.mjs'),
-  resolve(REPO_ROOT, 'src', 'shared', 'constants.mjs'),
-  resolve(REPO_ROOT, 'src', 'shared', 'settings.mjs'),
-  resolve(REPO_ROOT, 'src', 'shared', 'updater.mjs'),
-  resolve(REPO_ROOT, 'src', 'cdp', 'injector.mjs'),
-  resolve(REPO_ROOT, 'src', 'cdp', 'client-script.mjs'),
-  resolve(REPO_ROOT, 'src', 'pip', 'manager.mjs'),
-  resolve(REPO_ROOT, 'src', 'pip', 'transcript-attribution.mjs'),
-  resolve(REPO_ROOT, 'src', 'pip', 'macos-pip.swift'),
-  resolve(REPO_ROOT, 'src', 'pip', 'runtime-bridge.mjs'),
-];
+const WATCH_EXT_RE = /\.(?:mjs|swift)$/i;
 const DISK_POLL_MS = 4_000;
 const STABLE_QUIET_CHECKS = 2;
+const SHUTDOWN_DEADLINE_MS = 4_000;
+
+function collectRuntimeWatchFiles(rootDir) {
+  const files = [fileURLToPath(import.meta.url), resolve(rootDir, 'package.json')];
+  const walk = (dir) => {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      const full = join(dir, ent.name);
+      if (ent.isDirectory()) {
+        // UI static files are already hot-served via mtime FileCache; skip ui/ to avoid unnecessary process respawns.
+        if (ent.name === 'ui' || ent.name === 'node_modules' || ent.name === '.git') continue;
+        walk(full);
+      } else if (ent.isFile() && WATCH_EXT_RE.test(ent.name)) {
+        files.push(full);
+      }
+    }
+  };
+  walk(resolve(rootDir, 'src'));
+  return [...new Set(files)].sort();
+}
+
+const WATCH_FILES = collectRuntimeWatchFiles(REPO_ROOT);
 
 function readMtimeStamp() {
   return WATCH_FILES.map((p) => {
@@ -60,7 +74,12 @@ if (isDirectRun()) {
       process.exit(code);
       return;
     }
-    instance.close().finally(() => process.exit(code));
+    const hardExit = setTimeout(() => process.exit(code), SHUTDOWN_DEADLINE_MS);
+    hardExit.unref?.();
+    instance.close().finally(() => {
+      clearTimeout(hardExit);
+      process.exit(code);
+    });
   };
 
   instance = await createLivePaneServer({

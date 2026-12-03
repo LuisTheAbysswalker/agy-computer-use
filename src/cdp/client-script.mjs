@@ -1,7 +1,7 @@
 // Self-contained, namespaced DOM script injected into Antigravity's Hub renderer via CDP (`src/cdp/client-script.mjs`).
 // Zero React/router private-symbol monkey-patching — coexists cleanly with agy-powertools and host upgrades.
 
-const HOST_SCRIPT_REV = 11;
+export const HOST_SCRIPT_REV = 12;
 
 // Monochrome Material-Symbols-style 16x16 desktop + pointer icon matching Antigravity's native sidebar aesthetic.
 const COMPACT_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true" style="flex-shrink:0"><path d="M340-140v-60h110v-80H180q-33 0-56.5-23.5T100-360v-380q0-33 23.5-56.5T180-820h600q33 0 56.5 23.5T860-740v380q0 33-23.5 56.5T780-280H510v80h110v60H340ZM180-340h600q8 0 14-6t6-14v-380q0-8-6-14t-14-6H180q-8 0-14 6t-6 14v380q0 8 6 14t14 6Zm210-310 215 112-86 24-28 86-101-222Z"/></svg>`;
@@ -168,7 +168,7 @@ export function buildHostClientScript({
     rev: HOST_SCRIPT_REV,
     port: Number(port),
     token: String(token || ''),
-    version: String(version || '0.2.4'),
+    version: String(version || '0.3.0'),
     pluginId: String(pluginId),
     sidecarId: String(sidecarId),
     displayName: String(displayName),
@@ -211,11 +211,15 @@ export function buildHostClientScript({
     let mainHostOrigPosition = '';
     let lastPath = location.pathname + location.search;
     let lastHostLang = '';
+    let lastLangCheckAt = 0;
     let lastReportedConv = null;
+    let sidebarCollapsed = false;
+    let styleMounted = false;
     let mutationRaf = 0;
     let pathTimer = null;
     let domObserver = null;
     let themeObserver = null;
+    let navResizeObserver = null;
 
     function detectThemePayload() {
       const rootStyle = getComputedStyle(document.documentElement);
@@ -390,14 +394,19 @@ export function buildHostClientScript({
       );
     }
 
-    function updateNavButtonState() {
+    function updateNavButtonState(widthOverride = null) {
       if (!navBtn) return;
       const active = isOverlayActuallyVisible();
       navBtn.setAttribute('aria-current', active ? 'page' : 'false');
       navBtn.style.background = active ? 'var(--sidebar-muted, rgba(148,163,184,0.16))' : '';
       navBtn.style.color = active ? 'var(--foreground)' : '';
-      const rect = navBtn.getBoundingClientRect();
-      const collapsed = rect.width > 0 && rect.width < 96;
+      if (typeof widthOverride === 'number' && widthOverride > 0) {
+        sidebarCollapsed = widthOverride < 96;
+      } else if (typeof ResizeObserver !== 'function') {
+        const rect = navBtn.getBoundingClientRect();
+        if (rect.width > 0) sidebarCollapsed = rect.width < 96;
+      }
+      const collapsed = sidebarCollapsed;
       const labelEl = navBtn.querySelector('[data-agy-cu-label]');
       if (labelEl) {
         labelEl.style.display = collapsed ? 'none' : '';
@@ -406,7 +415,7 @@ export function buildHostClientScript({
       if (updatePillEl) {
         const hasUpd = Boolean(updateNotice && updateNotice.hasUpdate && updateNotice.latestVersion);
         if (hasUpd && !collapsed) {
-          const zh = isZhLang(detectHostLanguage());
+          const zh = isZhLang(lastHostLang || detectHostLanguage());
           updatePillEl.textContent = zh ? '新版' : 'New';
           updatePillEl.title = zh
             ? '发现新版本 v' + updateNotice.latestVersion + '，点击前往更新'
@@ -433,7 +442,11 @@ export function buildHostClientScript({
     }
 
     function ensureSidebarOrderStyle() {
-      if (document.querySelector('style[data-agy-cu-root="' + STYLE_ATTR + '"]')) return;
+      if (styleMounted && document.querySelector('style[data-agy-cu-root="' + STYLE_ATTR + '"]')) return;
+      if (document.querySelector('style[data-agy-cu-root="' + STYLE_ATTR + '"]')) {
+        styleMounted = true;
+        return;
+      }
       const style = document.createElement('style');
       style.dataset.agyCuRoot = STYLE_ATTR;
       // Plugin-agnostic structural CSS + native-harmonious sidebar update badge (matching Antigravity & Powertools).
@@ -444,6 +457,7 @@ export function buildHostClientScript({
         '.agy-cu-sidebar-update-pill{margin-left:auto;flex:none;display:inline-flex;align-items:center;height:16px;padding:0 6px;border-radius:9999px;font-size:10px;line-height:1;font-weight:var(--agy-fw-semibold,600);white-space:nowrap;cursor:pointer;background:color-mix(in srgb,var(--primary,#8b5cf6) 15%,transparent);color:var(--primary,#a78bfa);border:1px solid color-mix(in srgb,var(--primary,#8b5cf6) 28%,transparent);transition:background 120ms ease,border-color 120ms ease}' +
         '.agy-cu-sidebar-update-pill:hover{background:color-mix(in srgb,var(--primary,#8b5cf6) 24%,transparent);border-color:color-mix(in srgb,var(--primary,#8b5cf6) 42%,transparent)}';
       (document.head || document.documentElement).appendChild(style);
+      styleMounted = true;
     }
 
     function ensureNavMounted() {
@@ -501,7 +515,21 @@ export function buildHostClientScript({
 
       navWrap.appendChild(navBtn);
       anchor.container.appendChild(navWrap);
-      updateNavButtonState();
+      if (typeof ResizeObserver === 'function') {
+        navResizeObserver?.disconnect();
+        navResizeObserver = new ResizeObserver((entries) => {
+          const w = entries?.[0]?.contentRect?.width;
+          if (typeof w === 'number' && w > 0) {
+            const nextCollapsed = w < 96;
+            if (nextCollapsed !== sidebarCollapsed) {
+              updateNavButtonState(w);
+            }
+          }
+        });
+        navResizeObserver.observe(navBtn);
+      }
+      const initialW = navBtn.getBoundingClientRect().width;
+      updateNavButtonState(initialW > 0 ? initialW : null);
       return true;
     }
 
@@ -780,11 +808,11 @@ export function buildHostClientScript({
     }
 
     function scheduleSync() {
-      if (disposed || mutationRaf) return;
+      // Fast O(1) guard: never trigger rAF, DOM queries, or layout reflows during LLM streaming while already mounted!
+      if (disposed || mutationRaf || (navWrap && navWrap.isConnected)) return;
       mutationRaf = requestAnimationFrame(() => {
         mutationRaf = 0;
         ensureNavMounted();
-        syncHostLanguageIfChanged();
       });
     }
 
@@ -792,10 +820,16 @@ export function buildHostClientScript({
       pushHostContextToIframes();
     }
 
+    function onStorageOrVisibility() {
+      if (!disposed) syncHostLanguageIfChanged();
+    }
+
     document.addEventListener('click', onDocumentClickCapture, true);
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('message', onWindowMessage);
     window.addEventListener('popstate', onPopState);
+    window.addEventListener('storage', onStorageOrVisibility);
+    document.addEventListener('visibilitychange', onStorageOrVisibility);
 
     domObserver = new MutationObserver(scheduleSync);
     if (document.body) {
@@ -817,8 +851,12 @@ export function buildHostClientScript({
         if (overlayOpen) closeSettings();
         pushHostContextToIframes();
       }
-      syncHostLanguageIfChanged();
-    }, 200);
+      const now = Date.now();
+      if (now - lastLangCheckAt >= 1500) {
+        lastLangCheckAt = now;
+        syncHostLanguageIfChanged();
+      }
+    }, 250);
 
     const mountedNow = ensureNavMounted();
     pushLangToIframe();
@@ -846,10 +884,13 @@ export function buildHostClientScript({
         if (pathTimer) clearInterval(pathTimer);
         domObserver?.disconnect();
         themeObserver?.disconnect();
+        navResizeObserver?.disconnect();
         document.removeEventListener('click', onDocumentClickCapture, true);
         window.removeEventListener('keydown', onKeyDown);
         window.removeEventListener('message', onWindowMessage);
         window.removeEventListener('popstate', onPopState);
+        window.removeEventListener('storage', onStorageOrVisibility);
+        document.removeEventListener('visibilitychange', onStorageOrVisibility);
         closeSettings({ destroy: true });
         document.querySelectorAll('[data-agy-cu-root]').forEach((n) => n.remove());
         if (globalThis.__agyComputerUseHost?.rev === CFG.rev && globalThis.__agyComputerUseHost?.port === CFG.port) {

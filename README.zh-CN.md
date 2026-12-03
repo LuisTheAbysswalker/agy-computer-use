@@ -90,22 +90,23 @@
   - 档位外或非法工具调用直接在本地拦截；上游进程意外退出时自动拉起并透明重做 MCP `initialize` 握手；未安装驱动时优雅返回安装指引，不导致宿主崩溃循环。
 
 ### 2. 仿 Codex 自动弹出置顶悬浮 PiP 小窗（macOS 原生，默认开启）（`src/pip/`）
-- **原生非激活 `NSPanel` + 60 fps `ScreenCaptureKit` GPU 硬件流**：使用 Swift + Cocoa + `ScreenCaptureKit` + `WKWebView` 原生构建（首次自动编译并按哈希缓存）——无 Dock 图标（`.accessory`）、跨全屏/多桌面空间置顶（`.canJoinAllSpaces`），零拷贝 `IOSurface` GPU 直出最高 **60 fps**，**绝不抢占当前键鼠焦点**。
+- **原生非激活 `NSPanel` + 60 fps `ScreenCaptureKit` GPU 硬件流**：使用 Swift + Cocoa + `ScreenCaptureKit` + `WKWebView` 原生构建（后台异步预编译并按哈希缓存）——无 Dock 图标（`.accessory`）、跨全屏/多桌面空间置顶（`.canJoinAllSpaces`），零拷贝 `IOSurface` GPU 直出最高 **60 fps**，放大/拖拽缩放时原地热更新配置零黑屏闪烁，**绝不抢占当前键鼠焦点**。
+- **一键跨应用置顶与无损截图复制**：悬停工具栏支持一键「跨应用置顶」（切去其他 App 仍保持悬浮，无需修改全局默认项）与「复制无损 PNG 到剪贴板」；放大模式下支持以光标为中心的滚轮缩放与实时缩放比例提示。
 - **默认 `Auto` 自适应帧率调控**：默认按当前引擎最高流畅度运行（macOS 原生 GPU 流起跑 60 fps，通用回退流满速追帧），在温控升温、低电量模式、采集延迟升高或静止画面（连续 `304`）时平滑自动降档省电，画面一动立即回弹满速（也可手动锁定 `60 / 30 / 15 / 10 / 6 / 3 fps`）。
 - **锚定在 Antigravity 主内容区**：默认停靠主对话区域左上角（不遮挡左侧栏与顶栏），随窗口移动、缩放与多屏自动适配，手动拖拽后记住位置，切换角落立即平滑归位。
-- **精准目标追踪、多会话隔离与防闪烁保活**：内置 MCP 代理成对上报 `start`/`finish` 在途状态，解析 `pid`、`window_id`、`element_token` 快照句柄、`run_steps` 嵌套步骤以及中英文应用别名（如 `Calculator` ↔ `计算器`），并结合显式 `conversation_id` 与本地会话日志精确归因——切换不同 Antigravity 对话时自动隐藏/切换对应会话的 PiP，彻底杜绝并发串窗与执行中闪烁。
+- **精准目标追踪、多会话隔离与最近操作时间线**：内置 MCP 代理成对上报 `start`/`finish` 在途状态，解析 `pid`、`window_id`、`element_token` 快照句柄、`run_steps` 嵌套步骤以及中英文应用别名（如 `Calculator` ↔ `计算器`），并结合显式 `conversation_id` 与带缓存的本地会话日志精确归因，同时记录不含文本与画面的隐私安全最近操作时间线。
 - **跨平台自动兜底**：在 Windows / Linux（或 macOS 缺少 Swift 编译环境）下，自动兜底展开 Antigravity 右侧分屏控制台（同一任务最多兜底拉起一次，无 CDP 时手动点击退回独立大窗）。
 
 ### 3. 原生风格右侧分屏控制台与双层高清视图（`sidecars/live_pane` + `src/sidecar/`）
-- **贴合 Antigravity 原生质感**：空闲时展示清爽的待命卡片（一键弹 PiP / 独立大窗、macOS 虚拟屏开关、两段式急停）与可滚动的后台/桌面窗口列表（每行支持一键弹 PiP / 大窗），彻底告别空黑框且零后台截帧开销；点击任意窗口或 Agent 干活时平滑展开分屏实时预览，支持点击放大灯箱与随时 `✕` 收回待命态。
-- **零干扰极速实时流**：复用单条常驻 `cua-driver mcp` 管道，全程 `display_only: true` + `include_accessibility_tree: false`，默认 JPEG 流（`q=82`，单帧体积比 PNG **缩小 3.5×–4.3×**），配合单飞 + 40 ms 微缓存合并、SHA-1 ETag `304` 去重、点击灯箱 `1600px` 真高清放大与按需无损 **PNG** 抓拍。
+- **贴合 Antigravity 原生质感**：空闲时展示清爽的待命卡片（一键弹 PiP / 独立大窗、macOS 虚拟屏开关、两段式急停）、可折叠**最近操作记录**时间线与支持快速筛选的窗口列表（每行悬停提供**前置激活**、**移入虚拟屏 / 移回主屏**与**一键弹 PiP**），折叠态零后台截帧定时器；点击任意窗口或 Agent 干活时平滑展开分屏实时预览，支持无损 PNG 下载与剪贴板一键复制，以及支持快捷键（`Space` / `+`/`-`/`0` / `S`）的高清灯箱。
+- **零干扰极速实时流**：复用单条常驻 `cua-driver mcp` 管道，全程 `display_only: true` + `include_accessibility_tree: false`，默认 JPEG 流（`q=82`，单帧体积比 PNG **缩小 3.5×–4.3×**），配合单飞 + 微缓存合并、SHA-1 ETag `304` 去重、点击灯箱 `1600px` 真高清放大与按需无损 **PNG** 抓拍。
 - **只读独立高清大窗（`⤢`）**：使用隔离的只读 `viewerToken`（地址栏自动清除 + `HttpOnly; SameSite=Strict` 刷新 Cookie 维持重载可用，API 严格要求 Header Token 防 CSRF）。
 
 ### 4. 原生左侧栏单栏设置、诊断与一键更新（`src/cdp/` + `/settings`）
-- **原生单栏大屏设置**：当 Antigravity 开启本地调试端口时，使用与特定插件解耦的纯结构化 CSS 零冲突挂载单色 **Computer Use** 入口，点击在主区域展开单栏吸顶设置大屏，并支持 **中英双语自动实时同步**。
-- **内置检查更新、一键重载插件与自动刷新 Antigravity**：设置页支持一键检查 GitHub 最新版本并原地更新（兼容 `git clone` 无损 fast-forward 拉取与脏工作区保护，以及 AGY Market / 压缩包安装模式），并提供**重载插件**按钮热重启 Sidecar 并通过 CDP 自动刷新 Antigravity，无需重启整个应用。
+- **原生单栏大屏设置**：当 Antigravity 开启本地调试端口时，以零宿主重排开销与轻量心跳同步零冲突挂载单色 **Computer Use** 入口，点击展开单栏吸顶设置大屏，支持可点击快捷跳转 KPI 卡片与 **中英双语自动实时同步**。
+- **内置非阻塞自动更新、驱动自检与配置备份**：支持异步检查更新与原地热更新（兼容 `git clone` 脏工作区保护及 AGY Market 压缩包安装）、一键运行 `cua-driver doctor` 内联自检、配置 JSON 导出/导入、恢复默认两段式防误触确认，以及一键**重载插件**热重启 Sidecar 并通过 CDP 自动刷新 Antigravity。
 - **无调试端口无缝回退**：即使未开启 CDP 调试端口，点击右侧控制台顶栏的 **`⚙`** 图标也能直接打开完全一致的设置页。
-- **共享原子配置（`settings.json`）与交互式 MCP 工具明细卡片**：配置保存在 `~/.gemini/antigravity/plugin_data/agy-computer-use/settings.json`，**Sidecar 与 MCP 代理实时共享热读取**——可视化切换工具档位（`minimal` / `desktop` / `full`），两列卡片展示全部 63 个工具的一句话中文简介与右侧独立开关，点击卡片弹窗查看上游完整文档与结构化参数表；支持配置 `Auto` 帧率、PiP、虚拟屏、遥测、权限引导与诊断导出。
+- **共享原子配置（`settings.json`）与交互式 MCP 工具明细卡片**：配置保存在 `~/.gemini/antigravity/plugin_data/agy-computer-use/settings.json`，**Sidecar 与 MCP 代理实时共享热读取**——可视化切换工具档位（`minimal` / `desktop` / `full`），支持搜索与状态筛选标签（`全部 / 已启用 / 已关闭 / 自定义`）浏览全部 63 个工具卡片与独立开关，点击卡片弹窗查看完整中文文档与结构化参数表；支持配置 `Auto` 帧率、PiP、虚拟屏、遥测、权限引导与诊断导出。
 
 ---
 

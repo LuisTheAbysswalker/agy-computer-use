@@ -29,7 +29,7 @@
               <div class="cu-brand">
                 <img class="cu-brand-logo" src="/assets/logo.svg" alt="AGY Computer Use" />
                 <h1 class="cu-brand-title">Computer Use</h1>
-                <span id="nav-version" class="cu-version-pill">v0.2.4</span>
+                <span id="nav-version" class="cu-version-pill">v0.3.0</span>
                 <button type="button" id="nav-update-pill" class="cu-update-pill hidden"></button>
               </div>
             </div>
@@ -102,7 +102,7 @@
           <!-- TAB 1: Overview & Diagnostics -->
           <section id="tab-overview" class="tab-panel">
             <div class="kpi-grid">
-              <div class="kpi-card">
+              <div class="kpi-card kpi-clickable" data-kpi-jump="host:driver" role="button" tabindex="0">
                 <div class="kpi-top">
                   <span class="kpi-label" data-i18n="kpi.driver">驱动引擎</span>
                   <span id="kpi-driver-dot" class="status-dot"></span>
@@ -110,7 +110,7 @@
                 <div id="kpi-driver" class="kpi-value" data-i18n="common.detecting">检测中…</div>
                 <div id="kpi-driver-sub" class="kpi-sub">--</div>
               </div>
-              <div class="kpi-card">
+              <div class="kpi-card kpi-clickable" data-kpi-jump="overview:perms" role="button" tabindex="0">
                 <div class="kpi-top">
                   <span class="kpi-label" data-i18n="kpi.perms">系统权限</span>
                   <span id="kpi-perms-dot" class="status-dot"></span>
@@ -118,7 +118,7 @@
                 <div id="kpi-perms" class="kpi-value" data-i18n="common.detecting">检测中…</div>
                 <div id="kpi-perms-sub" class="kpi-sub">--</div>
               </div>
-              <div class="kpi-card">
+              <div class="kpi-card kpi-clickable" data-kpi-jump="mcp" role="button" tabindex="0">
                 <div class="kpi-top">
                   <span class="kpi-label" data-i18n="kpi.profile">MCP 工具档位</span>
                   <span class="status-dot dot-accent"></span>
@@ -126,7 +126,7 @@
                 <div id="kpi-profile" class="kpi-value">desktop</div>
                 <div id="kpi-profile-sub" class="kpi-sub">--</div>
               </div>
-              <div class="kpi-card">
+              <div class="kpi-card kpi-clickable" data-kpi-jump="preview" role="button" tabindex="0">
                 <div class="kpi-top">
                   <span class="kpi-label" data-i18n="kpi.perf">实时流性能</span>
                   <span id="kpi-perf-dot" class="status-dot"></span>
@@ -279,6 +279,18 @@
               </div>
               <div class="row-item">
                 <div class="row-info">
+                  <div class="row-title" data-i18n="ops.doctor.title">运行驱动自检（cua-driver doctor）</div>
+                  <div class="row-desc" data-i18n="ops.doctor.desc">
+                    一键检查本地驱动守护进程、屏幕权限与运行环境健康状况。
+                  </div>
+                </div>
+                <button type="button" id="btn-run-doctor" class="btn-secondary" data-i18n="ops.doctor.btn">
+                  运行自检
+                </button>
+              </div>
+              <pre id="doctor-output" class="doctor-output hidden"></pre>
+              <div class="row-item">
+                <div class="row-info">
                   <div class="row-title" data-i18n="ops.diag.title">复制完整诊断信息</div>
                   <div class="row-desc" data-i18n="ops.diag.desc">
                     包含版本、权限、工具档位、截帧指标与设置路径（不含屏幕内容或 Token）。
@@ -309,7 +321,7 @@
                           <path d="M9.5 2.5h4v4M13.5 2.5L7.5 8.5M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3" />
                         </svg>
                       </button>
-                      <span id="about-version" class="about-ver-pill">v0.2.4</span>
+                      <span id="about-version" class="about-ver-pill">v0.3.0</span>
                     </div>
                     <div id="update-detail" class="row-desc" data-i18n="ops.update.idle">
                       点击检查 GitHub 最新版本，更新完成后自动刷新 Antigravity。
@@ -420,9 +432,9 @@
                   </div>
                 </div>
                 <select id="set-pip-size" class="select-field">
-                  <option value="compact" data-i18n="pip.size.compact">紧凑（约 320px）</option>
-                  <option value="medium" data-i18n="pip.size.medium">标准（约 380px，推荐）</option>
-                  <option value="large" data-i18n="pip.size.large">大号（约 460px）</option>
+                  <option value="compact" data-i18n="pip.size.compact">紧凑（约 224px）</option>
+                  <option value="medium" data-i18n="pip.size.medium">标准 · Codex 比例（约 276px，推荐）</option>
+                  <option value="large" data-i18n="pip.size.large">大号（约 360px）</option>
                 </select>
               </div>
               <div class="row-item">
@@ -491,10 +503,10 @@
                   <option value="png" data-i18n="stream.format.png">PNG（全流程无损）</option>
                 </select>
               </div>
-              <div class="row-item">
+              <div id="row-jpeg-quality" class="row-item">
                 <div class="row-info">
                   <div class="row-title" data-i18n="stream.quality.title">JPEG 压缩质量</div>
-                  <div class="row-desc" data-i18n="stream.quality.desc">数值越高文字越锐利，推荐 80–88。</div>
+                  <div id="set-quality-desc" class="row-desc" data-i18n="stream.quality.desc">数值越高文字越锐利，推荐 80–88。</div>
                 </div>
                 <div class="range-wrap">
                   <input type="range" id="set-quality" min="50" max="95" step="1" />
@@ -584,10 +596,16 @@
                   <input
                     type="search"
                     id="tool-search"
-                    class="text-input"
+                    class="text-input tool-search-input"
                     data-i18n-placeholder="mcp.overrides.search"
-                    placeholder="搜索工具名（如 recording / browser / kill）…"
+                    placeholder="搜索工具名或说明（如 click / 虚拟屏 / browser）…"
                   />
+                  <div class="tool-filter-chips" id="tool-filter-chips" role="group" aria-label="Filter tools">
+                    <button type="button" class="filter-chip active" data-filter="all">全部</button>
+                    <button type="button" class="filter-chip" data-filter="enabled">已启用</button>
+                    <button type="button" class="filter-chip" data-filter="disabled">已关闭</button>
+                    <button type="button" class="filter-chip" data-filter="overridden">自定义</button>
+                  </div>
                   <button type="button" id="btn-clear-overrides" class="btn-ghost" data-i18n="mcp.overrides.clear">
                     清除覆写
                   </button>
@@ -673,7 +691,7 @@
                   打开右侧小窗
                 </button>
               </div>
-              <div class="row-item">
+              <div id="row-driver-path" class="row-item">
                 <div class="row-info">
                   <div class="row-title" data-i18n="host.driver_path.title">自定义 cua-driver 路径（可选）</div>
                   <div class="row-desc" data-i18n="host.driver_path.desc">
@@ -689,6 +707,19 @@
                     placeholder="留空自动探测"
                   />
                   <button type="button" id="btn-save-path" class="btn-secondary" data-i18n="common.apply">应用</button>
+                </div>
+              </div>
+              <div class="row-item">
+                <div class="row-info">
+                  <div class="row-title" data-i18n="host.backup.title">导出 / 导入配置备份</div>
+                  <div class="row-desc" data-i18n="host.backup.desc">
+                    导出当前设置与 MCP 工具自定义覆写为 JSON 文件，或从备份恢复。
+                  </div>
+                </div>
+                <div class="inline-form">
+                  <button type="button" id="btn-export-settings" class="btn-secondary" data-i18n="host.backup.export">导出 JSON</button>
+                  <button type="button" id="btn-import-settings" class="btn-secondary" data-i18n="host.backup.import">导入 JSON</button>
+                  <input type="file" id="input-import-settings" accept="application/json,.json" class="hidden" />
                 </div>
               </div>
               <div class="row-item">
@@ -756,6 +787,7 @@
     </div>
 
     <div id="toast" class="toast hidden" role="status"></div>
+    <script defer src="/assets/shared.js"></script>
     <script defer src="/assets/tool-docs-zh.js"></script>
     <script defer src="/assets/i18n.js"></script>
     <script defer src="/assets/settings.js"></script>

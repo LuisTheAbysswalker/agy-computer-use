@@ -19,6 +19,61 @@ const DEFAULT_TAIL_BYTES = 64 * 1024;
 const SESSION_MATCH_WINDOW_MS = 180_000;
 const TARGET_MATCH_WINDOW_MS = 90_000;
 const TOOL_ONLY_WINDOW_MS = 15_000;
+const MAX_TAIL_CACHE_ENTRIES = 24;
+
+// Bounded LRU cache of parsed MCP tool calls keyed by transcriptPath, validated by (size, mtimeMs, tailBytes).
+const parsedTailCache = new Map();
+
+function getCachedTailEvents(cand, tailBytes) {
+  const cached = parsedTailCache.get(cand.transcriptPath);
+  if (
+    cached &&
+    cached.size === cand.size &&
+    cached.mtimeMs === cand.mtimeMs &&
+    cached.tailBytes === tailBytes
+  ) {
+    parsedTailCache.delete(cand.transcriptPath);
+    parsedTailCache.set(cand.transcriptPath, cached);
+    return cached.events;
+  }
+
+  const lines = readTailLines(cand.transcriptPath, cand.size, tailBytes);
+  const events = [];
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i];
+    if (!line || !line.includes('PLANNER_RESPONSE') || !line.includes('agy-computer-use')) {
+      continue;
+    }
+    let entry;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const calls = extractMcpToolCalls(entry);
+    if (calls.length === 0) continue;
+    const parsedTs = Date.parse(entry.created_at || '');
+    const eventTs = Number.isFinite(parsedTs) ? parsedTs : cand.mtimeMs;
+    events.push({ eventTs, calls });
+  }
+
+  parsedTailCache.delete(cand.transcriptPath);
+  parsedTailCache.set(cand.transcriptPath, {
+    size: cand.size,
+    mtimeMs: cand.mtimeMs,
+    tailBytes,
+    events,
+  });
+  while (parsedTailCache.size > MAX_TAIL_CACHE_ENTRIES) {
+    const oldest = parsedTailCache.keys().next().value;
+    parsedTailCache.delete(oldest);
+  }
+  return events;
+}
+
+export function clearTranscriptAttributionCache() {
+  parsedTailCache.clear();
+}
 
 export function resolveBrainDir({ home = homedir(), env = process.env } = {}) {
   if (env.AGY_CU_BRAIN_DIR && env.AGY_CU_BRAIN_DIR.trim()) {
@@ -293,44 +348,29 @@ export function resolveCallerConversationFromTranscripts({
   const perConversationBest = [];
 
   for (const cand of candidates) {
-    let lines;
+    let events;
     try {
-      lines = readTailLines(cand.transcriptPath, cand.size, tailBytes);
+      events = getCachedTailEvents(cand, tailBytes);
     } catch {
       continue;
     }
 
     let bestForConv = null;
-    for (let i = lines.length - 1; i >= 0; i -= 1) {
-      const line = lines[i];
-      if (!line || !line.includes('PLANNER_RESPONSE') || !line.includes('agy-computer-use')) {
-        continue;
-      }
-      let entry;
-      try {
-        entry = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      const calls = extractMcpToolCalls(entry);
-      if (calls.length === 0) continue;
+    for (const ev of events) {
+      const ageMs = Math.max(0, now - ev.eventTs);
 
-      const parsedTs = Date.parse(entry.created_at || '');
-      const eventTs = Number.isFinite(parsedTs) ? parsedTs : cand.mtimeMs;
-      const ageMs = Math.max(0, now - eventTs);
-
-      for (let j = calls.length - 1; j >= 0; j -= 1) {
-        const score = scoreToolCallMatch(calls[j], query, ageMs);
+      for (let j = ev.calls.length - 1; j >= 0; j -= 1) {
+        const score = scoreToolCallMatch(ev.calls[j], query, ageMs);
         if (score <= 0) continue;
         if (
           !bestForConv ||
           score > bestForConv.score ||
-          (score === bestForConv.score && eventTs > bestForConv.eventTs)
+          (score === bestForConv.score && ev.eventTs > bestForConv.eventTs)
         ) {
           bestForConv = {
             conversationId: cand.conversationId,
             score,
-            eventTs,
+            eventTs: ev.eventTs,
           };
         }
       }

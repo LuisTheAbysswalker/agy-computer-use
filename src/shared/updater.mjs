@@ -2,7 +2,7 @@
 // Supports both git-cloned installs (clean fast-forward pull) and tarball/AGY-Market installs
 // (HTTPS tarball download + manifest validation + atomic copy preserving receipts & user data).
 
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import {
   cpSync,
   existsSync,
@@ -17,7 +17,10 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { PLUGIN_ID } from './constants.mjs';
+
+const execFileAsyncDefault = promisify(execFile);
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = resolve(__dirname, '..', '..');
@@ -101,37 +104,18 @@ export function detectInstallMode(repoRoot = DEFAULT_REPO_ROOT) {
   return existsSync(join(realRoot, '.git')) ? 'git' : 'tarball';
 }
 
-function inspectGitState(realRoot, execFn) {
+async function inspectGitState(realRoot, runCmd) {
   try {
-    const sha = String(
-      execFn('git', ['rev-parse', '--short', 'HEAD'], {
-        cwd: realRoot,
-        timeout: 5_000,
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-      }),
-    ).trim();
-    const porcelain = String(
-      execFn('git', ['status', '--porcelain'], {
-        cwd: realRoot,
-        timeout: 5_000,
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-      }),
-    ).trim();
-    const branch = String(
-      execFn('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
-        cwd: realRoot,
-        timeout: 5_000,
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-      }),
-    ).trim();
+    const [sha, porcelain, branch] = await Promise.all([
+      runCmd('git', ['rev-parse', '--short', 'HEAD'], { cwd: realRoot, timeout: 5_000 }),
+      runCmd('git', ['status', '--porcelain'], { cwd: realRoot, timeout: 5_000 }),
+      runCmd('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: realRoot, timeout: 5_000 }),
+    ]);
     return {
       available: true,
-      localSha: sha,
-      branch,
-      dirtyWorkingTree: porcelain.length > 0,
+      localSha: sha.trim(),
+      branch: branch.trim(),
+      dirtyWorkingTree: porcelain.trim().length > 0,
     };
   } catch {
     return { available: false, localSha: '', branch: '', dirtyWorkingTree: false };
@@ -142,11 +126,34 @@ export function createPluginUpdater({
   repoRoot = DEFAULT_REPO_ROOT,
   branch = DEFAULT_BRANCH,
   fetchFn = globalThis.fetch,
-  execFileSyncFn = execFileSync,
+  execFileFn = null,
+  execFileSyncFn = null,
   nowFn = () => Date.now(),
 } = {}) {
   let cachedCheck = null;
   let updateInFlight = false;
+
+  async function runCmd(cmd, args, { cwd, timeout = 15_000 } = {}) {
+    if (typeof execFileSyncFn === 'function') {
+      return String(
+        execFileSyncFn(cmd, args, {
+          cwd,
+          timeout,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+        }) ?? '',
+      );
+    }
+    const runner = typeof execFileFn === 'function' ? execFileFn : execFileAsyncDefault;
+    const res = await runner(cmd, args, {
+      cwd,
+      timeout,
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    if (typeof res === 'string') return res;
+    return String(res?.stdout ?? '');
+  }
 
   async function checkForUpdate({ force = false } = {}) {
     const now = nowFn();
@@ -204,7 +211,7 @@ export function createPluginUpdater({
       // Non-fatal metadata enrichment.
     }
 
-    const gitInfo = installMode === 'git' ? inspectGitState(realRoot, execFileSyncFn) : null;
+    const gitInfo = installMode === 'git' ? await inspectGitState(realRoot, runCmd) : null;
     const hasUpdate = compareSemver(latestVersion, local.version) > 0;
     const result = {
       currentVersion: local.version,
@@ -250,9 +257,8 @@ export function createPluginUpdater({
       mkdirSync(extractDir, { recursive: true });
       writeFileSync(archivePath, buf);
 
-      execFileSyncFn('tar', ['-xzf', archivePath, '-C', extractDir], {
+      await runCmd('tar', ['-xzf', archivePath, '-C', extractDir], {
         timeout: 20_000,
-        stdio: ['ignore', 'pipe', 'pipe'],
       });
 
       const topDirs = readdirSync(extractDir, { withFileTypes: true }).filter((d) => d.isDirectory());
@@ -329,17 +335,13 @@ export function createPluginUpdater({
           err.code = 'DIRTY_WORKTREE';
           throw err;
         }
-        execFileSyncFn('git', ['fetch', 'origin', branch], {
+        await runCmd('git', ['fetch', 'origin', branch], {
           cwd: realRoot,
           timeout: 25_000,
-          encoding: 'utf8',
-          stdio: ['ignore', 'pipe', 'pipe'],
         });
-        execFileSyncFn('git', ['merge', '--ff-only', `origin/${branch}`], {
+        await runCmd('git', ['merge', '--ff-only', `origin/${branch}`], {
           cwd: realRoot,
           timeout: 15_000,
-          encoding: 'utf8',
-          stdio: ['ignore', 'pipe', 'pipe'],
         });
         const after = readLocalPackage(realRoot);
         cachedCheck = null;

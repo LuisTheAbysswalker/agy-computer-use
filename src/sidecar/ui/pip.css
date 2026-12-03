@@ -128,7 +128,17 @@ html.native-stream body,
 .pip-shell:hover .pip-badge,
 .pip-shell.is-hovered .pip-badge,
 .pip-shell.expanded .pip-badge {
-  max-width: calc(100% - 134px);
+  max-width: calc(100% - 178px);
+}
+
+@media (max-width: 240px) {
+  .pip-btn-secondary {
+    display: none;
+  }
+  .pip-shell:hover .pip-badge,
+  .pip-shell.is-hovered .pip-badge {
+    max-width: calc(100% - 130px);
+  }
 }
 
 .pip-dot {
@@ -262,6 +272,12 @@ html.native-stream body,
   pointer-events: none;
 }
 
+.pip-btn.active {
+  background: rgba(56, 189, 248, 0.28);
+  border-color: rgba(125, 211, 252, 0.55);
+  color: #7dd3fc;
+}
+
 .pip-btn-danger {
   color: #fda4af;
 }
@@ -327,6 +343,44 @@ html.native-stream body,
   color: #94a3b8;
 }
 
+.pip-toast {
+  position: absolute;
+  left: 50%;
+  bottom: 30px;
+  transform: translateX(-50%);
+  z-index: 35;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(9, 12, 19, 0.92);
+  border: 1px solid rgba(125, 211, 252, 0.42);
+  color: #f8fafc;
+  font-size: 10.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+}
+
+.pip-toast.hidden {
+  display: none;
+}
+
+.pip-zoom-pill {
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  background: rgba(15, 23, 42, 0.72);
+  color: #e2e8f0;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.pip-zoom-pill.hidden {
+  display: none;
+}
+
 .pip-unlock-btn {
   display: inline-flex;
   align-items: center;
@@ -369,7 +423,8 @@ html.native-stream body,
   transition: color 0.14s ease, background 0.14s ease;
 }
 
-.pip-shell:hover .pip-resize-grip {
+.pip-shell:hover .pip-resize-grip,
+.pip-shell.is-hovered .pip-resize-grip {
   color: rgba(248, 250, 252, 0.62);
 }
 

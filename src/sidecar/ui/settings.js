@@ -4,24 +4,12 @@
   const BOOT = window.__AGY_CU_BOOT__ || {};
   const PARAMS = new URLSearchParams(window.location.search);
   const IS_EMBEDDED_HOST = PARAMS.get('embed') === 'host';
+  const SHARED = window.AgyCuShared;
   const I18N = window.AgyCuI18n;
   const t = (key, vars) => (I18N ? I18N.t(key, vars) : key);
 
-  function readAndScrubToken() {
-    const fromQuery = PARAMS.get('token') || '';
-    if (fromQuery) {
-      try {
-        const clean = new URL(window.location.href);
-        clean.searchParams.delete('token');
-        window.history.replaceState(null, '', clean.pathname + clean.search + clean.hash);
-      } catch {
-        // Ignore history restrictions.
-      }
-    }
-    return fromQuery || BOOT.token || '';
-  }
-
-  const TOKEN = readAndScrubToken();
+  const TOKEN = SHARED.readAndScrubToken(BOOT);
+  const apiFetch = SHARED.createApiFetch(TOKEN);
 
   const TAB_KEYS = ['overview', 'preview', 'mcp', 'host'];
 
@@ -37,7 +25,10 @@
     updateError: '',
     updateNotice: '',
     searchQuery: '',
+    toolFilter: 'all',
     selectedToolName: '',
+    resetArmed: false,
+    resetTimer: null,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -61,15 +52,6 @@
     badge.classList.remove('hidden');
     clearTimeout(saveBadgeTimer);
     saveBadgeTimer = setTimeout(() => badge.classList.add('hidden'), 1800);
-  }
-
-  async function apiFetch(url, options = {}) {
-    const headers = new Headers(options.headers || {});
-    if (TOKEN) headers.set('X-Sidecar-Token', TOKEN);
-    if (options.body && typeof options.body === 'string' && !headers.has('Content-Type')) {
-      headers.set('Content-Type', 'application/json');
-    }
-    return fetch(url, { ...options, headers });
   }
 
   function updateSectionHeader() {
@@ -151,6 +133,7 @@
     let totalBytes = 0;
     let enabledBytes = 0;
     let enabledCount = 0;
+    let overriddenCount = 0;
 
     for (const item of catalog) {
       totalBytes += item.bytes || 0;
@@ -158,7 +141,33 @@
         enabledCount += 1;
         enabledBytes += item.bytes || 0;
       }
+      if (policy.isOverridden(item.name)) {
+        overriddenCount += 1;
+      }
     }
+    const disabledCount = Math.max(0, catalog.length - enabledCount);
+
+    // Keep Tab 1 KPI profile count synchronized instantaneously when toggling tools
+    if ($('kpi-profile-sub') && catalog.length > 0) {
+      $('kpi-profile-sub').textContent = t('kpi.profile_sub', { enabled: enabledCount, total: catalog.length });
+    }
+    if (state.diagnostics?.policySummary && catalog.length > 0) {
+      state.diagnostics.policySummary.enabledCount = enabledCount;
+      state.diagnostics.policySummary.totalCount = catalog.length;
+    }
+
+    // Update filter chip labels with live counts
+    const chipCounts = {
+      all: catalog.length,
+      enabled: enabledCount,
+      disabled: disabledCount,
+      overridden: overriddenCount,
+    };
+    document.querySelectorAll('#tool-filter-chips .filter-chip').forEach((chip) => {
+      const f = chip.dataset.filter || 'all';
+      chip.classList.toggle('active', f === state.toolFilter);
+      chip.textContent = t(`mcp.filter.${f}`, { n: chipCounts[f] ?? 0 });
+    });
 
     const ratio = totalBytes > 0 ? Math.round((enabledBytes / totalBytes) * 100) : 0;
     const savedPct = totalBytes > 0 ? Math.max(0, 100 - ratio) : 0;
@@ -185,6 +194,11 @@
     const q = state.searchQuery.trim().toLowerCase();
     const grouped = new Map();
     for (const item of catalog) {
+      const isEn = policy.isEnabled(item.name);
+      const isOv = policy.isOverridden(item.name);
+      if (state.toolFilter === 'enabled' && !isEn) continue;
+      if (state.toolFilter === 'disabled' && isEn) continue;
+      if (state.toolFilter === 'overridden' && !isOv) continue;
       const displaySummary = I18N?.toolSummary
         ? I18N.toolSummary(item.name, item.summary)
         : item.summary || '';
@@ -510,6 +524,12 @@
     $('set-format').value = s.streamFormat;
     $('set-quality').value = String(s.jpegQuality);
     $('set-quality-val').textContent = String(s.jpegQuality);
+    const isPng = s.streamFormat === 'png';
+    $('set-quality').disabled = isPng;
+    $('row-jpeg-quality')?.classList.toggle('row-disabled', isPng);
+    if ($('set-quality-desc')) {
+      $('set-quality-desc').textContent = isPng ? t('stream.quality.png_hint') : t('stream.quality.desc');
+    }
     $('set-compact-dim').value = String(s.compactDimension);
     $('set-expanded-dim').value = String(s.expandedDimension);
     $('set-autofollow').checked = Boolean(s.autoFollow);
@@ -536,7 +556,7 @@
     const d = state.diagnostics;
     if (!d) return;
 
-    const verText = `v${d.version || BOOT.version || '0.2.4'}`;
+    const verText = `v${d.version || BOOT.version || '0.3.0'}`;
     if ($('nav-version')) $('nav-version').textContent = verText;
     if ($('about-version')) $('about-version').textContent = verText;
 
@@ -647,6 +667,13 @@
       $('settings-path-hint').textContent = t('host.reset.path', { path: d.settingsPath });
     }
 
+    const navPipBtn = $('btn-nav-pip');
+    if (navPipBtn) {
+      const isFloating = Boolean(pip.supported && pip.visible);
+      navPipBtn.classList.toggle('pip-active', isFloating);
+      navPipBtn.textContent = isFloating ? t('settings.nav.pip_active') : t('settings.nav.pop_pip');
+    }
+
     const pipDetail = $('pip-status-detail');
     if (pipDetail) {
       if (!pip.supported) {
@@ -754,7 +781,7 @@
         navBadge.textContent = t('ops.update.badge', { ver: info.latestVersion });
         navBadge.classList.remove('hidden');
       }
-      if (info.dirtyWorkingTree) {
+      if (info.dirtyWorkingTree || info.dirty) {
         detailEl.textContent = t('ops.update.available_dirty', {
           latest: info.latestVersion,
           cur: info.currentVersion,
@@ -862,9 +889,10 @@
     }
   }
 
-  async function loadAll() {
+  async function loadAll({ force = false } = {}) {
     try {
-      const [setRes, diagRes] = await Promise.all([apiFetch('/api/settings'), apiFetch('/api/diagnostics')]);
+      const diagUrl = force ? '/api/diagnostics?force=1' : '/api/diagnostics';
+      const [setRes, diagRes] = await Promise.all([apiFetch('/api/settings'), apiFetch(diagUrl)]);
       const setData = await setRes.json();
       const diagData = await diagRes.json();
 
@@ -1011,8 +1039,61 @@
     $('set-language')?.addEventListener('change', (ev) => onSelectLanguage(ev.target.value));
 
     $('btn-refresh-diag')?.addEventListener('click', async () => {
-      await loadAll();
+      await loadAll({ force: true });
       showToast(t('toast.refreshed'));
+    });
+
+    // Clickable KPI quick-jump cards
+    const handleKpiJump = (target) => {
+      if (!target) return;
+      if (target === 'mcp') {
+        switchTab('mcp');
+      } else if (target === 'preview') {
+        switchTab('preview');
+      } else if (target === 'overview:perms') {
+        switchTab('overview');
+        $('card-permissions')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      } else if (target === 'host:driver') {
+        switchTab('host');
+        $('row-driver-path')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    };
+    document.querySelectorAll('[data-kpi-jump]').forEach((card) => {
+      card.addEventListener('click', () => handleKpiJump(card.dataset.kpiJump));
+      card.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          handleKpiJump(card.dataset.kpiJump);
+        }
+      });
+    });
+
+    // On-demand `cua-driver doctor` health check
+    $('btn-run-doctor')?.addEventListener('click', async () => {
+      const btn = $('btn-run-doctor');
+      const outEl = $('doctor-output');
+      if (!btn || btn.disabled) return;
+      btn.disabled = true;
+      btn.textContent = t('ops.doctor.busy');
+      try {
+        const res = await apiFetch('/api/diagnostics/doctor', { method: 'POST', body: '{}' });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        const text = [data.stdout, data.stderr].filter(Boolean).join('\n').trim() || 'OK';
+        if (outEl) {
+          outEl.textContent = text;
+          outEl.classList.remove('hidden');
+        }
+      } catch (err) {
+        if (outEl) {
+          outEl.textContent = t('ops.doctor.failed', { err: err.message || 'failed' });
+          outEl.classList.remove('hidden');
+        }
+        showToast(t('ops.doctor.failed', { err: err.message || 'failed' }));
+      } finally {
+        btn.disabled = false;
+        btn.textContent = t('ops.doctor.btn');
+      }
     });
 
     $('btn-open-repo')?.addEventListener('click', async () => {
@@ -1149,9 +1230,19 @@
       });
     });
 
-    $('tool-search')?.addEventListener('input', (ev) => {
-      state.searchQuery = ev.target.value || '';
+    const debouncedToolSearch = SHARED.debounce((val) => {
+      state.searchQuery = val;
       renderToolsSection();
+    }, 80);
+    $('tool-search')?.addEventListener('input', (ev) => {
+      debouncedToolSearch(ev.target.value || '');
+    });
+
+    document.querySelectorAll('#tool-filter-chips .filter-chip').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        state.toolFilter = chip.dataset.filter || 'all';
+        renderToolsSection();
+      });
     });
 
     $('btn-clear-overrides')?.addEventListener('click', () => {
@@ -1202,7 +1293,13 @@
       }
     }
 
-    $('btn-nav-pip')?.addEventListener('click', triggerPipShow);
+    $('btn-nav-pip')?.addEventListener('click', () => {
+      if (state.diagnostics?.pip?.supported && state.diagnostics?.pip?.visible) {
+        void triggerPipHide();
+      } else {
+        void triggerPipShow();
+      }
+    });
     $('btn-overview-pip-test')?.addEventListener('click', triggerPipShow);
     $('btn-overview-pip-hide')?.addEventListener('click', triggerPipHide);
     $('btn-pip-test')?.addEventListener('click', triggerPipShow);
@@ -1269,7 +1366,60 @@
       savePatch({ customDriverPath: $('set-driver-path').value }, t('toast.driver_applied'));
     });
 
+    $('btn-export-settings')?.addEventListener('click', () => {
+      if (!state.settings) return;
+      const blob = new Blob([`${JSON.stringify(state.settings, null, 2)}\n`], {
+        type: 'application/json;charset=utf-8',
+      });
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = `agy-computer-use-settings-v${BOOT.version || '0.3.0'}.json`;
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 5_000);
+      showToast(t('toast.export_done'));
+    });
+
+    $('btn-import-settings')?.addEventListener('click', () => {
+      $('input-import-settings')?.click();
+    });
+
+    $('input-import-settings')?.addEventListener('change', async (ev) => {
+      const file = ev.target.files?.[0];
+      ev.target.value = '';
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const parsed = JSON.parse(text);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('invalid');
+        }
+        await savePatch(parsed, t('toast.import_done'));
+      } catch {
+        showToast(t('toast.import_invalid'));
+      }
+    });
+
     $('btn-reset-all')?.addEventListener('click', async () => {
+      const btn = $('btn-reset-all');
+      if (!state.resetArmed) {
+        state.resetArmed = true;
+        btn?.classList.add('armed');
+        if (btn) btn.textContent = t('host.reset.confirm');
+        clearTimeout(state.resetTimer);
+        state.resetTimer = setTimeout(() => {
+          state.resetArmed = false;
+          btn?.classList.remove('armed');
+          if (btn) btn.textContent = t('host.reset.btn');
+        }, 4000);
+        return;
+      }
+      clearTimeout(state.resetTimer);
+      state.resetArmed = false;
+      btn?.classList.remove('armed');
+      if (btn) btn.textContent = t('host.reset.btn');
       try {
         const res = await apiFetch('/api/settings/reset', { method: 'POST', body: '{}' });
         const data = await res.json();
@@ -1290,7 +1440,16 @@
     renderingLang = true;
     try {
       updateSectionHeader();
-      if (state.settings) renderToolsSection();
+      if (state.settings) {
+        if ($('set-quality-desc')) {
+          $('set-quality-desc').textContent =
+            state.settings.streamFormat === 'png' ? t('stream.quality.png_hint') : t('stream.quality.desc');
+        }
+        renderToolsSection();
+      }
+      if (state.resetArmed && $('btn-reset-all')) {
+        $('btn-reset-all').textContent = t('host.reset.confirm');
+      }
       if (state.diagnostics) renderDiagnostics();
       renderUpdateState();
     } finally {

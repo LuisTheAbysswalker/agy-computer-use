@@ -791,3 +791,117 @@ test('idle auto-hot-update respects same-major, opt-in default OFF, and active-r
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('dirtyWorkingTree from updater blocks idle auto-hot-update and propagates to /api/diagnostics', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-cu-dirty-upd-'));
+  const store = createSettingsStore({ filePath: join(dir, 'settings.json') });
+  store.update({ autoInstallUpdates: true });
+  let applyCount = 0;
+
+  const srv = await createLivePaneServer({
+    port: 0,
+    adminToken: 'adm',
+    viewerToken: 'view',
+    settingsStore: store,
+    enablePassivePipObserver: false,
+    enableConversationWatcher: false,
+    disableHostPreload: true,
+    updateCheckStartupDelayMs: 15,
+    idleHotUpdateGraceMs: 0,
+    idleHotUpdateRetryMs: 40,
+    bridge: {
+      getStatus: () => ({ binaryFound: true, binaryPath: '/fake/cua-driver' }),
+      listTools: async () => [],
+      callTool: async () => ({ structuredContent: {} }),
+      destroy: () => {},
+    },
+    pluginUpdater: {
+      async checkForUpdate() {
+        return {
+          hasUpdate: true,
+          currentVersion: '0.3.0',
+          latestVersion: '0.3.1',
+          dirtyWorkingTree: true,
+          installMode: 'git',
+        };
+      },
+      async applyUpdate() {
+        applyCount += 1;
+        return { updated: true, newVersion: '0.3.1' };
+      },
+    },
+  });
+
+  try {
+    await new Promise((r) => setTimeout(r, 90));
+    assert.equal(applyCount, 0, 'dirtyWorkingTree:true MUST block idle auto-hot-update even without legacy dirty key');
+    const diag = await fetch(`${srv.origin}/api/diagnostics`, {
+      headers: { 'X-Sidecar-Token': 'adm' },
+    }).then((r) => r.json());
+    assert.equal(diag.updateNotice?.dirtyWorkingTree, true);
+    assert.equal(diag.updateNotice?.dirty, true);
+  } finally {
+    await srv.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CDP host injector uses lightweight heartbeat on steady-state syncs and re-mounts on needs_mount', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-cu-cdp-hb-'));
+  const portFile = join(dir, 'DevToolsActivePort');
+  writeFileSync(portFile, '50022\n/devtools/browser/test\n', 'utf8');
+
+  const evalExprs = [];
+  let hostAlive = true;
+
+  const injector = createHostSidebarInjector({
+    portFilePath: portFile,
+    pollIntervalMs: 0,
+    getServerInfo: () => ({ port: 54321, adminToken: 'tok-hb' }),
+    fetchFn: async () => ({
+      ok: true,
+      json: async () => [
+        {
+          type: 'page',
+          title: 'Task - Antigravity',
+          url: 'https://127.0.0.1:50015/c/abc',
+          webSocketDebuggerUrl: 'ws://127.0.0.1:50022/devtools/page/1',
+        },
+      ],
+    }),
+    connectFn: async () => ({
+      async send(method, params) {
+        evalExprs.push(params.expression);
+        if (params.expression.includes('needs_mount')) {
+          return { result: { value: { status: hostAlive ? 'already_mounted' : 'needs_mount' } } };
+        }
+        return { result: { value: { status: 'mounted' } } };
+      },
+      close() {},
+    }),
+  });
+
+  try {
+    // 1st sync: injects full host script
+    const s1 = await injector.sync();
+    assert.equal(s1.mounted, true);
+    assert.equal(evalExprs.length, 1);
+    assert.ok(evalExprs[0].length > 5000, 'First mount must evaluate full host script');
+
+    // 2nd sync while alive: sends tiny heartbeat only (< 1 KB)
+    const s2 = await injector.sync();
+    assert.equal(s2.mounted, true);
+    assert.equal(evalExprs.length, 2);
+    assert.ok(evalExprs[1].length < 800, 'Steady-state sync must use compact heartbeat check');
+
+    // 3rd sync after page reload (hostAlive = false): heartbeat triggers full re-mount
+    hostAlive = false;
+    const s3 = await injector.sync();
+    assert.equal(s3.mounted, true);
+    assert.equal(evalExprs.length, 4);
+    assert.ok(evalExprs[3].length > 5000, 'needs_mount heartbeat must trigger full script re-injection');
+  } finally {
+    await injector.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

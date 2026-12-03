@@ -1,19 +1,23 @@
 // Cross-platform Always-on-Top Floating PiP Controller, Multi-Session Isolation & In-Flight Lifecycle (`src/pip/manager.mjs`).
 
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { NdjsonLineFramer } from '../shared/ndjson.mjs';
 import { terminateChildProcess } from '../shared/process.mjs';
 import { resolvePluginDataDir } from '../shared/settings.mjs';
 import { buildAppMatchTokens } from './app-match.mjs';
 
+const execFileAsync = promisify(execFile);
+
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SWIFT_SOURCE_PATH = join(__dirname, 'macos-pip.swift');
 
 const MAX_TRACKED_RUNS = 24;
+const MAX_ACTIVITY_LOG = 40;
 const INFLIGHT_STALE_MS = 120_000;
 const MIN_MID_TASK_GRACE_SEC = 30;
 const DIRECT_ACTIVITY_PROTECT_MS = 60_000;
@@ -77,6 +81,7 @@ export function ensureMacPipBinary({
   }
 
   mkdirSync(binDir, { recursive: true });
+  const tmpBinPath = `${binPath}.${process.pid}.${Date.now()}.tmp`;
   const sckFlags = [
     '-O',
     '-framework', 'Cocoa',
@@ -86,19 +91,90 @@ export function ensureMacPipBinary({
     '-framework', 'CoreVideo',
     '-framework', 'IOSurface',
     swiftSourcePath,
-    '-o', binPath,
+    '-o', tmpBinPath,
   ];
-  const baseFlags = ['-O', '-framework', 'Cocoa', '-framework', 'WebKit', swiftSourcePath, '-o', binPath];
-  try {
-    execSyncFn('swiftc', sckFlags, { timeout: 45_000, stdio: ['ignore', 'pipe', 'pipe'] });
+  const baseFlags = ['-O', '-framework', 'Cocoa', '-framework', 'WebKit', swiftSourcePath, '-o', tmpBinPath];
+  const commitBuilt = () => {
+    if (existsSync(tmpBinPath)) {
+      renameSync(tmpBinPath, binPath);
+    }
     writeFileSync(hashPath, `${sourceHash}\n`, 'utf8');
     return { available: true, binaryPath: binPath, compiled: true };
+  };
+  try {
+    execSyncFn('swiftc', sckFlags, { timeout: 45_000, stdio: ['ignore', 'pipe', 'pipe'] });
+    return commitBuilt();
   } catch (sckErr) {
+    rmSync(tmpBinPath, { force: true });
     try {
       execSyncFn('swiftc', baseFlags, { timeout: 45_000, stdio: ['ignore', 'pipe', 'pipe'] });
-      writeFileSync(hashPath, `${sourceHash}\n`, 'utf8');
-      return { available: true, binaryPath: binPath, compiled: true };
+      return commitBuilt();
     } catch (err) {
+      rmSync(tmpBinPath, { force: true });
+      return {
+        available: false,
+        reason: `swiftc_failed: ${err?.stderr ? String(err.stderr).slice(0, 200) : err.message || sckErr.message}`,
+        binaryPath: null,
+      };
+    }
+  }
+}
+
+export async function ensureMacPipBinaryAsync({
+  dataDir = resolvePluginDataDir(),
+  swiftSourcePath = SWIFT_SOURCE_PATH,
+  platform = process.platform,
+  execAsyncFn = execFileAsync,
+} = {}) {
+  if (platform !== 'darwin') {
+    return { available: false, reason: 'macos_only', binaryPath: null };
+  }
+  if (!existsSync(swiftSourcePath)) {
+    return { available: false, reason: 'source_missing', binaryPath: null };
+  }
+
+  const binDir = join(dataDir, 'bin');
+  const binPath = join(binDir, 'agy-pip-helper');
+  const hashPath = join(binDir, 'agy-pip-helper.sha256');
+
+  const sourceHash = createHash('sha256').update(readFileSync(swiftSourcePath)).digest('hex').slice(0, 16);
+  const existingHash = existsSync(hashPath) ? readFileSync(hashPath, 'utf8').trim() : '';
+
+  if (existsSync(binPath) && existingHash === sourceHash) {
+    return { available: true, binaryPath: binPath, compiled: false };
+  }
+
+  mkdirSync(binDir, { recursive: true });
+  const tmpBinPath = `${binPath}.${process.pid}.${Date.now()}.tmp`;
+  const sckFlags = [
+    '-O',
+    '-framework', 'Cocoa',
+    '-framework', 'WebKit',
+    '-framework', 'ScreenCaptureKit',
+    '-framework', 'CoreMedia',
+    '-framework', 'CoreVideo',
+    '-framework', 'IOSurface',
+    swiftSourcePath,
+    '-o', tmpBinPath,
+  ];
+  const baseFlags = ['-O', '-framework', 'Cocoa', '-framework', 'WebKit', swiftSourcePath, '-o', tmpBinPath];
+  const commitBuilt = () => {
+    if (existsSync(tmpBinPath)) {
+      renameSync(tmpBinPath, binPath);
+    }
+    writeFileSync(hashPath, `${sourceHash}\n`, 'utf8');
+    return { available: true, binaryPath: binPath, compiled: true };
+  };
+  try {
+    await execAsyncFn('swiftc', sckFlags, { timeout: 45_000 });
+    return commitBuilt();
+  } catch (sckErr) {
+    rmSync(tmpBinPath, { force: true });
+    try {
+      await execAsyncFn('swiftc', baseFlags, { timeout: 45_000 });
+      return commitBuilt();
+    } catch (err) {
+      rmSync(tmpBinPath, { force: true });
       return {
         available: false,
         reason: `swiftc_failed: ${err?.stderr ? String(err.stderr).slice(0, 200) : err.message || sckErr.message}`,
@@ -158,13 +234,113 @@ export function createPipManager({
   let compileError = '';
   let visible = false;
   let expanded = false;
+  let pinned = false;
   let destroyed = false;
   let streamMode = 'cua-jpeg';
   let nativeScreenCaptureAccess = null;
+  let prewarmPromise = null;
+  let probePromise = null;
 
   // Per-session isolated run table so concurrent Antigravity conversations never clobber each other.
   const runs = new Map(); // runKey -> RunState
   const sessionLocks = new Map(); // lockKey -> Promise chain
+  // Bounded privacy-safe activity timeline (metadata only: tool, app, timing, pid/windowId — zero text/pixels).
+  const activityLog = [];
+  const activeStepStarts = new Map(); // `${runKey}:${tool}` -> startedAt ms
+  let activityLogSeq = 0;
+
+  function recordActivityLog({
+    runKey = '',
+    tool = '',
+    app = '',
+    session = '',
+    conversationId = '',
+    pid = null,
+    windowId = null,
+    phase = 'instant',
+    ended = false,
+    source = 'mcp',
+    now = Date.now(),
+  }) {
+    if (!tool && !ended) return;
+    const stepKey = `${runKey}:${tool}`;
+    if (phase === 'start') {
+      if (activeStepStarts.size >= 64) {
+        const oldestKey = activeStepStarts.keys().next().value;
+        if (oldestKey !== undefined) activeStepStarts.delete(oldestKey);
+      }
+      activeStepStarts.set(stepKey, now);
+      activityLog.push({
+        id: ++activityLogSeq,
+        ts: now,
+        tool: tool || 'action',
+        app: String(app || ''),
+        session: String(session || ''),
+        conversationId: String(conversationId || ''),
+        pid: pid || null,
+        windowId: windowId || null,
+        phase: 'start',
+        durationMs: null,
+        ended: false,
+        source,
+      });
+    } else if (phase === 'finish') {
+      const startedAt = activeStepStarts.get(stepKey);
+      activeStepStarts.delete(stepKey);
+      const durationMs = startedAt ? Math.max(0, now - startedAt) : null;
+      const cleanConv = String(conversationId || '');
+      // Update matching in-flight entry in place when recent so timeline stays crisp (one row per tool invocation).
+      let updated = false;
+      for (let i = activityLog.length - 1; i >= 0; i -= 1) {
+        const row = activityLog[i];
+        const convMatches = !row.conversationId || !cleanConv || row.conversationId === cleanConv;
+        if (row.phase === 'start' && row.tool === tool && row.session === String(session || '') && convMatches) {
+          row.phase = 'finish';
+          row.durationMs = durationMs;
+          if (pid && !row.pid) row.pid = pid;
+          if (windowId && !row.windowId) row.windowId = windowId;
+          if (app && !row.app) row.app = String(app);
+          if (conversationId && !row.conversationId) row.conversationId = String(conversationId);
+          updated = true;
+          break;
+        }
+      }
+      if (!updated) {
+        activityLog.push({
+          id: ++activityLogSeq,
+          ts: now,
+          tool: tool || 'action',
+          app: String(app || ''),
+          session: String(session || ''),
+          conversationId: String(conversationId || ''),
+          pid: pid || null,
+          windowId: windowId || null,
+          phase: 'finish',
+          durationMs,
+          ended: false,
+          source,
+        });
+      }
+    } else {
+      activityLog.push({
+        id: ++activityLogSeq,
+        ts: now,
+        tool: ended ? 'end_session' : tool || 'action',
+        app: String(app || ''),
+        session: String(session || ''),
+        conversationId: String(conversationId || ''),
+        pid: pid || null,
+        windowId: windowId || null,
+        phase: ended ? 'end' : phase,
+        durationMs: null,
+        ended: Boolean(ended),
+        source,
+      });
+    }
+    while (activityLog.length > MAX_ACTIVITY_LOG) {
+      activityLog.shift();
+    }
+  }
   let displayedRunKey = '';
   // Monotonic display epoch invalidates stale in-flight `displayRun()` awaits after hide/chat switch.
   let displayEpoch = 0;
@@ -333,9 +509,12 @@ export function createPipManager({
           } else if (ev.event === 'shown') {
             visible = true;
             expanded = Boolean(ev.expanded);
+            if (typeof ev.pinned === 'boolean') pinned = ev.pinned;
             if (typeof ev.nativeScreenCaptureAccess === 'boolean') {
               nativeScreenCaptureAccess = ev.nativeScreenCaptureAccess;
             }
+          } else if (ev.event === 'pinned') {
+            if (typeof ev.pinned === 'boolean') pinned = ev.pinned;
           } else if (ev.event === 'screenAccess') {
             if (typeof ev.nativeScreenCaptureAccess === 'boolean') {
               nativeScreenCaptureAccess = ev.nativeScreenCaptureAccess;
@@ -579,6 +758,19 @@ export function createPipManager({
     const myEpoch = ++displayEpoch;
     displayedRunKey = run.runKey;
 
+    if (platform === 'darwin' && !helperBin && prewarmPromise) {
+      await prewarmPromise;
+      if (
+        destroyed ||
+        myEpoch !== displayEpoch ||
+        runs.get(run.runKey) !== run ||
+        run.dismissed ||
+        (!manual && !isRunEligibleForConversation(run, activeConversationId))
+      ) {
+        return { shown: false, reason: 'superseded', runKey: run.runKey };
+      }
+    }
+
     if (platform === 'darwin' && ensureHelperProcess()) {
       const [bounds, anchorRect] = await Promise.all([
         resolvedBounds
@@ -607,6 +799,7 @@ export function createPipManager({
         fps: isAutoFps ? 60 : Number(s.defaultFps) || 30,
         autoFps: isAutoFps,
         onlyWhenHostActive: s.pipOnlyWhenHostActive !== false,
+        pinned,
         hostBundleId: 'com.google.antigravity',
         corner: s.pipCorner,
         sizePreset: s.pipSize,
@@ -817,6 +1010,29 @@ export function createPipManager({
     return { expanded };
   }
 
+  function setPinned(next) {
+    pinned = Boolean(next);
+    if (proc) {
+      sendHelper({ cmd: 'pin', pinned });
+    }
+    return { pinned };
+  }
+
+  function getActivityLog({ limit = 25, conversationId = '' } = {}) {
+    const safeLimit = Math.max(1, Math.min(MAX_ACTIVITY_LOG, Math.round(Number(limit) || 25)));
+    const conv = String(conversationId || '').trim();
+    const filtered = conv
+      ? activityLog.filter((item) => !item.conversationId || item.conversationId === conv)
+      : activityLog;
+    return filtered.slice(-safeLimit).reverse().map((item) => ({ ...item }));
+  }
+
+  function clearActivityLog() {
+    activityLog.length = 0;
+    activeStepStarts.clear();
+    return { cleared: true };
+  }
+
   function findRunForSession(cleanSession, confirmedConvId = '') {
     if (!cleanSession) return null;
     if (confirmedConvId) {
@@ -946,6 +1162,19 @@ export function createPipManager({
           run.actionApp = '';
           run.actionLabel = '任务已完成';
           run.lastActivityAt = now;
+          recordActivityLog({
+            runKey: run.runKey,
+            tool: 'end_session',
+            app: run.activeTarget?.appName || '',
+            session: run.session || cleanSession,
+            conversationId: run.conversationId || strongConvId,
+            pid: run.activeTarget?.pid || null,
+            windowId: run.activeTarget?.windowId || null,
+            phase: 'end',
+            ended: true,
+            source,
+            now,
+          });
           scheduleRunExpiry(run);
           if (visible && displayedRunKey === run.runKey && platform === 'darwin' && proc) {
             // Refresh PiP badge immediately to show completion while preserving portrait/landscape dimensions.
@@ -955,6 +1184,9 @@ export function createPipManager({
             sendHelper({
               cmd: 'show',
               url,
+              windowId: run.activeTarget?.windowId || 0,
+              onlyWhenHostActive: s.pipOnlyWhenHostActive !== false,
+              pinned,
               corner: s.pipCorner,
               width: dims.width,
               height: dims.height,
@@ -1067,6 +1299,19 @@ export function createPipManager({
         run.actionTool = tool;
         run.actionApp = run.activeTarget?.appName || app || '';
         run.actionLabel = formatActionLabel(tool, run.actionApp);
+        recordActivityLog({
+          runKey: run.runKey,
+          tool,
+          app: run.actionApp,
+          session: run.session || cleanSession,
+          conversationId: run.conversationId,
+          pid: run.activeTarget?.pid || pid || null,
+          windowId: run.activeTarget?.windowId || windowId || null,
+          phase,
+          ended: false,
+          source,
+          now,
+        });
       }
 
       scheduleRunExpiry(run);
@@ -1153,6 +1398,7 @@ export function createPipManager({
       autoHideSec: s.pipAutoHideSec,
       visible,
       expanded,
+      pinned,
       activeConversationId,
       displayedRunKey,
       activeTarget: scopedRun?.activeTarget || null,
@@ -1163,6 +1409,7 @@ export function createPipManager({
       inflightCount: scopedRun && isRunInflight(scopedRun) ? scopedRun.inflightCount : 0,
       lastActivityAt,
       lastDirectActivityAt,
+      recentActivityCount: activityLog.length,
       activeRuns,
       streamMode,
       nativeScreenCaptureAccess,
@@ -1177,6 +1424,7 @@ export function createPipManager({
       clearRunTimer(run);
     }
     runs.clear();
+    activeStepStarts.clear();
     displayedRunKey = '';
     if (proc) {
       sendHelper({ cmd: 'quit' });
@@ -1186,6 +1434,68 @@ export function createPipManager({
     }
     visible = false;
     expanded = false;
+    pinned = false;
+  }
+
+  async function prewarmBinaryAsync() {
+    if (destroyed || platform !== 'darwin' || helperBin) {
+      return { available: Boolean(helperBin), binaryPath: helperBin };
+    }
+    if (prewarmPromise) return prewarmPromise;
+    prewarmPromise = (async () => {
+      const built =
+        ensureBinary === ensureMacPipBinary
+          ? await ensureMacPipBinaryAsync({ dataDir, platform })
+          : ensureBinary({ dataDir, platform });
+      if (destroyed) return built;
+      if (built.available) {
+        helperBin = built.binaryPath;
+        compileError = '';
+      } else {
+        compileError = built.reason || 'pip_helper_unavailable';
+      }
+      return built;
+    })().finally(() => {
+      prewarmPromise = null;
+    });
+    return prewarmPromise;
+  }
+
+  async function probeNativeScreenCaptureAccessAsync({ force = false } = {}) {
+    if (destroyed || platform !== 'darwin') {
+      return nativeScreenCaptureAccess;
+    }
+    // Re-probe if forced, unknown, or previously denied while helper is idle (so newly granted TCC updates cleanly).
+    const shouldSkip =
+      !force &&
+      (nativeScreenCaptureAccess === true ||
+        (nativeScreenCaptureAccess === false && Boolean(proc && !proc.killed)));
+    if (shouldSkip) {
+      return nativeScreenCaptureAccess;
+    }
+    if (probePromise) return probePromise;
+    probePromise = (async () => {
+      try {
+        const built = await prewarmBinaryAsync();
+        if (!built?.available || !helperBin || destroyed) {
+          return nativeScreenCaptureAccess;
+        }
+        const { stdout } = await execFileAsync(helperBin, ['--check-screen-access'], {
+          encoding: 'utf8',
+          timeout: 2_500,
+        });
+        const parsed = JSON.parse(String(stdout || '{}').trim() || '{}');
+        if (typeof parsed.nativeScreenCaptureAccess === 'boolean') {
+          nativeScreenCaptureAccess = parsed.nativeScreenCaptureAccess;
+        }
+      } catch {
+        // Non-fatal; helper runtime events will still report access when spawned.
+      }
+      return nativeScreenCaptureAccess;
+    })().finally(() => {
+      probePromise = null;
+    });
+    return probePromise;
   }
 
   function probeNativeScreenCaptureAccess({ force = false } = {}) {
@@ -1246,11 +1556,16 @@ export function createPipManager({
     show,
     hide,
     setExpanded,
+    setPinned,
     reportActivity,
+    getActivityLog,
+    clearActivityLog,
     setActiveConversation,
     hasActiveRuns,
     syncConfig,
+    prewarmBinaryAsync,
     probeNativeScreenCaptureAccess,
+    probeNativeScreenCaptureAccessAsync,
     requestNativeScreenCaptureAccess,
     getStatus,
     destroy,

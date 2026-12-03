@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { PLUGIN_DISPLAY_NAME, PLUGIN_ID, PLUGIN_VERSION, SIDECAR_ID } from '../shared/constants.mjs';
 import {
+  HOST_SCRIPT_REV,
   buildContentBoundsProbeScript,
   buildHostClientScript,
   buildOpenAuxPaneScript,
@@ -188,42 +189,80 @@ export function createHostSidebarInjector({
     lastError: '',
   };
 
-  async function evaluateOnHubTargets(expression) {
+  async function discoverHubTargets({ timeoutMs = 3_000, updateState = false } = {}) {
     const info = readCdpPort(state.portFilePath);
-    state.portFileFound = Boolean(info);
-    state.cdpPort = info ? info.port : null;
+    if (updateState) {
+      state.portFileFound = Boolean(info);
+      state.cdpPort = info ? info.port : null;
+    }
     if (!info) {
-      state.targetCount = 0;
-      state.mounted = false;
-      state.lastError = 'DevToolsActivePort not found (Antigravity not launched with --remote-debugging-port)';
-      return [];
+      if (updateState) {
+        state.targetCount = 0;
+        state.mounted = false;
+        state.lastError = 'DevToolsActivePort not found (Antigravity not launched with --remote-debugging-port)';
+      }
+      return { info: null, hubs: [], reason: 'no_cdp_port' };
     }
 
     const res = await fetchFn(`http://127.0.0.1:${info.port}/json/list`, {
-      signal: AbortSignal.timeout(3_000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) {
-      throw new Error(`CDP /json/list HTTP ${res.status}`);
+      if (updateState) throw new Error(`CDP /json/list HTTP ${res.status}`);
+      return { info, hubs: [], reason: `cdp_http_${res.status}` };
     }
     const targets = await res.json();
     const hubs = (Array.isArray(targets) ? targets : []).filter(isHubTarget);
-    state.targetCount = hubs.length;
+    if (updateState) state.targetCount = hubs.length;
+    return { info, hubs, reason: hubs.length > 0 ? '' : 'no_hub_target' };
+  }
+
+  async function withHubClient(hub, fn, { timeoutMs = 4_000 } = {}) {
+    let client = null;
+    try {
+      client = await connectFn(hub.webSocketDebuggerUrl, { timeoutMs });
+      return await fn(client);
+    } finally {
+      client?.close();
+    }
+  }
+
+  async function evaluateOnHubTargets(expression) {
+    const { hubs } = await discoverHubTargets({ timeoutMs: 3_000, updateState: true });
+    if (hubs.length === 0) return [];
 
     const results = [];
     for (const hub of hubs) {
-      let client = null;
-      try {
-        client = await connectFn(hub.webSocketDebuggerUrl);
+      const value = await withHubClient(hub, async (client) => {
         const evalRes = await client.send('Runtime.evaluate', {
           expression,
           returnByValue: true,
         });
-        results.push({ target: hub.title, value: evalRes?.result?.value });
-      } finally {
-        client?.close();
-      }
+        return evalRes?.result?.value;
+      });
+      results.push({ target: hub.title, value });
     }
     return results;
+  }
+
+  function buildHeartbeatScript(srv) {
+    const check = JSON.stringify({
+      rev: HOST_SCRIPT_REV,
+      version: PLUGIN_VERSION,
+      port: Number(srv.port),
+      token: String(srv.adminToken || ''),
+      updateNotice: currentUpdateNotice,
+    });
+    return `(() => {
+      const c = ${check};
+      const h = globalThis.__agyComputerUseHost;
+      if (!h || h.rev !== c.rev || h.version !== c.version || h.port !== c.port || h.token !== c.token || !h.isAlive?.()) {
+        return { status: 'needs_mount' };
+      }
+      h.ensureMounted?.();
+      if (c.updateNotice) h.setUpdateNotice?.(c.updateNotice);
+      return { status: 'already_mounted', version: c.version, rev: c.rev };
+    })();`;
   }
 
   async function sync() {
@@ -243,17 +282,53 @@ export function createHostSidebarInjector({
         const srv = getServerInfo();
         if (!srv || !srv.port) return getStatus();
 
-        const script = buildHostClientScript({
-          port: srv.port,
-          token: srv.adminToken,
-          version: PLUGIN_VERSION,
-          pluginId: PLUGIN_ID,
-          sidecarId: SIDECAR_ID,
-          displayName: PLUGIN_DISPLAY_NAME,
-          updateNotice: currentUpdateNotice,
-        });
+        const { hubs } = await discoverHubTargets({ timeoutMs: 3_000, updateState: true });
+        if (hubs.length === 0) {
+          state.mounted = false;
+          state.lastError = state.portFileFound ? 'No Antigravity Hub target found' : state.lastError;
+          state.lastSyncAt = Date.now();
+          return getStatus();
+        }
 
-        const results = await evaluateOnHubTargets(script);
+        const useHeartbeatFirst = state.mounted;
+        let cachedFullScript = null;
+        const getFullScript = () => {
+          if (!cachedFullScript) {
+            cachedFullScript = buildHostClientScript({
+              port: srv.port,
+              token: srv.adminToken,
+              version: PLUGIN_VERSION,
+              pluginId: PLUGIN_ID,
+              sidecarId: SIDECAR_ID,
+              displayName: PLUGIN_DISPLAY_NAME,
+              updateNotice: currentUpdateNotice,
+            });
+          }
+          return cachedFullScript;
+        };
+
+        const results = [];
+        for (const hub of hubs) {
+          const value = await withHubClient(hub, async (client) => {
+            if (useHeartbeatFirst) {
+              const probeRes = await client.send('Runtime.evaluate', {
+                expression: buildHeartbeatScript(srv),
+                returnByValue: true,
+              });
+              const probeVal = probeRes?.result?.value;
+              if (probeVal?.status === 'already_mounted') {
+                return probeVal;
+              }
+            }
+            const evalRes = await client.send('Runtime.evaluate', {
+              expression: getFullScript(),
+              returnByValue: true,
+            });
+            return evalRes?.result?.value;
+          });
+          results.push({ target: hub.title, value });
+        }
+
         state.mounted = results.some(
           (r) => r.value?.status === 'mounted' || r.value?.status === 'already_mounted',
         );
@@ -273,28 +348,25 @@ export function createHostSidebarInjector({
 
   async function getHostContentBounds({ timeoutMs = 1_500 } = {}) {
     try {
-      const info = readCdpPort(state.portFilePath);
-      if (!info) return null;
-      const res = await fetchFn(`http://127.0.0.1:${info.port}/json/list`, {
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      if (!res.ok) return null;
-      const targets = await res.json();
-      const hubs = (Array.isArray(targets) ? targets : []).filter(isHubTarget);
+      const { hubs } = await discoverHubTargets({ timeoutMs });
       if (hubs.length === 0) return null;
 
       const probeExpr = buildContentBoundsProbeScript();
       const candidates = [];
       for (const hub of hubs) {
-        let client = null;
         try {
-          client = await connectFn(hub.webSocketDebuggerUrl, { timeoutMs });
-          const evalRes = await client.send(
-            'Runtime.evaluate',
-            { expression: probeExpr, returnByValue: true },
-            timeoutMs,
+          const val = await withHubClient(
+            hub,
+            async (client) => {
+              const evalRes = await client.send(
+                'Runtime.evaluate',
+                { expression: probeExpr, returnByValue: true },
+                timeoutMs,
+              );
+              return evalRes?.result?.value;
+            },
+            { timeoutMs },
           );
-          const val = evalRes?.result?.value;
           if (
             val &&
             typeof val === 'object' &&
@@ -309,8 +381,6 @@ export function createHostSidebarInjector({
           }
         } catch {
           // Ignore individual target failures.
-        } finally {
-          client?.close();
         }
       }
       if (candidates.length === 0) return null;
@@ -331,14 +401,7 @@ export function createHostSidebarInjector({
 
   async function getActiveConversationId({ timeoutMs = 1_000 } = {}) {
     try {
-      const info = readCdpPort(state.portFilePath);
-      if (!info) return null;
-      const res = await fetchFn(`http://127.0.0.1:${info.port}/json/list`, {
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      if (!res.ok) return null;
-      const targets = await res.json();
-      const hubs = (Array.isArray(targets) ? targets : []).filter(isHubTarget);
+      const { hubs } = await discoverHubTargets({ timeoutMs });
       if (hubs.length === 0) return null;
 
       // Fast path (~15ms, zero WebSocket): single Antigravity Hub window.
@@ -351,21 +414,22 @@ export function createHostSidebarInjector({
       for (const hub of hubs) {
         const conv = extractConversationIdFromUrl(hub.url);
         if (!fallbackConv && conv) fallbackConv = conv;
-        let client = null;
         try {
-          client = await connectFn(hub.webSocketDebuggerUrl, { timeoutMs: Math.min(timeoutMs, 800) });
-          const evalRes = await client.send(
-            'Runtime.evaluate',
-            { expression: 'Boolean(document.hasFocus && document.hasFocus())', returnByValue: true },
-            Math.min(timeoutMs, 800),
+          const focused = await withHubClient(
+            hub,
+            async (client) => {
+              const evalRes = await client.send(
+                'Runtime.evaluate',
+                { expression: 'Boolean(document.hasFocus && document.hasFocus())', returnByValue: true },
+                Math.min(timeoutMs, 800),
+              );
+              return evalRes?.result?.value === true;
+            },
+            { timeoutMs: Math.min(timeoutMs, 800) },
           );
-          if (evalRes?.result?.value === true) {
-            return conv;
-          }
+          if (focused) return conv;
         } catch {
           // Try next hub window.
-        } finally {
-          client?.close();
         }
       }
       return fallbackConv;
@@ -376,15 +440,8 @@ export function createHostSidebarInjector({
 
   async function openAuxPaneInHost({ timeoutMs = 3_500 } = {}) {
     try {
-      const info = readCdpPort(state.portFilePath);
-      if (!info) return { opened: false, reason: 'no_cdp_port' };
-      const res = await fetchFn(`http://127.0.0.1:${info.port}/json/list`, {
-        signal: AbortSignal.timeout(Math.min(timeoutMs, 2_000)),
-      });
-      if (!res.ok) return { opened: false, reason: `cdp_http_${res.status}` };
-      const targets = await res.json();
-      const hubs = (Array.isArray(targets) ? targets : []).filter(isHubTarget);
-      if (hubs.length === 0) return { opened: false, reason: 'no_hub_target' };
+      const { hubs, reason } = await discoverHubTargets({ timeoutMs: Math.min(timeoutMs, 2_000) });
+      if (hubs.length === 0) return { opened: false, reason };
 
       const expr = buildOpenAuxPaneScript({
         pluginId: PLUGIN_ID,
@@ -392,22 +449,24 @@ export function createHostSidebarInjector({
         displayName: PLUGIN_DISPLAY_NAME,
       });
       for (const hub of hubs) {
-        let client = null;
         try {
-          client = await connectFn(hub.webSocketDebuggerUrl, { timeoutMs: Math.min(timeoutMs, 2_000) });
-          const evalRes = await client.send(
-            'Runtime.evaluate',
-            { expression: expr, returnByValue: true, awaitPromise: true },
-            timeoutMs,
+          const val = await withHubClient(
+            hub,
+            async (client) => {
+              const evalRes = await client.send(
+                'Runtime.evaluate',
+                { expression: expr, returnByValue: true, awaitPromise: true },
+                timeoutMs,
+              );
+              return evalRes?.result?.value;
+            },
+            { timeoutMs: Math.min(timeoutMs, 2_000) },
           );
-          const val = evalRes?.result?.value;
           if (val && val.opened === true) {
             return { opened: true, via: val.via || 'cdp' };
           }
         } catch {
           // Try next hub target if any.
-        } finally {
-          client?.close();
         }
       }
       return { opened: false, reason: 'aux_pane_unavailable' };
@@ -427,27 +486,22 @@ export function createHostSidebarInjector({
 
   async function reloadHostTargets({ ignoreCache = true, timeoutMs = 3_000 } = {}) {
     try {
-      const info = readCdpPort(state.portFilePath);
-      if (!info) return { refreshed: false, reloadedCount: 0, reason: 'no_cdp_port' };
-      const res = await fetchFn(`http://127.0.0.1:${info.port}/json/list`, {
-        signal: AbortSignal.timeout(Math.min(timeoutMs, 2_000)),
-      });
-      if (!res.ok) return { refreshed: false, reloadedCount: 0, reason: `cdp_http_${res.status}` };
-      const targets = await res.json();
-      const hubs = (Array.isArray(targets) ? targets : []).filter(isHubTarget);
-      if (hubs.length === 0) return { refreshed: false, reloadedCount: 0, reason: 'no_hub_target' };
+      const { hubs, reason } = await discoverHubTargets({ timeoutMs: Math.min(timeoutMs, 2_000) });
+      if (hubs.length === 0) return { refreshed: false, reloadedCount: 0, reason };
 
       let reloadedCount = 0;
       for (const hub of hubs) {
-        let client = null;
         try {
-          client = await connectFn(hub.webSocketDebuggerUrl, { timeoutMs: Math.min(timeoutMs, 2_000) });
-          await client.send('Page.reload', { ignoreCache: Boolean(ignoreCache) }, timeoutMs);
+          await withHubClient(
+            hub,
+            async (client) => {
+              await client.send('Page.reload', { ignoreCache: Boolean(ignoreCache) }, timeoutMs);
+            },
+            { timeoutMs: Math.min(timeoutMs, 2_000) },
+          );
           reloadedCount += 1;
         } catch {
           // Try next hub target if any.
-        } finally {
-          client?.close();
         }
       }
       return {

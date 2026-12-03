@@ -154,3 +154,48 @@ test('DiscoveryService prefers cross-lease daemon sessions and flags displaysKno
   assert.equal(snap.sessions.length, 1);
   assert.equal(snap.sessions[0].session, 'external-agent');
 });
+
+test('DiscoveryService caches granted permissions and daemon sessions within TTL, but never caches missing permissions', async () => {
+  let permCalls = 0;
+  let sessionCalls = 0;
+  let grantPerms = true;
+  const mockBridge = {
+    getStatus: () => ({ binaryFound: true, connected: true }),
+    async listDaemonSessions() {
+      sessionCalls += 1;
+      return [{ session: 's1', state: 'active', idle_seconds: 1 }];
+    },
+    async callTool(name) {
+      if (name === 'list_windows') return { structuredContent: { windows: [] } };
+      if (name === 'agent_display') return { structuredContent: { displays: [] } };
+      if (name === 'check_permissions') {
+        permCalls += 1;
+        return { structuredContent: { accessibility: grantPerms, screen_recording: true } };
+      }
+      return { structuredContent: {} };
+    },
+  };
+
+  const svc = new DiscoveryService(mockBridge, {
+    cacheTtlMs: 0,
+    permissionsTtlMs: 10_000,
+    sessionsTtlMs: 10_000,
+  });
+
+  await svc.getSnapshot();
+  await svc.getSnapshot();
+  assert.equal(permCalls, 1, 'Granted permissions should be reused across non-forced snapshots');
+  assert.equal(sessionCalls, 1, 'Daemon sessions should be reused within sessionsTtlMs');
+
+  // Force refresh bypasses both caches
+  await svc.getSnapshot({ force: true });
+  assert.equal(permCalls, 2);
+  assert.equal(sessionCalls, 2);
+
+  // Missing permission must NEVER be cached
+  grantPerms = false;
+  svc.invalidate();
+  await svc.getSnapshot();
+  await svc.getSnapshot();
+  assert.equal(permCalls, 4, 'Missing permissions must be re-checked on every snapshot');
+});

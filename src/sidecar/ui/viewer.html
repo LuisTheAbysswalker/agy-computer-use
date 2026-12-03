@@ -32,14 +32,25 @@
             <option value="15">15 fps</option>
             <option value="30">30 fps</option>
           </select>
-          <button id="lb-zoom-out" class="glass-btn" title="缩小">−</button>
-          <span id="lb-zoom-label" class="zoom-label">Fit</span>
-          <button id="lb-zoom-in" class="glass-btn" title="放大">＋</button>
-          <button id="lb-zoom-reset" class="glass-btn" data-i18n="common.reset">重置</button>
-          <button id="btn-pause" class="glass-btn">
-            <span id="pause-icon">⏸</span>
+          <button id="lb-zoom-out" class="glass-btn glass-btn-icon" aria-label="Zoom out">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3.5 8h9"/></svg>
           </button>
-          <button id="btn-snapshot" class="glass-btn">📷</button>
+          <span id="lb-zoom-label" class="zoom-label">Fit</span>
+          <button id="lb-zoom-in" class="glass-btn glass-btn-icon" aria-label="Zoom in">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3.5v9M3.5 8h9"/></svg>
+          </button>
+          <button id="lb-zoom-reset" class="glass-btn" data-i18n="common.reset">重置</button>
+          <button id="btn-pause" class="glass-btn glass-btn-icon" data-i18n-title="pip.ui.title_pause" aria-label="Pause or resume">
+            <span id="pause-icon" class="svg-glyph">
+              <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="4" y="3.2" width="2.8" height="9.6" rx="0.9"/><rect x="9.2" y="3.2" width="2.8" height="9.6" rx="0.9"/></svg>
+            </span>
+          </button>
+          <button id="btn-copy-snap" class="glass-btn glass-btn-icon" data-i18n-title="aux.copy_snap_title" aria-label="Copy PNG">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><rect x="5.2" y="5.2" width="8.2" height="8.2" rx="1.6"/><path d="M3.8 10.8h-.6a1.4 1.4 0 0 1-1.4-1.4V3.6a1.4 1.4 0 0 1 1.4-1.4h5.8a1.4 1.4 0 0 1 1.4 1.4v.6"/></svg>
+          </button>
+          <button id="btn-snapshot" class="glass-btn glass-btn-icon" title="Download PNG" aria-label="Download PNG">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 5.4a1.4 1.4 0 0 1 1.4-1.4h1.6l.9-1.3h3.8l.9 1.3h1.6a1.4 1.4 0 0 1 1.4 1.4v6.2a1.4 1.4 0 0 1-1.4 1.4H3.6a1.4 1.4 0 0 1-1.4-1.4V5.4z"/><circle cx="8" cy="8.5" r="2.3"/></svg>
+          </button>
         </div>
       </header>
 
@@ -57,6 +68,7 @@
       </footer>
     </div>
     <div id="toast" class="toast hidden" role="status"></div>
+    <script defer src="/assets/shared.js"></script>
     <script defer src="/assets/i18n.js"></script>
     <script defer src="/assets/viewport.js"></script>
     <script defer src="/assets/app.js"></script>

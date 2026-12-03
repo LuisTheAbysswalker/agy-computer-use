@@ -2,26 +2,14 @@
 // Classic IIFE (zero ES module imports) so it runs identically in WKWebView, Electron, and Chromium.
 (function () {
   const BOOT = window.__AGY_CU_BOOT__ || {};
-  const PARAMS = new URLSearchParams(window.location.search);
+  const SHARED = window.AgyCuShared;
   const I18N = window.AgyCuI18n;
   const t = (key, vars) => (I18N ? I18N.t(key, vars) : key);
 
-  function readToken() {
-    const q = PARAMS.get('token') || PARAMS.get('viewerToken') || '';
-    if (q) {
-      try {
-        const clean = new URL(window.location.href);
-        clean.searchParams.delete('token');
-        clean.searchParams.delete('viewerToken');
-        window.history.replaceState(null, '', clean.pathname + clean.search);
-      } catch {
-        // Ignore history restrictions in embedded WKWebView.
-      }
-    }
-    return q || BOOT.token || '';
-  }
-
-  const TOKEN = readToken();
+  const TOKEN = SHARED.readAndScrubToken(BOOT);
+  const apiFetch = SHARED.createApiFetch(TOKEN);
+  const hudMeter = SHARED.createHudMeter();
+  const ICONS = SHARED.ICONS;
   const NATIVE_HOST = window.webkit?.messageHandlers?.pipHost || null;
 
   const state = {
@@ -32,6 +20,7 @@
     appName: '',
     actionLabel: '',
     expanded: false,
+    pinned: false,
     paused: false,
     nativeStream: false,
     nativeFps: 60,
@@ -40,10 +29,6 @@
     fps: 30,
     effectiveFps: 30,
     ewmaLatencyMs: 0,
-    hudLastFlushAt: 0,
-    hudRenderedFrames: 0,
-    hudWindowStart: 0,
-    hudModeKey: '',
     consecutive304: 0,
     streamFormat: 'jpeg',
     jpegQuality: 82,
@@ -56,6 +41,7 @@
     panY: 0,
     panning: false,
     panStart: { x: 0, y: 0, panX: 0, panY: 0 },
+    snapBusy: false,
     stopArmed: false,
     stopTimer: null,
   };
@@ -70,8 +56,13 @@
     label: document.getElementById('pip-label'),
     hint: document.getElementById('pip-hint'),
     meta: document.getElementById('pip-meta'),
+    zoomBadge: document.getElementById('pip-zoom-badge'),
+    toast: document.getElementById('pip-toast'),
     btnUnlockGpu: document.getElementById('pip-unlock-gpu'),
+    btnPin: document.getElementById('pip-pin'),
+    btnSnap: document.getElementById('pip-snap'),
     btnExpand: document.getElementById('pip-expand'),
+    expandGlyph: document.getElementById('pip-expand-glyph'),
     btnPause: document.getElementById('pip-pause'),
     pauseGlyph: document.getElementById('pip-pause-glyph'),
     btnStop: document.getElementById('pip-stop'),
@@ -83,28 +74,21 @@
   let frameAbort = null;
   let frameTimer = null;
   let rafId = 0;
+  let toastTimer = null;
   let panelHidden = false;
 
-  function apiFetch(url, options = {}) {
-    const headers = new Headers(options.headers || {});
-    if (TOKEN) headers.set('X-Sidecar-Token', TOKEN);
-    if (options.body && typeof options.body === 'string' && !headers.has('Content-Type')) {
-      headers.set('Content-Type', 'application/json');
-    }
-    return fetch(url, { ...options, headers });
+  function showMiniToast(msg) {
+    if (!el.toast) return;
+    el.toast.textContent = msg;
+    el.toast.classList.remove('hidden');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.toast.classList.add('hidden'), 1800);
   }
 
   function setDot(kind) {
     if (!el.dot) return;
     el.dot.className = `pip-dot${kind ? ` ${kind}` : ''}`;
   }
-
-  const PAUSE_SVG =
-    '<svg viewBox="0 0 16 16" fill="currentColor"><rect x="4" y="3.2" width="2.8" height="9.6" rx="0.9"/><rect x="9.2" y="3.2" width="2.8" height="9.6" rx="0.9"/></svg>';
-  const PLAY_SVG =
-    '<svg viewBox="0 0 16 16" fill="currentColor"><path d="M4.6 3.2l8.2 4.8-8.2 4.8V3.2z"/></svg>';
-  const STOP_SVG =
-    '<svg viewBox="0 0 16 16" fill="currentColor"><rect x="4" y="4" width="8" height="8" rx="1.8"/></svg>';
 
   let lastReportedCursor = '';
   function reportNativeCursor(kind) {
@@ -113,7 +97,37 @@
     NATIVE_HOST.postMessage({ action: 'setCursor', kind });
   }
 
+  function syncExpandedUi() {
+    el.shell?.classList.toggle('expanded', state.expanded);
+    if (el.expandGlyph) {
+      el.expandGlyph.innerHTML = state.expanded ? ICONS.restore : ICONS.expand;
+    }
+    updateHintText();
+    syncZoomBadge();
+    refreshControlTips();
+  }
+
+  function syncPinnedUi() {
+    el.btnPin?.classList.toggle('active', state.pinned);
+    refreshControlTips();
+  }
+
+  function syncZoomBadge() {
+    if (!el.zoomBadge) return;
+    const show = state.expanded && state.zoom > 1.02;
+    el.zoomBadge.classList.toggle('hidden', !show);
+    if (show) {
+      el.zoomBadge.textContent = `${Math.round(state.zoom * 100)}%`;
+    }
+  }
+
   function refreshControlTips() {
+    if (el.btnPin) {
+      el.btnPin.dataset.tip = state.pinned ? t('pip.ui.tip_unpin') : t('pip.ui.tip_pin');
+    }
+    if (el.btnSnap) {
+      el.btnSnap.dataset.tip = t('pip.ui.tip_snap');
+    }
     if (el.btnExpand) {
       el.btnExpand.dataset.tip = state.expanded ? t('pip.ui.tip_restore') : t('pip.ui.tip_expand');
     }
@@ -162,33 +176,25 @@
     if (state.nativeStream) {
       const prefix = state.fpsMode === 'auto' ? 'Auto · ' : '';
       el.meta.textContent = `${prefix}${state.nativeFps || state.fps} fps · GPU`;
-      state.hudModeKey = 'gpu';
+      hudMeter.reset();
       return;
     }
-    const now = performance.now();
-    const modeKey = `${idle ? 'idle' : 'active'}:${state.expanded ? 'exp' : 'cmp'}:${state.fpsMode}`;
-    const modeChanged = modeKey !== state.hudModeKey;
-    if (!force && !modeChanged && now - state.hudLastFlushAt < 1000) {
-      return;
-    }
-    const windowMs = state.hudWindowStart > 0 ? Math.max(250, now - state.hudWindowStart) : 0;
-    const measuredFps =
-      !idle && windowMs > 0 && state.hudRenderedFrames > 0
-        ? Math.max(1, Math.min(60, Math.round((state.hudRenderedFrames * 1000) / windowMs)))
-        : state.effectiveFps;
-    state.hudLastFlushAt = now;
-    state.hudWindowStart = now;
-    state.hudRenderedFrames = 0;
-    state.hudModeKey = modeKey;
+    const sample = hudMeter.sample({
+      key: `${idle ? 'idle' : 'active'}:${state.expanded ? 'exp' : 'cmp'}:${state.fpsMode}`,
+      isIdle: idle,
+      effectiveFps: state.effectiveFps,
+      force,
+    });
+    if (!sample) return;
 
     const prefix = state.fpsMode === 'auto' ? 'Auto · ' : '';
     const smoothMs = Math.max(1, Math.round(state.ewmaLatencyMs || 0));
     if (idle) {
       el.meta.textContent = `${prefix}${state.effectiveFps} fps · idle`;
     } else if (state.expanded && smoothMs > 0) {
-      el.meta.textContent = `${prefix}${measuredFps} fps · ${smoothMs}ms`;
+      el.meta.textContent = `${prefix}${sample.measuredFps} fps · ${smoothMs}ms`;
     } else {
-      el.meta.textContent = `${prefix}${measuredFps} fps`;
+      el.meta.textContent = `${prefix}${sample.measuredFps} fps`;
     }
   }
 
@@ -256,6 +262,7 @@
     state.zoom = 1;
     state.panX = 0;
     state.panY = 0;
+    syncZoomBadge();
     scheduleRender();
   }
 
@@ -269,13 +276,48 @@
     state.expanded = !state.expanded;
     state.lastEtag = '';
     resetZoom();
-    updateHintText();
-    refreshControlTips();
+    syncExpandedUi();
     updateMetaHud({ force: true });
     if (NATIVE_HOST) {
       NATIVE_HOST.postMessage({ action: 'setExpanded', expanded: state.expanded });
     }
     scheduleNextFrame(10);
+  }
+
+  function togglePin() {
+    state.pinned = !state.pinned;
+    syncPinnedUi();
+    if (NATIVE_HOST) {
+      NATIVE_HOST.postMessage({ action: 'setPinned', pinned: state.pinned });
+    } else {
+      void apiFetch('/api/pip/pin', {
+        method: 'POST',
+        body: JSON.stringify({ pinned: state.pinned }),
+      }).catch(() => {});
+    }
+    showMiniToast(state.pinned ? t('pip.ui.toast_pinned') : t('pip.ui.toast_unpinned'));
+  }
+
+  async function copySnapshotToClipboard() {
+    if (state.snapBusy || !state.selected) return;
+    state.snapBusy = true;
+    try {
+      const res = await apiFetch('/api/snapshot/copy', {
+        method: 'POST',
+        body: JSON.stringify({
+          pid: state.selected.pid,
+          windowId: state.selected.windowId,
+          dim: state.expandedDim,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || 'failed');
+      showMiniToast(t('pip.ui.toast_copied'));
+    } catch {
+      showMiniToast(t('pip.ui.toast_copy_fail'));
+    } finally {
+      state.snapBusy = false;
+    }
   }
 
   function closePip() {
@@ -327,6 +369,10 @@
       if (typeof pipSt.nativeScreenCaptureAccess === 'boolean') {
         state.nativeScreenAccess = pipSt.nativeScreenCaptureAccess;
         syncUnlockGpuButton();
+      }
+      if (typeof pipSt.pinned === 'boolean' && pipSt.pinned !== state.pinned) {
+        state.pinned = pipSt.pinned;
+        syncPinnedUi();
       }
       state.actionLabel =
         (I18N && (pipSt.actionTool || pipSt.actionEnded)
@@ -382,26 +428,6 @@
     }
   }
 
-  function computeAdaptiveDelay(elapsedMs, wasStatic) {
-    if (state.fpsMode !== 'auto') {
-      const idleFps = wasStatic && state.consecutive304 >= 3 ? Math.min(state.fps, 3) : state.fps;
-      state.effectiveFps = idleFps;
-      return Math.max(0, Math.round(1000 / idleFps) - elapsedMs);
-    }
-    if (wasStatic && state.consecutive304 >= 3) {
-      state.effectiveFps = state.consecutive304 >= 8 ? 2 : 3;
-      return Math.max(0, Math.round(1000 / state.effectiveFps) - elapsedMs);
-    }
-    const avg = state.ewmaLatencyMs || elapsedMs || 95;
-    // Run at full sustainable pipeline rate up to 260ms/frame; step down with breathing room only under real stall.
-    if (avg <= 260) {
-      state.effectiveFps = Math.max(4, Math.min(30, Math.round(1000 / Math.max(33, avg))));
-      return Math.max(0, Math.round(1000 / 30) - elapsedMs);
-    }
-    state.effectiveFps = Math.max(2, Math.floor(850 / avg));
-    return Math.max(35, Math.round(1000 / state.effectiveFps) - elapsedMs);
-  }
-
   function scheduleNextFrame(delayMs = null) {
     clearTimeout(frameTimer);
     if (state.nativeStream) return;
@@ -430,7 +456,6 @@
     frameAbort = controller;
 
     const { pid, windowId } = state.selected;
-    // In compact 360px fallback mode, cap capture edge to 480px & q<=76 to maximize fallback FPS.
     const dim = state.expanded ? state.expandedDim : Math.min(state.compactDim, 480);
     const quality = state.expanded ? state.jpegQuality : Math.min(state.jpegQuality, 76);
     const headers = {};
@@ -457,7 +482,7 @@
       if (res.status === 304) {
         state.consecutive304 += 1;
         setDot('live');
-        const nextDelay = computeAdaptiveDelay(elapsed, true);
+        const nextDelay = SHARED.computeAdaptiveDelay(state, elapsed, true);
         updateMetaHud({ idle: state.consecutive304 >= 3 });
         scheduleNextFrame(nextDelay);
         return;
@@ -484,9 +509,9 @@
       state.lastEtag = etag;
       if (el.empty) el.empty.classList.add('hidden');
       setDot('live');
-      state.hudRenderedFrames += 1;
+      hudMeter.recordFrame();
       const totalElapsed = performance.now() - startedAt;
-      const nextDelay = computeAdaptiveDelay(totalElapsed, false);
+      const nextDelay = SHARED.computeAdaptiveDelay(state, totalElapsed, false);
       updateMetaHud({ idle: false });
       scheduleRender();
       scheduleNextFrame(nextDelay);
@@ -508,6 +533,16 @@
       }
     });
 
+    el.btnPin?.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      togglePin();
+    });
+
+    el.btnSnap?.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      void copySnapshotToClipboard();
+    });
+
     el.btnExpand?.addEventListener('click', (ev) => {
       ev.stopPropagation();
       toggleExpand();
@@ -516,7 +551,7 @@
     el.btnPause?.addEventListener('click', (ev) => {
       ev.stopPropagation();
       state.paused = !state.paused;
-      if (el.pauseGlyph) el.pauseGlyph.innerHTML = state.paused ? PLAY_SVG : PAUSE_SVG;
+      if (el.pauseGlyph) el.pauseGlyph.innerHTML = state.paused ? ICONS.play : ICONS.pause;
       refreshControlTips();
       if (NATIVE_HOST) {
         NATIVE_HOST.postMessage({ action: 'setPaused', paused: state.paused });
@@ -548,7 +583,7 @@
           state.stopArmed = false;
           el.btnStop.classList.remove('armed');
           el.shell?.classList.remove('controls-pinned');
-          if (el.stopGlyph) el.stopGlyph.innerHTML = STOP_SVG;
+          if (el.stopGlyph) el.stopGlyph.innerHTML = ICONS.stop;
           refreshControlTips();
         }, 3500);
         return;
@@ -557,7 +592,7 @@
       state.stopArmed = false;
       el.btnStop.classList.remove('armed');
       el.shell?.classList.remove('controls-pinned');
-      if (el.stopGlyph) el.stopGlyph.innerHTML = STOP_SVG;
+      if (el.stopGlyph) el.stopGlyph.innerHTML = ICONS.stop;
       refreshControlTips();
       try {
         await apiFetch('/api/revoke', { method: 'POST', body: '{}' });
@@ -576,15 +611,27 @@
       }
     });
 
+    // Cursor-pivot wheel zoom in expanded PiP mode
     el.viewport?.addEventListener(
       'wheel',
       (ev) => {
         if (!state.expanded) return;
         ev.preventDefault();
         const factor = ev.deltaY < 0 ? 1.15 : 1 / 1.15;
-        state.zoom = Math.max(1, Math.min(4.5, state.zoom * factor));
-        if (state.zoom <= 1.02) resetZoom();
-        else scheduleRender();
+        const nextZoom = Math.max(1, Math.min(4.5, state.zoom * factor));
+        if (nextZoom <= 1.02) {
+          resetZoom();
+          return;
+        }
+        const rect = el.viewport.getBoundingClientRect();
+        const cx = ev.clientX - rect.left - rect.width / 2;
+        const cy = ev.clientY - rect.top - rect.height / 2;
+        const ratio = nextZoom / state.zoom;
+        state.panX = cx - (cx - state.panX) * ratio;
+        state.panY = cy - (cy - state.panY) * ratio;
+        state.zoom = nextZoom;
+        syncZoomBadge();
+        scheduleRender();
       },
       { passive: false },
     );
@@ -705,7 +752,6 @@
       }
     });
 
-    // Sync native macOS cursor immediately across interactive zones (even while Antigravity is frontmost)
     el.shell?.addEventListener('pointermove', (ev) => {
       if (windowResizing) {
         reportNativeCursor('nwse-resize');
@@ -739,9 +785,12 @@
   window.__agyPipSync = function (opts = {}) {
     if (typeof opts.expanded === 'boolean') {
       state.expanded = opts.expanded;
-      updateHintText();
-      refreshControlTips();
       resetZoom();
+      syncExpandedUi();
+    }
+    if (typeof opts.pinned === 'boolean') {
+      state.pinned = opts.pinned;
+      syncPinnedUi();
     }
     if (typeof opts.hidden === 'boolean') {
       const wasHidden = panelHidden;
@@ -761,8 +810,12 @@
     panelHidden = false;
     if (typeof opts.expanded === 'boolean') {
       state.expanded = opts.expanded;
-      updateHintText();
       resetZoom();
+      syncExpandedUi();
+    }
+    if (typeof opts.pinned === 'boolean') {
+      state.pinned = opts.pinned;
+      syncPinnedUi();
     }
     if (typeof opts.nativeStream === 'boolean') {
       applyNativeStreamMode(opts.nativeStream, Number(opts.nativeFps) || 0);
@@ -773,10 +826,11 @@
   };
 
   I18N?.applyDom();
-  refreshControlTips();
+  syncExpandedUi();
+  syncPinnedUi();
   I18N?.onChange(() => {
-    updateHintText();
-    refreshControlTips();
+    syncExpandedUi();
+    syncPinnedUi();
     updateLabel();
   });
   wire();

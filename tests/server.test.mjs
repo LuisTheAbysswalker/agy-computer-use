@@ -327,3 +327,111 @@ test('Sidecar HTTP server issues HttpOnly reload cookies without enabling API CS
   );
   assert.equal(removeCalls.length, 1);
 });
+
+test('Sidecar v0.3.0 endpoints (move-to-main, snapshot/copy, diagnostics/doctor, shared.js) enforce admin auth and validation', async () => {
+  const baseBridge = createMockBridge();
+  const extendedBridge = {
+    ...baseBridge,
+    async callTool(name, args) {
+      if (name === 'get_screen_size') {
+        baseBridge.calls.push({ name, args });
+        return { structuredContent: { width: 1512, height: 982 } };
+      }
+      return baseBridge.callTool(name, args);
+    },
+    async runCli(args) {
+      if (args[0] === 'doctor') {
+        return { stdout: 'cua-driver doctor: all checks passed', stderr: '' };
+      }
+      return { stdout: '', stderr: '' };
+    },
+  };
+
+  let copiedBytes = 0;
+  const srv = await createLivePaneServer({
+    port: 0,
+    adminToken: 'adm-v3',
+    viewerToken: 'view-v3',
+    bridge: extendedBridge,
+    allowNonMacDisplay: true,
+    disableHostPreload: true,
+    copyPngToClipboard: async (buf) => {
+      copiedBytes = buf.length;
+      return { copied: true, bytes: buf.length };
+    },
+  });
+
+  try {
+    // 1. /assets/shared.js serves cleanly and runs adaptive FPS + HUD meter without DOM
+    const sharedRes = await fetch(`${srv.origin}/assets/shared.js`);
+    assert.equal(sharedRes.status, 200);
+    const sharedSrc = await sharedRes.text();
+    const sandbox = { performance: { now: () => 1000 } };
+    new Function('window', 'performance', sharedSrc)(sandbox, sandbox.performance);
+    assert.ok(sandbox.AgyCuShared && typeof sandbox.AgyCuShared.computeAdaptiveDelay === 'function');
+    const st = { fpsMode: 'auto', fps: 30, effectiveFps: 30, ewmaLatencyMs: 80, consecutive304: 0 };
+    const delayActive = sandbox.AgyCuShared.computeAdaptiveDelay(st, 80, false);
+    assert.equal(delayActive, 0);
+    assert.ok(st.effectiveFps >= 10);
+    st.consecutive304 = 9;
+    sandbox.AgyCuShared.computeAdaptiveDelay(st, 40, true);
+    assert.equal(st.effectiveFps, 2);
+
+    // 2. Viewer token MUST be rejected on all new mutating endpoints (403)
+    for (const path of ['/api/window/move-to-main', '/api/snapshot/copy', '/api/diagnostics/doctor', '/api/activity/clear', '/api/pip/pin']) {
+      const r = await fetch(`${srv.origin}${path}`, {
+        method: 'POST',
+        headers: { 'X-Sidecar-Token': 'view-v3', 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      assert.equal(r.status, 403, `${path} must reject read-only viewer token`);
+    }
+
+    // 3. Invalid pid/windowId fail closed with 400
+    const badMove = await fetch(`${srv.origin}/api/window/move-to-main`, {
+      method: 'POST',
+      headers: { 'X-Sidecar-Token': 'adm-v3', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pid: -1, windowId: 99 }),
+    });
+    assert.equal(badMove.status, 400);
+
+    const badCopy = await fetch(`${srv.origin}/api/snapshot/copy`, {
+      method: 'POST',
+      headers: { 'X-Sidecar-Token': 'adm-v3', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pid: 42 }),
+    });
+    assert.equal(badCopy.status, 400);
+
+    // 4. Valid move-to-main centers window on primary screen and focuses it
+    const okMove = await fetch(`${srv.origin}/api/window/move-to-main`, {
+      method: 'POST',
+      headers: { 'X-Sidecar-Token': 'adm-v3', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pid: 42, windowId: 99 }),
+    }).then((r) => r.json());
+    assert.equal(okMove.ok, true);
+    assert.ok(okMove.frame.x > 0 && okMove.frame.y >= 72);
+    assert.ok(extendedBridge.calls.some((c) => c.name === 'set_window_frame' && c.args.pid === 42));
+    assert.ok(extendedBridge.calls.some((c) => c.name === 'bring_to_front' && c.args.pid === 42));
+
+    // 5. Valid snapshot/copy captures lossless PNG and invokes clipboard bridge
+    const okCopy = await fetch(`${srv.origin}/api/snapshot/copy`, {
+      method: 'POST',
+      headers: { 'X-Sidecar-Token': 'adm-v3', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pid: 42, windowId: 99 }),
+    }).then((r) => r.json());
+    assert.equal(okCopy.ok, true);
+    assert.equal(okCopy.copied, true);
+    assert.ok(copiedBytes > 0);
+
+    // 6. Valid diagnostics/doctor returns doctor output
+    const okDoc = await fetch(`${srv.origin}/api/diagnostics/doctor`, {
+      method: 'POST',
+      headers: { 'X-Sidecar-Token': 'adm-v3', 'Content-Type': 'application/json' },
+      body: '{}',
+    }).then((r) => r.json());
+    assert.equal(okDoc.ok, true);
+    assert.match(okDoc.stdout, /all checks passed/);
+  } finally {
+    await srv.close();
+  }
+});

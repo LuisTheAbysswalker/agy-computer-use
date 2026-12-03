@@ -1,13 +1,10 @@
 // Modular loopback HTTP server for AGY Computer Use Sidecar (`src/sidecar/server.mjs`).
 
-import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHostSidebarInjector } from '../cdp/injector.mjs';
-import { CuaError, CuaMcpBridge, extractStructuredContent } from '../cua/bridge.mjs';
+import { CuaError, CuaMcpBridge } from '../cua/bridge.mjs';
 import { FrameCaptureService } from '../cua/capture.mjs';
 import { DiscoveryService } from '../cua/discovery.mjs';
 import { DESKTOP_CORE_TOOLS, MINIMAL_TOOLS, createToolPolicy } from '../mcp/profiles.mjs';
@@ -18,14 +15,13 @@ import {
   DEFAULT_COMPACT_DIMENSION,
   DEFAULT_JPEG_QUALITY,
   DEFAULT_STREAM_FORMAT,
-  DEFAULT_VIRTUAL_DISPLAY,
   PLUGIN_DISPLAY_NAME,
   PLUGIN_ID,
   PLUGIN_VERSION,
   SESSION_LABEL,
 } from '../shared/constants.mjs';
 import { DEFAULT_SETTINGS, createSettingsStore, detectAntigravityHostLanguage } from '../shared/settings.mjs';
-import { createPluginUpdater, isSameMajorVersion } from '../shared/updater.mjs';
+import { createPluginUpdater } from '../shared/updater.mjs';
 import {
   ADMIN_PAGE_COOKIE,
   VIEWER_PAGE_COOKIE,
@@ -38,12 +34,13 @@ import {
   FileCache,
   loadHostPreloadScript,
   mapErrorStatus,
-  readJsonBody,
   renderHtmlPage,
   sendHtml,
   sendJson,
 } from './http-utils.mjs';
 import { launchPopoutWindow } from './popout.mjs';
+import { createControlRouteHandler } from './routes-control.mjs';
+import { createUpdateCoordinator } from './update-coordinator.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..', '..');
@@ -52,6 +49,7 @@ const ASSETS_DIR = join(REPO_ROOT, 'assets');
 
 const STATIC_ALLOWLIST = new Map([
   ['/assets/styles.css', { path: join(UI_DIR, 'styles.css'), contentType: 'text/css; charset=utf-8' }],
+  ['/assets/shared.js', { path: join(UI_DIR, 'shared.js'), contentType: 'application/javascript; charset=utf-8' }],
   ['/assets/tool-docs-zh.js', { path: join(UI_DIR, 'tool-docs-zh.js'), contentType: 'application/javascript; charset=utf-8' }],
   ['/assets/i18n.js', { path: join(UI_DIR, 'i18n.js'), contentType: 'application/javascript; charset=utf-8' }],
   ['/assets/viewport.js', { path: join(UI_DIR, 'viewport.js'), contentType: 'application/javascript; charset=utf-8' }],
@@ -63,26 +61,6 @@ const STATIC_ALLOWLIST = new Map([
   ['/assets/logo.svg', { path: join(ASSETS_DIR, 'logo.svg'), contentType: 'image/svg+xml' }],
   ['/assets/logo.png', { path: join(ASSETS_DIR, 'logo.png'), contentType: 'image/png' }],
 ]);
-
-function resolveMacAppBundlePath(kind, bridgeStatus = null) {
-  const home = homedir();
-  const candidates = [];
-  if (kind === 'cua') {
-    const binPath = String(bridgeStatus?.binaryPath || '');
-    const appIdx = binPath.indexOf('.app/');
-    if (appIdx > 0) candidates.push(binPath.slice(0, appIdx + 4));
-    candidates.push('/Applications/CuaDriver.app', join(home, 'Applications', 'CuaDriver.app'));
-  } else if (kind === 'antigravity') {
-    const execPath = String(process.execPath || '');
-    const appIdx = execPath.indexOf('.app/');
-    if (appIdx > 0) candidates.push(execPath.slice(0, appIdx + 4));
-    candidates.push('/Applications/Antigravity.app', join(home, 'Applications', 'Antigravity.app'));
-  }
-  for (const p of candidates) {
-    if (p && existsSync(p)) return p;
-  }
-  return candidates[0] || '';
-}
 
 function summarizeToolDescription(rawDesc) {
   const text = String(rawDesc || '').trim();
@@ -111,17 +89,6 @@ function extractToolParams(inputSchema) {
         enumValues: Array.isArray(s.enum) ? s.enum.slice(0, 12).map(String) : undefined,
       };
     });
-}
-
-function computeVirtualDisplayFrame(win, targetDisplay) {
-  const pad = 40;
-  const maxW = Math.max(320, targetDisplay.width - pad * 2);
-  const maxH = Math.max(240, targetDisplay.height - pad * 2);
-  const width = win ? Math.min(Math.max(win.bounds.width, 360), maxW) : Math.min(960, maxW);
-  const height = win ? Math.min(Math.max(win.bounds.height, 300), maxH) : Math.min(680, maxH);
-  const x = Math.round(targetDisplay.x + (targetDisplay.width - width) / 2);
-  const y = Math.round(targetDisplay.y + (targetDisplay.height - height) / 2);
-  return { x, y, width, height };
 }
 
 export async function createLivePaneServer(options = {}) {
@@ -211,137 +178,27 @@ export async function createLivePaneServer(options = {}) {
   let passivePipChecking = false;
   let conversationWatchTimer = null;
   let conversationChecking = false;
-  let latestUpdateNotice = null;
-  let updateStartupTimer = null;
-  let updatePeriodicTimer = null;
-  let idleHotUpdateTimer = null;
-  let backgroundUpdateInFlight = false;
-  let autoInstallInFlight = false;
-  let autoInstalledVersion = '';
 
-  const idleHotUpdateGraceMs = Number.isFinite(Number(options.idleHotUpdateGraceMs))
-    ? Math.max(0, Number(options.idleHotUpdateGraceMs))
-    : 30_000;
-  const idleHotUpdateRetryMs = Number.isFinite(Number(options.idleHotUpdateRetryMs))
-    ? Math.max(50, Number(options.idleHotUpdateRetryMs))
-    : 30_000;
-
-  function clearIdleHotUpdateTimer() {
-    if (idleHotUpdateTimer) {
-      clearTimeout(idleHotUpdateTimer);
-      idleHotUpdateTimer = null;
-    }
-  }
-
-  function isSafeToAutoHotUpdate() {
-    if (closingPromise || autoInstallInFlight) return false;
-    const s = settingsStore.get();
-    if (s.autoCheckUpdates === false || s.autoInstallUpdates !== true) return false;
-    if (!latestUpdateNotice || !latestUpdateNotice.hasUpdate || latestUpdateNotice.dirty) return false;
-    const targetVer = latestUpdateNotice.latestVersion;
-    if (!targetVer || targetVer === autoInstalledVersion) return false;
-    if (!isSameMajorVersion(latestUpdateNotice.currentVersion || PLUGIN_VERSION, targetVer)) return false;
-    if (pipManager) {
-      if (typeof pipManager.hasActiveRuns === 'function' && pipManager.hasActiveRuns()) return false;
-      const pipSt = pipManager.getStatus();
-      if (pipSt.visible || pipSt.expanded || pipSt.inflightCount > 0) return false;
-      if (pipSt.lastActivityAt && Date.now() - pipSt.lastActivityAt < idleHotUpdateGraceMs) return false;
-    }
-    return true;
-  }
-
-  async function maybeAutoInstallUpdate() {
-    clearIdleHotUpdateTimer();
-    if (closingPromise || autoInstallInFlight || !pluginUpdater) return false;
-    const s = settingsStore.get();
-    if (s.autoCheckUpdates === false || s.autoInstallUpdates !== true) return false;
-    if (!latestUpdateNotice || !latestUpdateNotice.hasUpdate || latestUpdateNotice.dirty) return false;
-    const targetVer = latestUpdateNotice.latestVersion;
-    if (!targetVer || targetVer === autoInstalledVersion) return false;
-    if (!isSameMajorVersion(latestUpdateNotice.currentVersion || PLUGIN_VERSION, targetVer)) return false;
-
-    if (!isSafeToAutoHotUpdate()) {
-      idleHotUpdateTimer = setTimeout(() => {
-        idleHotUpdateTimer = null;
-        void maybeAutoInstallUpdate();
-      }, idleHotUpdateRetryMs);
-      idleHotUpdateTimer.unref?.();
-      return false;
-    }
-
-    autoInstallInFlight = true;
-    autoInstalledVersion = targetVer;
-    try {
-      const applyRes = await pluginUpdater.applyUpdate();
-      if (applyRes?.updated || applyRes?.alreadyLatest) {
-        publishUpdateNotice({
-          hasUpdate: false,
-          latestVersion: applyRes.newVersion || targetVer,
-          currentVersion: applyRes.newVersion || targetVer,
-        });
-        if (applyRes.updated) {
-          try {
-            if (hostInjector && typeof hostInjector.reloadHostTargets === 'function') {
-              await hostInjector.reloadHostTargets({ ignoreCache: true });
-            }
-          } catch {
-            // Best-effort host refresh.
-          }
-          try {
-            onUpdateApplied?.(applyRes);
-          } catch {
-            // Ignore shutdown callback errors.
-          }
-        }
-        return true;
-      }
-      return false;
-    } catch {
-      // Fail closed; do not retry-loop on the same version.
-      return false;
-    } finally {
-      autoInstallInFlight = false;
-    }
-  }
-
-  function publishUpdateNotice(info) {
-    if (!info || typeof info !== 'object') return null;
-    latestUpdateNotice = {
-      hasUpdate: Boolean(info.hasUpdate),
-      latestVersion: String(info.latestVersion || ''),
-      currentVersion: String(info.currentVersion || PLUGIN_VERSION),
-      commitSha: String(info.commitSha || ''),
-      commitMessage: String(info.commitMessage || ''),
-      dirty: Boolean(info.dirty),
-      installMode: String(info.installMode || ''),
-      checkedAt: Number(info.checkedAt || Date.now()),
-    };
-    try {
-      void hostInjector?.setUpdateNotice?.(latestUpdateNotice);
-    } catch {
-      // Best-effort sidebar badge push.
-    }
-    if (latestUpdateNotice.hasUpdate) {
-      void maybeAutoInstallUpdate();
-    } else {
-      clearIdleHotUpdateTimer();
-    }
-    return latestUpdateNotice;
-  }
-
-  async function runBackgroundUpdateCheck() {
-    if (backgroundUpdateInFlight || closingPromise || !pluginUpdater) return;
-    if (settingsStore.get().autoCheckUpdates === false) return;
-    backgroundUpdateInFlight = true;
-    try {
-      const checkRes = await pluginUpdater.checkForUpdate({ force: false });
-      if (!closingPromise) publishUpdateNotice(checkRes);
-    } catch {
-      // Silent background check: ignore offline/rate-limit errors cleanly.
-    } finally {
-      backgroundUpdateInFlight = false;
-    }
-  }
+  const updateCoordinator = createUpdateCoordinator({
+    pluginUpdater,
+    settingsStore,
+    hostInjector,
+    pipManager,
+    onUpdateApplied,
+    isClosing: () => Boolean(closingPromise),
+    startupDelayMs: Number.isFinite(Number(options.updateCheckStartupDelayMs))
+      ? Number(options.updateCheckStartupDelayMs)
+      : 15_000,
+    periodicMs: Number.isFinite(Number(options.updateCheckIntervalMs))
+      ? Number(options.updateCheckIntervalMs)
+      : 12 * 3600_000,
+    idleHotUpdateGraceMs: Number.isFinite(Number(options.idleHotUpdateGraceMs))
+      ? Math.max(0, Number(options.idleHotUpdateGraceMs))
+      : 30_000,
+    idleHotUpdateRetryMs: Number.isFinite(Number(options.idleHotUpdateRetryMs))
+      ? Math.max(50, Number(options.idleHotUpdateRetryMs))
+      : 30_000,
+  });
 
   const detectHostLang =
     typeof options.detectHostLanguage === 'function'
@@ -359,6 +216,7 @@ export async function createLivePaneServer(options = {}) {
       autoHideSec: s.pipAutoHideSec,
       visible: false,
       expanded: false,
+      pinned: false,
       activeConversationId: null,
       displayedRunKey: '',
       activeTarget: null,
@@ -369,6 +227,7 @@ export async function createLivePaneServer(options = {}) {
       inflightCount: 0,
       lastActivityAt: 0,
       lastDirectActivityAt: 0,
+      recentActivityCount: 0,
       activeRuns: [],
       helperReady: false,
       error: null,
@@ -434,8 +293,6 @@ export async function createLivePaneServer(options = {}) {
             w.pid === st.activeTarget.pid &&
             (!st.activeTarget.windowId || w.windowId === st.activeTarget.windowId),
         );
-      // Prefer a virtual-display window (unambiguously agent-owned) or keep last explicit target;
-      // only fall back to frontmost non-host window if nothing else is available.
       const target =
         snap?.windows?.find((w) => w.inVirtualDisplay && !w.isHostApp) ||
         existingAlive ||
@@ -520,534 +377,41 @@ export async function createLivePaneServer(options = {}) {
     res.end(entry.buffer);
   }
 
-  async function handleMutatingApi(req, res, pathname) {
-    if (pathname === '/api/display/create') {
-      if (process.platform !== 'darwin' && !options.allowNonMacDisplay) {
-        sendJson(res, 400, {
-          ok: false,
-          code: 'UNSUPPORTED_PLATFORM',
-          error: 'Virtual displays (agent_display) are supported on macOS only',
-        });
-        return;
-      }
-      const body = await readJsonBody(req);
-      const width = Math.max(800, Math.min(2560, Math.round(Number(body.width) || DEFAULT_VIRTUAL_DISPLAY.width)));
-      const height = Math.max(600, Math.min(1600, Math.round(Number(body.height) || DEFAULT_VIRTUAL_DISPLAY.height)));
-      const name = String(body.name || DEFAULT_VIRTUAL_DISPLAY.name).slice(0, 64);
-
-      const resTool = await bridge.callTool('agent_display', {
-        action: 'create',
-        session: SESSION_LABEL,
-        width,
-        height,
-        name,
-      });
-      const data = extractStructuredContent(resTool) || {};
-      const displayId = Number(data.display_id);
-      if (Number.isInteger(displayId) && displayId > 0) ownedDisplayIds.add(displayId);
-      discovery.invalidate();
-      sendJson(res, 200, {
-        ok: true,
-        display: {
-          displayId,
-          name,
-          x: Number(data.x || 0),
-          y: Number(data.y || 0),
-          width: Number(data.width || width),
-          height: Number(data.height || height),
-        },
-      });
-      return;
-    }
-
-    if (pathname === '/api/display/remove') {
-      const body = await readJsonBody(req);
-      const displayId = Number(body.displayId ?? body.display_id);
-      if (!Number.isInteger(displayId) || displayId <= 0) {
-        throw new CuaError('INVALID_ARGUMENT', 'displayId must be a positive integer');
-      }
-      await bridge.callTool('agent_display', {
-        action: 'remove',
-        display_id: displayId,
-        session: SESSION_LABEL,
-      });
-      ownedDisplayIds.delete(displayId);
-      discovery.invalidate();
-      sendJson(res, 200, { ok: true, removedDisplayId: displayId });
-      return;
-    }
-
-    if (pathname === '/api/window/move-to-display') {
-      const body = await readJsonBody(req);
-      const pid = Number(body.pid);
-      const windowId = Number(body.windowId ?? body.window_id);
-      if (!Number.isInteger(pid) || pid <= 0 || !Number.isInteger(windowId) || windowId <= 0) {
-        throw new CuaError('INVALID_TARGET', 'pid and windowId must be positive integers');
-      }
-
-      const rawDisplayId = body.displayId ?? body.display_id;
-      const hasExplicitDisplayId =
-        rawDisplayId !== undefined && rawDisplayId !== null && rawDisplayId !== '';
-      let requestedDisplayId = null;
-      if (hasExplicitDisplayId) {
-        requestedDisplayId = Number(rawDisplayId);
-        if (!Number.isInteger(requestedDisplayId) || requestedDisplayId <= 0) {
-          throw new CuaError('INVALID_ARGUMENT', 'displayId must be a positive integer');
-        }
-      }
-
-      const snap = await discovery.getSnapshot({ force: true });
-      const targetDisplay = requestedDisplayId !== null
-        ? snap.displays.find((d) => d.displayId === requestedDisplayId)
-        : snap.displays[0];
-      if (!targetDisplay) {
-        sendJson(res, 404, {
-          ok: false,
-          code: 'NO_VIRTUAL_DISPLAY',
-          error: 'No active virtual display found; create one first',
-        });
-        return;
-      }
-
-      const win = snap.windows.find((w) => w.pid === pid && w.windowId === windowId);
-      const frame = computeVirtualDisplayFrame(win, targetDisplay);
-
-      const moveRes = await bridge.callTool('set_window_frame', {
-        pid,
-        window_id: windowId,
-        x: frame.x,
-        y: frame.y,
-        width: frame.width,
-        height: frame.height,
-        session: SESSION_LABEL,
-      });
-      discovery.invalidate();
-      capture.clearCache();
-      sendJson(res, 200, {
-        ok: true,
-        frame,
-        result: extractStructuredContent(moveRes),
-      });
-      return;
-    }
-
-    if (pathname === '/api/window/bring-to-front') {
-      const body = await readJsonBody(req);
-      const pid = Number(body.pid);
-      if (!Number.isInteger(pid) || pid <= 0) {
-        throw new CuaError('INVALID_TARGET', 'pid must be a positive integer');
-      }
-      const args = { pid, session: SESSION_LABEL };
-      const rawWid = body.windowId ?? body.window_id;
-      if (rawWid !== undefined && rawWid !== null && rawWid !== '') {
-        const wid = Number(rawWid);
-        if (!Number.isInteger(wid) || wid <= 0) {
-          throw new CuaError('INVALID_TARGET', 'windowId must be a positive integer');
-        }
-        args.window_id = wid;
-      }
-      const frontRes = await bridge.callTool('bring_to_front', args);
-      discovery.invalidate();
-      sendJson(res, 200, { ok: true, result: extractStructuredContent(frontRes) });
-      return;
-    }
-
-    if (pathname === '/api/revoke') {
-      const result = await bridge.revokeAll();
-      discovery.invalidate();
-      capture.clearCache();
-      sendJson(res, 200, { ok: true, ...result });
-      return;
-    }
-
-    if (pathname === '/api/popout') {
-      const body = await readJsonBody(req);
-      const rawPid = Number(body.pid);
-      const rawWid = Number(body.windowId ?? body.window_id);
-      const qs = new URLSearchParams({ viewerToken: auth.viewerToken });
-      if (Number.isInteger(rawPid) && rawPid > 0) qs.set('pid', String(rawPid));
-      if (Number.isInteger(rawWid) && rawWid > 0) qs.set('window_id', String(rawWid));
-      const viewerUrl = `${actualOrigin}/viewer?${qs.toString()}`;
-      const launch = popoutLauncher(viewerUrl);
-      sendJson(res, 200, { ok: true, ...launch });
-      return;
-    }
-
-    if (pathname === '/api/settings') {
-      const body = await readJsonBody(req);
-      const prev = settingsStore.get();
-      const next = settingsStore.update(body);
-      if (prev.customDriverPath !== next.customDriverPath && typeof bridge.setCustomBinaryPath === 'function') {
-        bridge.setCustomBinaryPath(next.customDriverPath);
-        discovery.invalidate();
-        capture.clearCache();
-        toolsCatalogCache = { tools: [], fetchedAt: 0 };
-      }
-      if (prev.leftSidebarEntry !== next.leftSidebarEntry && hostInjector) {
-        await hostInjector.setEnabled(next.leftSidebarEntry);
-      }
-      if (pipManager && prev.pipOnlyWhenHostActive !== next.pipOnlyWhenHostActive) {
-        pipManager.syncConfig?.();
-      }
-      if (
-        pipManager &&
-        pipManager.getStatus().visible &&
-        (prev.pipCorner !== next.pipCorner ||
-          prev.pipSize !== next.pipSize ||
-          prev.defaultFps !== next.defaultFps ||
-          prev.pipOnlyWhenHostActive !== next.pipOnlyWhenHostActive)
-      ) {
-        await pipManager.show({ manual: false });
-      }
-      if (prev.autoCheckUpdates !== next.autoCheckUpdates) {
-        if (next.autoCheckUpdates) {
-          void runBackgroundUpdateCheck();
-        } else {
-          clearIdleHotUpdateTimer();
-        }
-      }
-      if (prev.autoInstallUpdates !== next.autoInstallUpdates) {
-        if (next.autoInstallUpdates) {
-          void maybeAutoInstallUpdate();
-        } else {
-          clearIdleHotUpdateTimer();
-        }
-      }
-      sendJson(res, 200, { ok: true, settings: next, pip: getPipStatus() });
-      return;
-    }
-
-    if (pathname === '/api/settings/reset') {
-      const next = settingsStore.reset();
-      if (typeof bridge.setCustomBinaryPath === 'function') {
-        bridge.setCustomBinaryPath(next.customDriverPath);
-      }
-      if (hostInjector) {
-        await hostInjector.setEnabled(next.leftSidebarEntry);
-      }
-      pipManager?.syncConfig?.();
-      clearIdleHotUpdateTimer();
-      discovery.invalidate();
-      sendJson(res, 200, { ok: true, settings: next, pip: getPipStatus() });
-      return;
-    }
-
-    if (pathname === '/api/pip/show') {
-      const body = await readJsonBody(req);
-      const pid = Number(body.pid);
-      const windowId = Number(body.windowId ?? body.window_id);
-      const appName = typeof body.appName === 'string' ? body.appName : typeof body.app === 'string' ? body.app : '';
-      const manual = body.manual !== false;
-      if (!pipManager) {
-        sendJson(res, 200, { ok: true, shown: false, reason: 'pip_disabled', pip: getPipStatus() });
-        return;
-      }
-      const result = await pipManager.show({
-        pid: Number.isInteger(pid) && pid > 0 ? pid : null,
-        windowId: Number.isInteger(windowId) && windowId > 0 ? windowId : null,
-        appName,
-        manual,
-      });
-      sendJson(res, 200, { ok: true, ...result, pip: getPipStatus() });
-      return;
-    }
-
-    if (pathname === '/api/pip/hide') {
-      const body = await readJsonBody(req);
-      const userDismissed = Boolean(body.userDismissed);
-      const result = pipManager ? pipManager.hide({ userDismissed }) : { hidden: true };
-      sendJson(res, 200, { ok: true, ...result, pip: getPipStatus() });
-      return;
-    }
-
-    if (pathname === '/api/pip/toggle') {
-      const body = await readJsonBody(req);
-      if (!pipManager) {
-        sendJson(res, 200, { ok: true, visible: false, reason: 'pip_disabled', pip: getPipStatus() });
-        return;
-      }
-      if (pipManager.getStatus().visible) {
-        const result = pipManager.hide({ userDismissed: true });
-        sendJson(res, 200, { ok: true, ...result, visible: false, pip: getPipStatus() });
-        return;
-      }
-      const pid = Number(body.pid);
-      const windowId = Number(body.windowId ?? body.window_id);
-      const result = await pipManager.show({
-        pid: Number.isInteger(pid) && pid > 0 ? pid : null,
-        windowId: Number.isInteger(windowId) && windowId > 0 ? windowId : null,
-        manual: true,
-      });
-      sendJson(res, 200, { ok: true, ...result, visible: Boolean(result.shown), pip: getPipStatus() });
-      return;
-    }
-
-    if (pathname === '/api/pip/activity') {
-      const body = await readJsonBody(req);
-      if (!pipManager) {
-        sendJson(res, 200, { ok: true, autoPopped: false, reason: 'pip_disabled', pip: getPipStatus() });
-        return;
-      }
-      const pid = Number(body.pid);
-      const windowId = Number(body.windowId ?? body.window_id);
-      const result = await pipManager.reportActivity({
-        pid: Number.isInteger(pid) && pid > 0 ? pid : null,
-        windowId: Number.isInteger(windowId) && windowId > 0 ? windowId : null,
-        app: typeof body.app === 'string' ? body.app : '',
-        tool: typeof body.tool === 'string' ? body.tool : '',
-        session: typeof body.session === 'string' ? body.session : '',
-        conversationId: typeof body.conversationId === 'string' ? body.conversationId : '',
-        phase: typeof body.phase === 'string' ? body.phase : 'instant',
-        ended: Boolean(body.ended),
-        source: body.source === 'passive' ? 'passive' : 'mcp',
-      });
-      sendJson(res, 200, { ok: true, ...result, pip: getPipStatus() });
-      return;
-    }
-
-    if (pathname === '/api/host/context') {
-      const body = await readJsonBody(req);
-      const convId =
-        body.conversationId === null || body.conversationId === undefined
-          ? ''
-          : String(body.conversationId).trim().slice(0, 128);
-      const resCtx =
-        pipManager && typeof pipManager.setActiveConversation === 'function'
-          ? await pipManager.setActiveConversation(convId)
-          : { changed: false, conversationId: convId };
-      sendJson(res, 200, { ok: true, ...resCtx, pip: getPipStatus() });
-      return;
-    }
-
-    if (pathname === '/api/telemetry') {
-      const body = await readJsonBody(req);
-      if (typeof body.enabled !== 'boolean') {
-        throw new CuaError('INVALID_ARGUMENT', 'enabled must be a boolean');
-      }
-      if (typeof bridge.runCli !== 'function') {
-        throw new CuaError('UNSUPPORTED', 'CLI runner unavailable');
-      }
-      const resCli = await bridge.runCli(['telemetry', body.enabled ? 'enable' : 'disable']);
-      sendJson(res, 200, { ok: true, enabled: body.enabled, output: resCli.stdout });
-      return;
-    }
-
-    if (pathname === '/api/permissions/grant') {
-      if (process.platform !== 'darwin' && !options.allowNonMacDisplay) {
-        sendJson(res, 400, {
-          ok: false,
-          code: 'UNSUPPORTED_PLATFORM',
-          error: 'Permissions grant guide is macOS only',
-        });
-        return;
-      }
-      if (typeof bridge.launchPermissionsGrant !== 'function') {
-        throw new CuaError('UNSUPPORTED', 'Permission grant launcher unavailable');
-      }
-      const resLaunch = bridge.launchPermissionsGrant();
-      sendJson(res, 200, { ok: true, ...resLaunch });
-      return;
-    }
-
-    if (pathname === '/api/permissions/open' || pathname === '/api/permissions/screen-recording') {
-      if (process.platform !== 'darwin' && !options.allowNonMacDisplay) {
-        sendJson(res, 400, {
-          ok: false,
-          code: 'UNSUPPORTED_PLATFORM',
-          error: 'macOS privacy settings are macOS only',
-        });
-        return;
-      }
-      const body = pathname === '/api/permissions/screen-recording' ? { target: 'antigravity_screen_recording' } : await readJsonBody(req);
-      const target = String(body.target || '').trim();
-      const DEEP_LINKS = {
-        accessibility: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
-        screen_recording: 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture',
-        antigravity_screen_recording:
-          'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture',
-      };
-      const isReveal = target === 'reveal_cua_app' || target === 'reveal_antigravity_app';
-      if (!(target in DEEP_LINKS) && !isReveal) {
-        sendJson(res, 400, { ok: false, code: 'INVALID_TARGET', error: 'Unknown permission target' });
-        return;
-      }
-      if (typeof options.openPermissionTarget === 'function') {
-        const customRes = await options.openPermissionTarget(target);
-        sendJson(res, 200, { ok: true, target, ...customRes });
-        return;
-      }
-      if (target in DEEP_LINKS) {
-        let requested = false;
-        if (target === 'antigravity_screen_recording') {
-          try {
-            requested = Boolean(pipManager?.requestNativeScreenCaptureAccess?.()?.requested);
-          } catch {
-            // Best-effort TCC registration before opening System Settings.
-          }
-        }
-        const child = spawn('open', [DEEP_LINKS[target]], { detached: true, stdio: 'ignore' });
-        child.unref?.();
-        sendJson(res, 200, { ok: true, opened: true, target, requested });
-        return;
-      }
-      if (isReveal) {
-        const appPath = resolveMacAppBundlePath(
-          target === 'reveal_cua_app' ? 'cua' : 'antigravity',
-          bridge.getStatus(),
-        );
-        if (!appPath || !existsSync(appPath)) {
-          sendJson(res, 404, {
-            ok: false,
-            code: 'APP_NOT_FOUND',
-            error: `Application bundle not found (${appPath || target})`,
-          });
-          return;
-        }
-        const child = spawn('open', ['-R', appPath], { detached: true, stdio: 'ignore' });
-        child.unref?.();
-        sendJson(res, 200, { ok: true, revealed: true, target, path: appPath });
-        return;
-      }
-      return;
-    }
-
-    if (pathname === '/api/host/open-repo') {
-      const repoUrl = 'https://github.com/LuisTheAbysswalker/agy-computer-use';
-      if (typeof options.openExternalUrl === 'function') {
-        await options.openExternalUrl(repoUrl);
-      } else {
-        const cmd =
-          process.platform === 'darwin'
-            ? ['open', [repoUrl]]
-            : process.platform === 'win32'
-              ? ['cmd', ['/c', 'start', '', repoUrl]]
-              : ['xdg-open', [repoUrl]];
-        const child = spawn(cmd[0], cmd[1], { detached: true, stdio: 'ignore' });
-        child.unref?.();
-      }
-      sendJson(res, 200, { ok: true, opened: true, url: repoUrl });
-      return;
-    }
-
-    if (pathname === '/api/host/open-settings') {
-      if (hostInjector) {
-        const resOpen = await hostInjector.openSettingsInHost();
-        if (resOpen.opened) {
-          sendJson(res, 200, { ok: true, openedInHost: true });
-          return;
-        }
-      }
-      const settingsUrl = `${actualOrigin}/settings?token=${encodeURIComponent(auth.adminToken)}`;
-      const launch = popoutLauncher(settingsUrl, { width: 980, height: 700 });
-      sendJson(res, 200, { ok: true, openedInHost: false, ...launch });
-      return;
-    }
-
-    if (pathname === '/api/host/reload') {
-      if (!hostInjector || typeof hostInjector.reloadHostTargets !== 'function') {
-        sendJson(res, 200, { ok: true, refreshed: false, reloadedCount: 0, reason: 'cdp_disabled' });
-        return;
-      }
-      const resReload = await hostInjector.reloadHostTargets({ ignoreCache: true });
-      sendJson(res, 200, { ok: true, ...resReload });
-      return;
-    }
-
-    if (pathname === '/api/plugin/reload') {
-      const body = await readJsonBody(req);
-      const reloadHost = body.reloadHost !== false;
-      discovery.invalidate();
-      capture.clearCache();
+  const handleMutatingApi = createControlRouteHandler({
+    options,
+    bridge,
+    discovery,
+    capture,
+    settingsStore,
+    auth,
+    hostInjector,
+    pipManager,
+    popoutLauncher,
+    pluginUpdater,
+    updateCoordinator,
+    ownedDisplayIds,
+    getActualOrigin: () => actualOrigin,
+    getPipStatus,
+    clearToolsCatalogCache: () => {
       toolsCatalogCache = { tools: [], fetchedAt: 0 };
-      try {
-        pipManager?.hide?.({ userDismissed: false });
-      } catch {
-        // Best-effort PiP reset before reload.
-      }
-      const hostReloadCapable = Boolean(
-        reloadHost &&
-          hostInjector &&
-          typeof hostInjector.reloadHostTargets === 'function' &&
-          hostInjector.getStatus?.().portFileFound !== false,
-      );
-      sendJson(res, 200, {
-        ok: true,
-        reloading: true,
-        hostReloadCapable,
-        sidecarRestartScheduled: Boolean(onReloadRequested),
-      });
-      const timer = setTimeout(async () => {
-        try {
-          if (reloadHost && hostInjector && typeof hostInjector.reloadHostTargets === 'function') {
-            await hostInjector.reloadHostTargets({ ignoreCache: true });
-          }
-        } catch {
-          // Best-effort host refresh.
-        }
-        try {
-          onReloadRequested?.({ reason: 'manual_reload' });
-        } catch {
-          // Ignore shutdown callback errors.
-        }
-      }, 400);
-      timer.unref?.();
-      return;
-    }
+    },
+    onUpdateApplied,
+    onReloadRequested,
+  });
 
-    if (pathname === '/api/update/check') {
-      const body = await readJsonBody(req);
-      const force = Boolean(body.force);
-      const checkRes = await pluginUpdater.checkForUpdate({ force });
-      publishUpdateNotice(checkRes);
-      sendJson(res, 200, { ok: true, ...checkRes });
-      return;
-    }
-
-    if (pathname === '/api/update/apply') {
-      const body = await readJsonBody(req);
-      const autoRefresh = body.autoRefresh !== false;
-      const applyRes = await pluginUpdater.applyUpdate();
-      if (applyRes.updated || applyRes.alreadyLatest) {
-        publishUpdateNotice({
-          hasUpdate: false,
-          latestVersion: applyRes.newVersion || PLUGIN_VERSION,
-          currentVersion: applyRes.newVersion || PLUGIN_VERSION,
-        });
-      }
-      const canReloadHost = Boolean(
-        applyRes.updated &&
-          autoRefresh &&
-          hostInjector &&
-          typeof hostInjector.reloadHostTargets === 'function' &&
-          hostInjector.getStatus?.().portFileFound !== false,
-      );
-      sendJson(res, 200, {
-        ok: true,
-        ...applyRes,
-        autoRefreshScheduled: Boolean(applyRes.updated && autoRefresh),
-        hostReloadCapable: canReloadHost,
-      });
-      if (applyRes.updated && autoRefresh) {
-        const timer = setTimeout(async () => {
-          try {
-            if (hostInjector && typeof hostInjector.reloadHostTargets === 'function') {
-              await hostInjector.reloadHostTargets({ ignoreCache: true });
-            }
-          } catch {
-            // Best-effort host refresh.
-          }
-          try {
-            onUpdateApplied?.(applyRes);
-          } catch {
-            // Ignore shutdown callback errors.
-          }
-        }, 500);
-        timer.unref?.();
-      }
-      return;
-    }
-
-    sendJson(res, 404, { ok: false, error: 'Not found' });
+  function buildBaseBootPayload(mode, token, extra = {}) {
+    return {
+      mode,
+      pluginId: PLUGIN_ID,
+      displayName: PLUGIN_DISPLAY_NAME,
+      version: PLUGIN_VERSION,
+      token,
+      platform: process.platform,
+      origin: actualOrigin,
+      language: settingsStore.get().language,
+      hostLanguage: detectHostLang(),
+      ...extra,
+    };
   }
 
   const server = createServer(async (req, res) => {
@@ -1076,17 +440,7 @@ export async function createLivePaneServer(options = {}) {
         const exposedToken = !auth.hasHostToken || authenticatedAdmin ? auth.adminToken : '';
         const html = renderHtmlPage(fileCache, join(UI_DIR, 'index.html'), {
           hostPreload,
-          bootPayload: {
-            mode: 'auxpane',
-            pluginId: PLUGIN_ID,
-            displayName: PLUGIN_DISPLAY_NAME,
-            version: PLUGIN_VERSION,
-            token: exposedToken,
-            platform: process.platform,
-            origin: actualOrigin,
-            language: settingsStore.get().language,
-            hostLanguage: detectHostLang(),
-          },
+          bootPayload: buildBaseBootPayload('auxpane', exposedToken),
         });
         const extraHeaders = authenticatedAdmin
           ? { 'Set-Cookie': buildPageSessionCookie(ADMIN_PAGE_COOKIE, auth.adminToken, '/') }
@@ -1108,17 +462,7 @@ export async function createLivePaneServer(options = {}) {
         }
         const html = renderHtmlPage(fileCache, join(UI_DIR, 'settings.html'), {
           hostPreload: '',
-          bootPayload: {
-            mode: 'settings',
-            pluginId: PLUGIN_ID,
-            displayName: PLUGIN_DISPLAY_NAME,
-            version: PLUGIN_VERSION,
-            token: auth.adminToken,
-            platform: process.platform,
-            origin: actualOrigin,
-            language: settingsStore.get().language,
-            hostLanguage: detectHostLang(),
-          },
+          bootPayload: buildBaseBootPayload('settings', auth.adminToken),
         });
         const extraHeaders = authenticatedAdmin
           ? { 'Set-Cookie': buildPageSessionCookie(ADMIN_PAGE_COOKIE, auth.adminToken, '/') }
@@ -1140,19 +484,10 @@ export async function createLivePaneServer(options = {}) {
         }
         const html = renderHtmlPage(fileCache, join(UI_DIR, 'pip.html'), {
           hostPreload: '',
-          bootPayload: {
-            mode: 'pip',
-            pluginId: PLUGIN_ID,
-            displayName: PLUGIN_DISPLAY_NAME,
-            version: PLUGIN_VERSION,
-            token: auth.adminToken,
-            platform: process.platform,
-            origin: actualOrigin,
-            language: settingsStore.get().language,
-            hostLanguage: detectHostLang(),
+          bootPayload: buildBaseBootPayload('pip', auth.adminToken, {
             initialPid: Number(url.searchParams.get('pid')) || null,
             initialWindowId: Number(url.searchParams.get('window_id')) || null,
-          },
+          }),
         });
         const extraHeaders = authenticatedAdmin
           ? { 'Set-Cookie': buildPageSessionCookie(ADMIN_PAGE_COOKIE, auth.adminToken, '/') }
@@ -1175,19 +510,10 @@ export async function createLivePaneServer(options = {}) {
         }
         const html = renderHtmlPage(fileCache, join(UI_DIR, 'viewer.html'), {
           hostPreload: '',
-          bootPayload: {
-            mode: 'viewer',
-            pluginId: PLUGIN_ID,
-            displayName: PLUGIN_DISPLAY_NAME,
-            version: PLUGIN_VERSION,
-            token: auth.viewerToken,
-            platform: process.platform,
-            origin: actualOrigin,
-            language: settingsStore.get().language,
-            hostLanguage: detectHostLang(),
+          bootPayload: buildBaseBootPayload('viewer', auth.viewerToken, {
             initialPid: Number(url.searchParams.get('pid')) || null,
             initialWindowId: Number(url.searchParams.get('window_id')) || null,
-          },
+          }),
         });
         sendHtml(res, html, {
           'Set-Cookie': buildPageSessionCookie(VIEWER_PAGE_COOKIE, auth.viewerToken, '/viewer'),
@@ -1232,16 +558,31 @@ export async function createLivePaneServer(options = {}) {
           return;
         }
 
+        if (method === 'GET' && pathname === '/api/activity') {
+          const limit = Number(url.searchParams.get('limit')) || 25;
+          const conversationId = String(url.searchParams.get('conversationId') || '').trim();
+          const items =
+            typeof pipManager?.getActivityLog === 'function'
+              ? pipManager.getActivityLog({ limit, conversationId })
+              : [];
+          sendJson(res, 200, { ok: true, items, total: items.length });
+          return;
+        }
+
         if (method === 'GET' && pathname === '/api/diagnostics') {
           const current = settingsStore.get();
+          const forceProbe = url.searchParams.get('force') === '1';
           const [snapRes, catalog, telemetryRes, versionRes] = await Promise.all([
-            discovery.getSnapshot().catch(() => null),
-            getToolsCatalog(),
+            discovery.getSnapshot({ force: forceProbe }).catch(() => null),
+            getToolsCatalog({ force: forceProbe }),
             typeof bridge.runCli === 'function'
               ? bridge.runCli(['telemetry', 'status'], { timeoutMs: 2_500 }).catch(() => null)
               : Promise.resolve(null),
             typeof bridge.runCli === 'function'
               ? bridge.runCli(['--version'], { timeoutMs: 2_500 }).catch(() => null)
+              : Promise.resolve(null),
+            process.platform === 'darwin' && typeof pipManager?.probeNativeScreenCaptureAccessAsync === 'function'
+              ? pipManager.probeNativeScreenCaptureAccessAsync({ force: forceProbe }).catch(() => null)
               : Promise.resolve(null),
           ]);
           const policy = createToolPolicy({
@@ -1255,9 +596,6 @@ export async function createLivePaneServer(options = {}) {
           const telemetryEnabled = telemetryRes
             ? /\benabled\b/.test(teleOut) && !/\bdisabled\b/.test(teleOut)
             : null;
-          if (process.platform === 'darwin' && pipManager?.getStatus?.()?.nativeScreenCaptureAccess === null) {
-            pipManager?.probeNativeScreenCaptureAccess?.();
-          }
           sendJson(res, 200, {
             ok: true,
             version: PLUGIN_VERSION,
@@ -1270,7 +608,7 @@ export async function createLivePaneServer(options = {}) {
             captureStats: capture.getStats(),
             cdp: hostInjector ? hostInjector.getStatus() : { enabled: current.leftSidebarEntry, mounted: false },
             pip: getPipStatus(),
-            updateNotice: latestUpdateNotice,
+            updateNotice: updateCoordinator.getLatestNotice(),
             policySummary: {
               profile: policy.profile,
               enabledCount,
@@ -1285,12 +623,17 @@ export async function createLivePaneServer(options = {}) {
           const conversationId = String(url.searchParams.get('conversationId') || '').trim();
           const snapshot = await discovery.getSnapshot({ force });
           reconcileOwnedDisplays(snapshot.displays, snapshot.displaysKnown);
+          const recentActivity =
+            typeof pipManager?.getActivityLog === 'function'
+              ? pipManager.getActivityLog({ limit: 8, conversationId })
+              : [];
           sendJson(res, 200, {
             ok: true,
             ...snapshot,
             ownedDisplayIds: [...ownedDisplayIds],
             captureStats: capture.getStats(),
             pip: getPipStatus({ conversationId: conversationId || null }),
+            recentActivity,
             language: settingsStore.get().language,
             hostLanguage: detectHostLang(),
           });
@@ -1400,21 +743,11 @@ export async function createLivePaneServer(options = {}) {
       conversationWatchTimer.unref?.();
     }
     if (options.enableAutoUpdateCheck !== false && pluginUpdater) {
-      const startupDelayMs = Number.isFinite(Number(options.updateCheckStartupDelayMs))
-        ? Math.max(0, Number(options.updateCheckStartupDelayMs))
-        : 15_000;
-      const periodicMs = Number.isFinite(Number(options.updateCheckIntervalMs))
-        ? Math.max(60_000, Number(options.updateCheckIntervalMs))
-        : 12 * 3600_000;
-      updateStartupTimer = setTimeout(() => {
-        updateStartupTimer = null;
-        void runBackgroundUpdateCheck();
-      }, startupDelayMs);
-      updateStartupTimer.unref?.();
-      updatePeriodicTimer = setInterval(() => {
-        void runBackgroundUpdateCheck();
-      }, periodicMs);
-      updatePeriodicTimer.unref?.();
+      updateCoordinator.start();
+    }
+    // Non-blocking background prewarm of macOS PiP helper binary so first PiP pop is instantaneous.
+    if (process.platform === 'darwin' && typeof pipManager?.prewarmBinaryAsync === 'function' && options.enablePipManager === true) {
+      void pipManager.prewarmBinaryAsync().catch(() => {});
     }
     hostInjector?.start();
   }
@@ -1422,15 +755,7 @@ export async function createLivePaneServer(options = {}) {
   function close() {
     if (closingPromise) return closingPromise;
     closingPromise = (async () => {
-      clearIdleHotUpdateTimer();
-      if (updateStartupTimer) {
-        clearTimeout(updateStartupTimer);
-        updateStartupTimer = null;
-      }
-      if (updatePeriodicTimer) {
-        clearInterval(updatePeriodicTimer);
-        updatePeriodicTimer = null;
-      }
+      updateCoordinator.stop();
       if (passivePipTimer) {
         clearInterval(passivePipTimer);
         passivePipTimer = null;
