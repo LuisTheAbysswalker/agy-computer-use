@@ -56,28 +56,22 @@ export function computePipDimensions(sizePreset = 'medium', targetBounds = null)
   return { width: spec.maxW, height: spec.maxH };
 }
 
-export function ensureMacPipBinary({
-  dataDir = resolvePluginDataDir(),
-  swiftSourcePath = SWIFT_SOURCE_PATH,
-  platform = process.platform,
-  execSyncFn = execFileSync,
-} = {}) {
+function prepareMacPipBuild({ dataDir, swiftSourcePath, platform }) {
   if (platform !== 'darwin') {
-    return { available: false, reason: 'macos_only', binaryPath: null };
+    return { done: { available: false, reason: 'macos_only', binaryPath: null } };
   }
   if (!existsSync(swiftSourcePath)) {
-    return { available: false, reason: 'source_missing', binaryPath: null };
+    return { done: { available: false, reason: 'source_missing', binaryPath: null } };
   }
 
   const binDir = join(dataDir, 'bin');
   const binPath = join(binDir, 'agy-pip-helper');
   const hashPath = join(binDir, 'agy-pip-helper.sha256');
-
   const sourceHash = createHash('sha256').update(readFileSync(swiftSourcePath)).digest('hex').slice(0, 16);
   const existingHash = existsSync(hashPath) ? readFileSync(hashPath, 'utf8').trim() : '';
 
   if (existsSync(binPath) && existingHash === sourceHash) {
-    return { available: true, binaryPath: binPath, compiled: false };
+    return { done: { available: true, binaryPath: binPath, compiled: false } };
   }
 
   mkdirSync(binDir, { recursive: true });
@@ -101,6 +95,18 @@ export function ensureMacPipBinary({
     writeFileSync(hashPath, `${sourceHash}\n`, 'utf8');
     return { available: true, binaryPath: binPath, compiled: true };
   };
+  return { tmpBinPath, sckFlags, baseFlags, commitBuilt };
+}
+
+export function ensureMacPipBinary({
+  dataDir = resolvePluginDataDir(),
+  swiftSourcePath = SWIFT_SOURCE_PATH,
+  platform = process.platform,
+  execSyncFn = execFileSync,
+} = {}) {
+  const plan = prepareMacPipBuild({ dataDir, swiftSourcePath, platform });
+  if (plan.done) return plan.done;
+  const { tmpBinPath, sckFlags, baseFlags, commitBuilt } = plan;
   try {
     execSyncFn('swiftc', sckFlags, { timeout: 45_000, stdio: ['ignore', 'pipe', 'pipe'] });
     return commitBuilt();
@@ -126,45 +132,9 @@ export async function ensureMacPipBinaryAsync({
   platform = process.platform,
   execAsyncFn = execFileAsync,
 } = {}) {
-  if (platform !== 'darwin') {
-    return { available: false, reason: 'macos_only', binaryPath: null };
-  }
-  if (!existsSync(swiftSourcePath)) {
-    return { available: false, reason: 'source_missing', binaryPath: null };
-  }
-
-  const binDir = join(dataDir, 'bin');
-  const binPath = join(binDir, 'agy-pip-helper');
-  const hashPath = join(binDir, 'agy-pip-helper.sha256');
-
-  const sourceHash = createHash('sha256').update(readFileSync(swiftSourcePath)).digest('hex').slice(0, 16);
-  const existingHash = existsSync(hashPath) ? readFileSync(hashPath, 'utf8').trim() : '';
-
-  if (existsSync(binPath) && existingHash === sourceHash) {
-    return { available: true, binaryPath: binPath, compiled: false };
-  }
-
-  mkdirSync(binDir, { recursive: true });
-  const tmpBinPath = `${binPath}.${process.pid}.${Date.now()}.tmp`;
-  const sckFlags = [
-    '-O',
-    '-framework', 'Cocoa',
-    '-framework', 'WebKit',
-    '-framework', 'ScreenCaptureKit',
-    '-framework', 'CoreMedia',
-    '-framework', 'CoreVideo',
-    '-framework', 'IOSurface',
-    swiftSourcePath,
-    '-o', tmpBinPath,
-  ];
-  const baseFlags = ['-O', '-framework', 'Cocoa', '-framework', 'WebKit', swiftSourcePath, '-o', tmpBinPath];
-  const commitBuilt = () => {
-    if (existsSync(tmpBinPath)) {
-      renameSync(tmpBinPath, binPath);
-    }
-    writeFileSync(hashPath, `${sourceHash}\n`, 'utf8');
-    return { available: true, binaryPath: binPath, compiled: true };
-  };
+  const plan = prepareMacPipBuild({ dataDir, swiftSourcePath, platform });
+  if (plan.done) return plan.done;
+  const { tmpBinPath, sckFlags, baseFlags, commitBuilt } = plan;
   try {
     await execAsyncFn('swiftc', sckFlags, { timeout: 45_000 });
     return commitBuilt();
@@ -1552,6 +1522,14 @@ export function createPipManager({
     return { requested: true, nativeScreenCaptureAccess };
   }
 
+  async function requestNativeScreenCaptureAccessAsync() {
+    if (destroyed || platform !== 'darwin') {
+      return { requested: false, nativeScreenCaptureAccess };
+    }
+    await prewarmBinaryAsync();
+    return requestNativeScreenCaptureAccess();
+  }
+
   return {
     show,
     hide,
@@ -1567,6 +1545,7 @@ export function createPipManager({
     probeNativeScreenCaptureAccess,
     probeNativeScreenCaptureAccessAsync,
     requestNativeScreenCaptureAccess,
+    requestNativeScreenCaptureAccessAsync,
     getStatus,
     destroy,
   };

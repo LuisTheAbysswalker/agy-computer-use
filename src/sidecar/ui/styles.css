@@ -503,7 +503,7 @@ button:focus-visible,
   position: absolute;
   top: 9px;
   left: 9px;
-  max-width: calc(100% - 172px);
+  max-width: calc(100% - 20px);
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -515,6 +515,12 @@ button:focus-visible,
   border: 1px solid rgba(255, 255, 255, 0.12);
   color: #f1f5f9;
   pointer-events: none;
+  transition: max-width 0.15s ease;
+}
+
+.stage-wrap:hover .stage-badge,
+.stage-wrap:focus-within .stage-badge {
+  max-width: calc(100% - 196px);
 }
 
 .stage-hover-bar {
@@ -945,7 +951,7 @@ button:focus-visible,
 }
 
 .window-row-act {
-  display: inline-flex;
+  display: none;
   align-items: center;
   justify-content: center;
   width: 22px;
@@ -956,8 +962,7 @@ button:focus-visible,
   background: transparent;
   color: var(--cu-muted);
   cursor: pointer;
-  opacity: 0;
-  transition: opacity 0.14s ease, background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
 
 .window-row-act svg {
@@ -966,14 +971,19 @@ button:focus-visible,
   pointer-events: none;
 }
 
+.window-row:hover .window-row-dims,
+.window-row:focus-within .window-row-dims,
+.window-row.selected .window-row-dims {
+  display: none;
+}
+
 .window-row:hover .window-row-act,
 .window-row:focus-within .window-row-act,
 .window-row.selected .window-row-act {
-  opacity: 0.9;
+  display: inline-flex;
 }
 
 .window-row-act:hover {
-  opacity: 1;
   background: var(--cu-surface-elevated);
   border-color: var(--cu-border-strong);
   color: var(--cu-text);

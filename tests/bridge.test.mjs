@@ -209,3 +209,40 @@ test('CuaMcpBridge ignores server-initiated colliding IDs and lists daemon-wide 
     bridge.destroy();
   }
 });
+
+test('CuaMcpBridge runCli supports allowNonZeroExit for diagnostics while still failing closed on timeouts/spawn errors', async () => {
+  const bridge = new CuaMcpBridge({
+    binaryPath: '/fake/cua-driver',
+    execFileFn: async (_bin, args) => {
+      if (args[0] === 'doctor') {
+        const err = new Error('Command failed: doctor');
+        err.code = 1;
+        err.stdout = '[warn] accessibility missing\n';
+        err.stderr = '';
+        throw err;
+      }
+      if (args[0] === 'timeout') {
+        const err = new Error('Timed out');
+        err.code = 143;
+        err.killed = true;
+        throw err;
+      }
+      const err = new Error('ENOENT');
+      err.code = 'ENOENT';
+      throw err;
+    },
+  });
+
+  // Default behavior still rejects on non-zero exit
+  await assert.rejects(() => bridge.runCli(['doctor']));
+
+  // With allowNonZeroExit, diagnostic output and numeric exitCode are preserved
+  const doc = await bridge.runCli(['doctor'], { allowNonZeroExit: true });
+  assert.equal(doc.exitCode, 1);
+  assert.match(doc.stdout, /accessibility missing/);
+
+  // Timeouts (killed) and spawn errors (string code) still fail closed
+  await assert.rejects(() => bridge.runCli(['timeout'], { allowNonZeroExit: true }));
+  await assert.rejects(() => bridge.runCli(['enoent'], { allowNonZeroExit: true }));
+  bridge.destroy();
+});

@@ -68,7 +68,7 @@
 
         <!-- Inline Split Preview Card (expands smoothly when an agent is active or user picks a window) -->
         <section id="preview-card" class="preview-card hidden">
-          <div id="stage-wrap" class="stage-wrap" tabindex="0" role="button" aria-label="点击放大实时画面">
+          <div id="stage-wrap" class="stage-wrap" tabindex="0" role="button" data-i18n-aria="aux.stage_expand_aria" aria-label="点击放大实时画面">
             <canvas id="preview-canvas" class="preview-canvas"></canvas>
             <div id="stage-empty" class="stage-empty">
               <div class="shimmer-ring"></div>
@@ -93,7 +93,7 @@
                 <button id="btn-copy-snap" class="glass-btn glass-btn-icon" data-i18n-title="aux.copy_snap_title" title="复制当前画面 PNG 到剪贴板" aria-label="Copy PNG">
                   <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.2" y="5.2" width="8.2" height="8.2" rx="1.6"/><path d="M3.8 10.8h-.6a1.4 1.4 0 0 1-1.4-1.4V3.6a1.4 1.4 0 0 1 1.4-1.4h5.8a1.4 1.4 0 0 1 1.4 1.4v.6"/></svg>
                 </button>
-                <button id="btn-snapshot" class="glass-btn glass-btn-icon" title="下载无损 PNG" aria-label="Download PNG">
+                <button id="btn-snapshot" class="glass-btn glass-btn-icon" data-i18n-title="aux.download_snap_title" title="下载无损 PNG 截图" aria-label="Download PNG">
                   <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.2 5.4a1.4 1.4 0 0 1 1.4-1.4h1.6l.9-1.3h3.8l.9 1.3h1.6a1.4 1.4 0 0 1 1.4 1.4v6.2a1.4 1.4 0 0 1-1.4 1.4H3.6a1.4 1.4 0 0 1-1.4-1.4V5.4z"/><circle cx="8" cy="8.5" r="2.3"/></svg>
                 </button>
                 <button id="btn-popout" class="glass-btn glass-btn-icon" data-i18n-title="aux.windows.popout_title" title="独立高清大窗" aria-label="Pop out viewer">

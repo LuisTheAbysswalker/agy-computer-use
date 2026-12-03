@@ -168,6 +168,9 @@
       chip.classList.toggle('active', f === state.toolFilter);
       chip.textContent = t(`mcp.filter.${f}`, { n: chipCounts[f] ?? 0 });
     });
+    if ($('btn-clear-overrides')) {
+      $('btn-clear-overrides').disabled = overriddenCount === 0;
+    }
 
     const ratio = totalBytes > 0 ? Math.round((enabledBytes / totalBytes) * 100) : 0;
     const savedPct = totalBytes > 0 ? Math.max(0, 100 - ratio) : 0;
@@ -222,7 +225,9 @@
     if (grouped.size === 0) {
       const empty = document.createElement('div');
       empty.className = 'empty-note';
-      empty.textContent = t('mcp.overrides.no_match', { query: state.searchQuery });
+      empty.textContent = state.searchQuery.trim()
+        ? t('mcp.overrides.no_match', { query: state.searchQuery.trim() })
+        : t('mcp.overrides.no_match_filter');
       container.append(empty);
       return;
     }
@@ -556,7 +561,7 @@
     const d = state.diagnostics;
     if (!d) return;
 
-    const verText = `v${d.version || BOOT.version || '0.3.0'}`;
+    const verText = `v${d.version || BOOT.version || '0.3.1'}`;
     if ($('nav-version')) $('nav-version').textContent = verText;
     if ($('about-version')) $('about-version').textContent = verText;
 
@@ -623,6 +628,10 @@
         setPermPill('perm-agy-pill', 'warn', t('perm.status.missing'));
       } else {
         setPermPill('perm-agy-pill', '', t('perm.status.unknown'));
+      }
+      const btnPermAgy = $('btn-perm-agy');
+      if (btnPermAgy) {
+        btnPermAgy.className = pip.nativeScreenCaptureAccess === true ? 'btn-secondary' : 'btn-primary';
       }
     }
 
@@ -1052,7 +1061,10 @@
         switchTab('preview');
       } else if (target === 'overview:perms') {
         switchTab('overview');
-        $('card-permissions')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        const permCard = $('card-permissions');
+        if (permCard && !permCard.classList.contains('hidden')) {
+          permCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
       } else if (target === 'host:driver') {
         switchTab('host');
         $('row-driver-path')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -1080,13 +1092,19 @@
         const data = await res.json();
         if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
         const text = [data.stdout, data.stderr].filter(Boolean).join('\n').trim() || 'OK';
+        const healthy = data.healthy !== false && (!Number.isInteger(data.exitCode) || data.exitCode === 0);
         if (outEl) {
           outEl.textContent = text;
+          outEl.classList.toggle('warn', !healthy);
           outEl.classList.remove('hidden');
+        }
+        if (!healthy) {
+          showToast(t('ops.doctor.warn_exit', { code: data.exitCode ?? 1 }));
         }
       } catch (err) {
         if (outEl) {
           outEl.textContent = t('ops.doctor.failed', { err: err.message || 'failed' });
+          outEl.classList.add('warn');
           outEl.classList.remove('hidden');
         }
         showToast(t('ops.doctor.failed', { err: err.message || 'failed' }));
@@ -1374,7 +1392,7 @@
       const blobUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = blobUrl;
-      a.download = `agy-computer-use-settings-v${BOOT.version || '0.3.0'}.json`;
+      a.download = `agy-computer-use-settings-v${BOOT.version || '0.3.1'}.json`;
       document.body.append(a);
       a.click();
       a.remove();
@@ -1396,7 +1414,17 @@
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
           throw new Error('invalid');
         }
-        await savePatch(parsed, t('toast.import_done'));
+        const candidate =
+          parsed.settings && typeof parsed.settings === 'object' && !Array.isArray(parsed.settings)
+            ? parsed.settings
+            : parsed;
+        const allowedKeys = new Set(Object.keys(state.defaults || state.settings || {}));
+        allowedKeys.delete('schemaVersion');
+        const recognized = Object.keys(candidate).filter((k) => allowedKeys.has(k));
+        if (recognized.length === 0) {
+          throw new Error('no_recognized_keys');
+        }
+        await savePatch(candidate, t('toast.import_done'));
       } catch {
         showToast(t('toast.import_invalid'));
       }

@@ -430,7 +430,103 @@ test('Sidecar v0.3.0 endpoints (move-to-main, snapshot/copy, diagnostics/doctor,
       body: '{}',
     }).then((r) => r.json());
     assert.equal(okDoc.ok, true);
+    assert.equal(okDoc.healthy, true);
+    assert.equal(okDoc.exitCode, 0);
     assert.match(okDoc.stdout, /all checks passed/);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('Sidecar preserves non-zero doctor output, coalesces concurrent listTools, and verifies UI i18n/CSS invariants', async () => {
+  let listToolsCalls = 0;
+  const baseBridge = createMockBridge();
+  const bridge = {
+    ...baseBridge,
+    async listTools() {
+      listToolsCalls += 1;
+      await new Promise((r) => setTimeout(r, 25));
+      return [{ name: 'list_windows', description: 'List windows', inputSchema: { type: 'object', properties: {} } }];
+    },
+    async runCli(args, opts = {}) {
+      if (args[0] === 'doctor') {
+        if (opts.allowNonZeroExit) {
+          return { stdout: '[fail] screen recording missing', stderr: 'grant TCC', exitCode: 1 };
+        }
+        const err = new Error('exit 1');
+        err.code = 1;
+        err.stdout = '[fail] screen recording missing';
+        throw err;
+      }
+      return { stdout: '', stderr: '', exitCode: 0 };
+    },
+  };
+
+  const srv = await createLivePaneServer({
+    port: 0,
+    adminToken: 'adm-coal',
+    viewerToken: 'view-coal',
+    bridge,
+    disableHostPreload: true,
+    enableAutoUpdateCheck: false,
+  });
+
+  try {
+    // 1. Concurrent /api/settings + /api/diagnostics on cold cache coalesce into ONE bridge.listTools() call
+    const [setRes, diagRes] = await Promise.all([
+      fetch(`${srv.origin}/api/settings`, { headers: { 'X-Sidecar-Token': 'adm-coal' } }).then((r) => r.json()),
+      fetch(`${srv.origin}/api/diagnostics`, { headers: { 'X-Sidecar-Token': 'adm-coal' } }).then((r) => r.json()),
+    ]);
+    assert.equal(setRes.ok, true);
+    assert.equal(diagRes.ok, true);
+    assert.equal(listToolsCalls, 1, 'Concurrent /api/settings + /api/diagnostics must coalesce cold listTools RPC');
+
+    // 2. Non-zero doctor exit returns healthy:false with full diagnostic output instead of HTTP 500
+    const docRes = await fetch(`${srv.origin}/api/diagnostics/doctor`, {
+      method: 'POST',
+      headers: { 'X-Sidecar-Token': 'adm-coal', 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    assert.equal(docRes.status, 200);
+    const docJson = await docRes.json();
+    assert.equal(docJson.ok, true);
+    assert.equal(docJson.healthy, false);
+    assert.equal(docJson.exitCode, 1);
+    assert.match(docJson.stdout, /screen recording missing/);
+
+    // 3. Static CSS & i18n integrity checks (prevent cascade and missing-key regressions)
+    const [pipCss, i18nJs, appJs, pipJs, settingsJs, indexHtml, viewerHtml, pipHtml, settingsHtml] = await Promise.all([
+      fetch(`${srv.origin}/assets/pip.css`).then((r) => r.text()),
+      fetch(`${srv.origin}/assets/i18n.js`).then((r) => r.text()),
+      fetch(`${srv.origin}/assets/app.js`).then((r) => r.text()),
+      fetch(`${srv.origin}/assets/pip.js`).then((r) => r.text()),
+      fetch(`${srv.origin}/assets/settings.js`).then((r) => r.text()),
+      fetch(`${srv.origin}/?token=adm-coal`).then((r) => r.text()),
+      fetch(`${srv.origin}/viewer?viewerToken=view-coal`).then((r) => r.text()),
+      fetch(`${srv.origin}/pip?token=adm-coal`).then((r) => r.text()),
+      fetch(`${srv.origin}/settings?token=adm-coal`).then((r) => r.text()),
+    ]);
+
+    const pipBtnIdx = pipCss.indexOf('.pip-btn {');
+    const pipMediaIdx = pipCss.indexOf('@media (max-width: 240px)');
+    assert.ok(pipBtnIdx > 0 && pipMediaIdx > pipBtnIdx, 'pip.css @media (max-width: 240px) MUST appear after .pip-btn');
+
+    const zhBlock = i18nJs.slice(i18nJs.indexOf("'zh-CN': {"), i18nJs.indexOf('en: {'));
+    const enBlock = i18nJs.slice(i18nJs.indexOf('en: {'), i18nJs.indexOf('let currentPref'));
+    const getKeys = (b) => new Set([...b.matchAll(/'([a-z0-9_.-]+)'\s*:/g)].map((m) => m[1]));
+    const zhKeys = getKeys(zhBlock);
+    const enKeys = getKeys(enBlock);
+    assert.equal(zhKeys.size, enKeys.size, 'zh-CN and en dictionaries must have exact key parity');
+    for (const k of zhKeys) assert.ok(enKeys.has(k), `Missing en key: ${k}`);
+
+    for (const src of [appJs, pipJs, settingsJs, indexHtml, viewerHtml, pipHtml, settingsHtml]) {
+      for (const m of src.matchAll(/\bt\(\s*'([a-z0-9_.-]+)'/g)) {
+        assert.ok(zhKeys.has(m[1]) && enKeys.has(m[1]), `Missing i18n key in JS: ${m[1]}`);
+      }
+      for (const m of src.matchAll(/data-(?:i18n|i18n-title|i18n-placeholder|i18n-aria|tip-key)="([a-z0-9_.-]+)"/g)) {
+        assert.ok(zhKeys.has(m[1]) && enKeys.has(m[1]), `Missing i18n key in HTML: ${m[1]}`);
+      }
+    }
   } finally {
     await srv.close();
   }

@@ -18,13 +18,13 @@
             <span class="dot"></span>
             <span id="live-pill-text">IDLE</span>
           </span>
-          <span id="caption-vdisp" class="vdisp-tag hidden">虚拟屏</span>
+          <span id="caption-vdisp" class="vdisp-tag hidden" data-i18n="aux.vdisp_short">虚拟屏</span>
         </div>
         <div class="viewer-controls">
-          <select id="window-select" class="select-compact select-viewer" aria-label="选择监控窗口">
+          <select id="window-select" class="select-compact select-viewer" data-i18n-aria="aux.viewer_select_label" aria-label="选择监控窗口">
             <option value="">正在扫描窗口…</option>
           </select>
-          <select id="fps-select" class="select-compact" title="刷新帧率" aria-label="刷新帧率">
+          <select id="fps-select" class="select-compact" data-i18n-title="aux.viewer_fps_label" data-i18n-aria="aux.viewer_fps_label" title="刷新帧率" aria-label="刷新帧率">
             <option value="auto" selected>Auto</option>
             <option value="3">3 fps</option>
             <option value="6">6 fps</option>
@@ -48,7 +48,7 @@
           <button id="btn-copy-snap" class="glass-btn glass-btn-icon" data-i18n-title="aux.copy_snap_title" aria-label="Copy PNG">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><rect x="5.2" y="5.2" width="8.2" height="8.2" rx="1.6"/><path d="M3.8 10.8h-.6a1.4 1.4 0 0 1-1.4-1.4V3.6a1.4 1.4 0 0 1 1.4-1.4h5.8a1.4 1.4 0 0 1 1.4 1.4v.6"/></svg>
           </button>
-          <button id="btn-snapshot" class="glass-btn glass-btn-icon" title="Download PNG" aria-label="Download PNG">
+          <button id="btn-snapshot" class="glass-btn glass-btn-icon" data-i18n-title="aux.download_snap_title" title="下载无损 PNG 截图" aria-label="Download PNG">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 5.4a1.4 1.4 0 0 1 1.4-1.4h1.6l.9-1.3h3.8l.9 1.3h1.6a1.4 1.4 0 0 1 1.4 1.4v6.2a1.4 1.4 0 0 1-1.4 1.4H3.6a1.4 1.4 0 0 1-1.4-1.4V5.4z"/><circle cx="8" cy="8.5" r="2.3"/></svg>
           </button>
         </div>

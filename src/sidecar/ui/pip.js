@@ -42,6 +42,7 @@
     panning: false,
     panStart: { x: 0, y: 0, panX: 0, panY: 0 },
     snapBusy: false,
+    lastPinToggleAt: 0,
     stopArmed: false,
     stopTimer: null,
   };
@@ -258,6 +259,19 @@
     ctx.drawImage(bmp, ox, oy, drawW, drawH);
   }
 
+  function clampPan() {
+    if (!el.viewport || state.zoom <= 1.02) {
+      state.panX = 0;
+      state.panY = 0;
+      return;
+    }
+    const rect = el.viewport.getBoundingClientRect();
+    const maxPanX = Math.max(24, (rect.width * (state.zoom - 1)) / 2 + 24);
+    const maxPanY = Math.max(24, (rect.height * (state.zoom - 1)) / 2 + 24);
+    state.panX = Math.max(-maxPanX, Math.min(maxPanX, state.panX));
+    state.panY = Math.max(-maxPanY, Math.min(maxPanY, state.panY));
+  }
+
   function resetZoom() {
     state.zoom = 1;
     state.panX = 0;
@@ -286,6 +300,7 @@
 
   function togglePin() {
     state.pinned = !state.pinned;
+    state.lastPinToggleAt = Date.now();
     syncPinnedUi();
     if (NATIVE_HOST) {
       NATIVE_HOST.postMessage({ action: 'setPinned', pinned: state.pinned });
@@ -353,6 +368,7 @@
   }
 
   async function pollState() {
+    const startedAt = Date.now();
     try {
       const res = await apiFetch('/api/state');
       if (!res.ok) return;
@@ -370,7 +386,11 @@
         state.nativeScreenAccess = pipSt.nativeScreenCaptureAccess;
         syncUnlockGpuButton();
       }
-      if (typeof pipSt.pinned === 'boolean' && pipSt.pinned !== state.pinned) {
+      if (
+        typeof pipSt.pinned === 'boolean' &&
+        pipSt.pinned !== state.pinned &&
+        startedAt > state.lastPinToggleAt + 500
+      ) {
         state.pinned = pipSt.pinned;
         syncPinnedUi();
       }
@@ -548,9 +568,15 @@
       toggleExpand();
     });
 
+    el.zoomBadge?.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      resetZoom();
+    });
+
     el.btnPause?.addEventListener('click', (ev) => {
       ev.stopPropagation();
       state.paused = !state.paused;
+      el.btnPause?.classList.toggle('paused', state.paused);
       if (el.pauseGlyph) el.pauseGlyph.innerHTML = state.paused ? ICONS.play : ICONS.pause;
       refreshControlTips();
       if (NATIVE_HOST) {
@@ -630,6 +656,7 @@
         state.panX = cx - (cx - state.panX) * ratio;
         state.panY = cy - (cy - state.panY) * ratio;
         state.zoom = nextZoom;
+        clampPan();
         syncZoomBadge();
         scheduleRender();
       },
@@ -667,6 +694,7 @@
       if (state.panning) {
         state.panX = state.panStart.panX + (ev.clientX - state.panStart.x);
         state.panY = state.panStart.panY + (ev.clientY - state.panStart.y);
+        clampPan();
         scheduleRender();
         return;
       }
@@ -764,7 +792,7 @@
       const target = ev.target instanceof Element ? ev.target : null;
       if (target?.closest('#pip-resize-grip')) {
         reportNativeCursor('nwse-resize');
-      } else if (target?.closest('button, .pip-btn, .pip-unlock-btn')) {
+      } else if (target?.closest('button, .pip-btn, .pip-unlock-btn, .pip-zoom-pill')) {
         reportNativeCursor('pointer');
       } else {
         reportNativeCursor('grab');
@@ -784,8 +812,9 @@
 
   window.__agyPipSync = function (opts = {}) {
     if (typeof opts.expanded === 'boolean') {
+      const changed = opts.expanded !== state.expanded;
       state.expanded = opts.expanded;
-      resetZoom();
+      if (changed) resetZoom();
       syncExpandedUi();
     }
     if (typeof opts.pinned === 'boolean') {
@@ -809,8 +838,9 @@
   window.__agyPipRefresh = function (opts = {}) {
     panelHidden = false;
     if (typeof opts.expanded === 'boolean') {
+      const changed = opts.expanded !== state.expanded;
       state.expanded = opts.expanded;
-      resetZoom();
+      if (changed) resetZoom();
       syncExpandedUi();
     }
     if (typeof opts.pinned === 'boolean') {

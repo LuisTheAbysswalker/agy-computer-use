@@ -611,6 +611,10 @@ body {
   overflow-y: auto;
 }
 
+.doctor-output.warn {
+  border-color: rgba(251, 191, 36, 0.45);
+}
+
 :root[data-theme="light"] .doctor-output {
   background: #f1f5f9;
 }
@@ -718,7 +722,7 @@ body {
 .btn-pill-check:hover:not(:disabled) {
   background: var(--s-card-hover);
   border-color: var(--s-accent-border);
-  color: #ffffff;
+  color: var(--s-text);
 }
 
 .btn-pill-check:disabled {
@@ -798,9 +802,14 @@ body {
   color: var(--s-muted);
 }
 
-.btn-ghost:hover {
+.btn-ghost:hover:not(:disabled) {
   background: var(--s-card-hover);
   color: var(--s-text);
+}
+
+.btn-ghost:disabled {
+  opacity: 0.42;
+  cursor: default;
 }
 
 .btn-primary.pip-active {
@@ -812,6 +821,18 @@ body {
 .btn-primary.pip-active:hover {
   background: rgba(52, 211, 153, 0.22);
   border-color: rgba(52, 211, 153, 0.65);
+}
+
+:root[data-theme="light"] .btn-primary.pip-active {
+  border-color: rgba(5, 150, 105, 0.42);
+  background: rgba(16, 185, 129, 0.14);
+  color: #047857;
+}
+
+:root[data-theme="light"] .btn-primary.pip-active:hover {
+  border-color: rgba(5, 150, 105, 0.65);
+  background: rgba(16, 185, 129, 0.22);
+  color: #065f46;
 }
 
 .btn-danger {

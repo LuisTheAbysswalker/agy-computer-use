@@ -61,20 +61,28 @@ export function computeMainDisplayFrame(win, screenSize) {
   return { x, y, width, height };
 }
 
-async function defaultCopyPngToClipboard(pngBuffer) {
+async function defaultCopyPngToClipboard(imageBuffer, format = 'png') {
   if (process.platform !== 'darwin') {
     throw new CuaError('UNSUPPORTED_PLATFORM', 'Server-side clipboard PNG copy is supported on macOS only');
   }
+  const isJpeg = String(format || 'png').toLowerCase() === 'jpeg';
   const stageDir = mkdtempSync(join(tmpdir(), 'agy-cu-clip-'));
-  const imgPath = join(stageDir, 'snapshot.png');
+  const imgPath = join(stageDir, isJpeg ? 'snapshot.jpg' : 'snapshot.png');
+  const appleClass = isJpeg ? 'JPEG picture' : '«class PNGf»';
   try {
-    writeFileSync(imgPath, pngBuffer, { mode: 0o600 });
+    writeFileSync(imgPath, imageBuffer, { mode: 0o600 });
     await execFileAsync(
       'osascript',
-      ['-e', 'on run argv', '-e', 'set the clipboard to (read POSIX file (item 1 of argv) as «class PNGf»)', '-e', 'end run', imgPath],
+      [
+        '-e', 'on run argv',
+        '-e', `set the clipboard to (read POSIX file (item 1 of argv) as ${appleClass})`,
+        '-e', 'end run',
+        '--',
+        imgPath,
+      ],
       { timeout: 4_000 },
     );
-    return { copied: true, bytes: pngBuffer.length };
+    return { copied: true, bytes: imageBuffer.length };
   } finally {
     rmSync(stageDir, { recursive: true, force: true });
   }
@@ -286,7 +294,7 @@ export function createControlRouteHandler({
         format: 'png',
         bypassMicroCache: true,
       });
-      const copyRes = await copyPngToClipboard(frame.buffer);
+      const copyRes = await copyPngToClipboard(frame.buffer, frame.format);
       sendJson(res, 200, {
         ok: true,
         width: frame.width,
@@ -473,11 +481,27 @@ export function createControlRouteHandler({
       if (typeof bridge.runCli !== 'function') {
         throw new CuaError('UNSUPPORTED', 'CLI runner unavailable');
       }
-      const out = await bridge.runCli(['doctor'], { timeoutMs: 8_000 });
+      let out;
+      try {
+        out = await bridge.runCli(['doctor'], { timeoutMs: 8_000, allowNonZeroExit: true });
+      } catch (err) {
+        if (typeof err?.code === 'number' && !err.killed && (err.stdout || err.stderr)) {
+          out = {
+            stdout: String(err.stdout || '').trim(),
+            stderr: String(err.stderr || '').trim(),
+            exitCode: err.code,
+          };
+        } else {
+          throw err;
+        }
+      }
+      const exitCode = Number.isInteger(out?.exitCode) ? out.exitCode : 0;
       sendJson(res, 200, {
         ok: true,
-        stdout: out.stdout || '',
-        stderr: out.stderr || '',
+        healthy: exitCode === 0,
+        exitCode,
+        stdout: out?.stdout || '',
+        stderr: out?.stderr || '',
         ranAt: Date.now(),
       });
       return;
@@ -558,7 +582,11 @@ export function createControlRouteHandler({
         let requested = false;
         if (target === 'antigravity_screen_recording') {
           try {
-            requested = Boolean(pipManager?.requestNativeScreenCaptureAccess?.()?.requested);
+            const reqRes =
+              typeof pipManager?.requestNativeScreenCaptureAccessAsync === 'function'
+                ? await pipManager.requestNativeScreenCaptureAccessAsync()
+                : pipManager?.requestNativeScreenCaptureAccess?.();
+            requested = Boolean(reqRes?.requested);
           } catch {
             // Best-effort TCC registration before opening System Settings.
           }

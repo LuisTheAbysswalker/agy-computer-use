@@ -175,6 +175,7 @@ export function createHostSidebarInjector({
   let pollTimer = null;
   let inFlight = null;
   let currentUpdateNotice = null;
+  let hasExplicitUpdateNotice = false;
 
   const resolvedPortFile = portFilePath || resolveDevToolsActivePortPath();
   const initialPortInfo = readCdpPort(resolvedPortFile);
@@ -251,6 +252,7 @@ export function createHostSidebarInjector({
       version: PLUGIN_VERSION,
       port: Number(srv.port),
       token: String(srv.adminToken || ''),
+      hasNotice: hasExplicitUpdateNotice,
       updateNotice: currentUpdateNotice,
     });
     return `(() => {
@@ -260,7 +262,7 @@ export function createHostSidebarInjector({
         return { status: 'needs_mount' };
       }
       h.ensureMounted?.();
-      if (c.updateNotice) h.setUpdateNotice?.(c.updateNotice);
+      if (c.hasNotice) h.setUpdateNotice?.(c.updateNotice);
       return { status: 'already_mounted', version: c.version, rev: c.rev };
     })();`;
   }
@@ -516,6 +518,7 @@ export function createHostSidebarInjector({
   }
 
   async function setUpdateNotice(next) {
+    hasExplicitUpdateNotice = true;
     if (!next || typeof next !== 'object') {
       currentUpdateNotice = null;
     } else {

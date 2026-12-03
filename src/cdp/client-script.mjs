@@ -1,7 +1,7 @@
 // Self-contained, namespaced DOM script injected into Antigravity's Hub renderer via CDP (`src/cdp/client-script.mjs`).
 // Zero React/router private-symbol monkey-patching — coexists cleanly with agy-powertools and host upgrades.
 
-export const HOST_SCRIPT_REV = 12;
+export const HOST_SCRIPT_REV = 13;
 
 // Monochrome Material-Symbols-style 16x16 desktop + pointer icon matching Antigravity's native sidebar aesthetic.
 const COMPACT_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true" style="flex-shrink:0"><path d="M340-140v-60h110v-80H180q-33 0-56.5-23.5T100-360v-380q0-33 23.5-56.5T180-820h600q33 0 56.5 23.5T860-740v380q0 33-23.5 56.5T780-280H510v80h110v60H340ZM180-340h600q8 0 14-6t6-14v-380q0-8-6-14t-14-6H180q-8 0-14 6t-6 14v380q0 8 6 14t14 6Zm210-310 215 112-86 24-28 86-101-222Z"/></svg>`;
@@ -168,7 +168,7 @@ export function buildHostClientScript({
     rev: HOST_SCRIPT_REV,
     port: Number(port),
     token: String(token || ''),
-    version: String(version || '0.3.0'),
+    version: String(version || '0.3.1'),
     pluginId: String(pluginId),
     sidecarId: String(sidecarId),
     displayName: String(displayName),
@@ -518,7 +518,8 @@ export function buildHostClientScript({
       if (typeof ResizeObserver === 'function') {
         navResizeObserver?.disconnect();
         navResizeObserver = new ResizeObserver((entries) => {
-          const w = entries?.[0]?.contentRect?.width;
+          const entry = entries?.[0];
+          const w = entry?.borderBoxSize?.[0]?.inlineSize ?? entry?.contentRect?.width;
           if (typeof w === 'number' && w > 0) {
             const nextCollapsed = w < 96;
             if (nextCollapsed !== sidebarCollapsed) {

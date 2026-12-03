@@ -406,7 +406,14 @@
 
     const langKey = I18N?.lang || 'zh-CN';
     const sig = `${langKey}|${items.map((x) => `${x.id}:${x.phase}:${x.durationMs ?? ''}`).join('|')}`;
-    if (sig === state.lastActivitySignature) return;
+    if (sig === state.lastActivitySignature) {
+      // Keep relative timestamps fresh in place without rebuilding the DOM.
+      el.activityList.querySelectorAll('.activity-meta[data-ts]').forEach((node) => {
+        const dur = node.dataset.dur ? `${node.dataset.dur}ms · ` : '';
+        node.textContent = `${dur}${SHARED.formatRelativeTime(Number(node.dataset.ts), langKey)}`;
+      });
+      return;
+    }
     state.lastActivitySignature = sig;
 
     el.activityList.innerHTML = '';
@@ -432,7 +439,10 @@
 
       const meta = document.createElement('span');
       meta.className = 'activity-meta';
-      const dur = item.durationMs !== null && item.durationMs !== undefined ? `${item.durationMs}ms · ` : '';
+      meta.dataset.ts = String(item.ts || Date.now());
+      const hasDur = item.durationMs !== null && item.durationMs !== undefined;
+      if (hasDur) meta.dataset.dur = String(item.durationMs);
+      const dur = hasDur ? `${item.durationMs}ms · ` : '';
       meta.textContent = `${dur}${SHARED.formatRelativeTime(item.ts, langKey)}`;
 
       row.append(left, meta);
@@ -776,10 +786,15 @@
         state.pipVisible = Boolean(data.pip.visible);
         state.pipSupported = Boolean(data.pip.supported);
         state.agentTarget = data.pip.activeTarget || null;
+        const lastDirect = Number(data.pip.lastDirectActivityAt || 0);
+        const hasRecentDirectTool =
+          Number(data.pip.inflightCount || 0) > 0 || (lastDirect > 0 && Date.now() - lastDirect < 20_000);
         const recentlyActive =
-          Boolean(data.pip.activeTarget?.pid) &&
-          !data.pip.actionEnded &&
-          (Boolean(data.pip.visible) || Date.now() - Number(data.pip.lastDirectActivityAt || 0) < 20_000);
+          Boolean(data.pip.activeTarget?.pid) && !data.pip.actionEnded && hasRecentDirectTool;
+        if (state.agentActive && !recentlyActive) {
+          // Reset manual collapse memory once an agent run finishes so future runs can auto-expand cleanly.
+          state.userCollapsedPreview = false;
+        }
         if (recentlyActive && !state.agentActive && !state.userCollapsedPreview && !IS_VIEWER) {
           state.previewOpen = true;
           scheduleNextFrame(15);
@@ -1480,7 +1495,10 @@
         el.lbZoomOut?.click();
       } else if (ev.key === '0') {
         viewport.resetZoom();
-      } else if ((ev.key === 's' || ev.key === 'S') && !ev.metaKey && !ev.ctrlKey) {
+      } else if ((ev.key === 'c' || ev.key === 'C') && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {
+        ev.preventDefault();
+        void copySnapshotToClipboard();
+      } else if ((ev.key === 's' || ev.key === 'S') && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {
         ev.preventDefault();
         void downloadSnapshot();
       }
@@ -1520,20 +1538,18 @@
       state.vdispHeight = Number(s.virtualDisplayHeight) || 800;
       state.vdispName = s.virtualDisplayName || 'Agent Desktop';
       if (initial) {
-        if (!IS_VIEWER) {
-          if (s.defaultFps === 'auto' || Number(s.defaultFps) === 0) {
-            state.fpsMode = 'auto';
-            state.fps = 30;
-            if (el.fpsSelect && [...el.fpsSelect.options].some((o) => o.value === 'auto')) {
-              el.fpsSelect.value = 'auto';
-            }
-          } else if (Number.isFinite(Number(s.defaultFps))) {
-            state.fpsMode = 'manual';
-            state.fps = Math.max(1, Math.min(60, Number(s.defaultFps)));
-            state.effectiveFps = state.fps;
-            if (el.fpsSelect && [...el.fpsSelect.options].some((o) => o.value === String(state.fps))) {
-              el.fpsSelect.value = String(state.fps);
-            }
+        if (s.defaultFps === 'auto' || Number(s.defaultFps) === 0) {
+          state.fpsMode = 'auto';
+          state.fps = 30;
+          if (el.fpsSelect && [...el.fpsSelect.options].some((o) => o.value === 'auto')) {
+            el.fpsSelect.value = 'auto';
+          }
+        } else if (Number.isFinite(Number(s.defaultFps))) {
+          state.fpsMode = 'manual';
+          state.fps = Math.max(1, Math.min(IS_VIEWER ? 30 : 60, Number(s.defaultFps)));
+          state.effectiveFps = state.fps;
+          if (el.fpsSelect && [...el.fpsSelect.options].some((o) => o.value === String(state.fps))) {
+            el.fpsSelect.value = String(state.fps);
           }
         }
         if (!(BOOT.initialPid && BOOT.initialWindowId)) {

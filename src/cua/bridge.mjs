@@ -99,19 +99,31 @@ export class CuaMcpBridge {
     return Array.isArray(res?.tools) ? res.tools : [];
   }
 
-  async runCli(args, { timeoutMs = 6_000 } = {}) {
+  async runCli(args, { timeoutMs = 6_000, allowNonZeroExit = false } = {}) {
     const binaryPath = this.getBinaryPath();
     if (!binaryPath) {
       throw new CuaError('BINARY_MISSING', 'cua-driver binary not found');
     }
-    const { stdout, stderr } = await this.#execFileFn(binaryPath, args, {
-      timeout: timeoutMs,
-      windowsHide: true,
-    });
-    return {
-      stdout: String(stdout || '').trim(),
-      stderr: String(stderr || '').trim(),
-    };
+    try {
+      const { stdout, stderr } = await this.#execFileFn(binaryPath, args, {
+        timeout: timeoutMs,
+        windowsHide: true,
+      });
+      return {
+        stdout: String(stdout || '').trim(),
+        stderr: String(stderr || '').trim(),
+        exitCode: 0,
+      };
+    } catch (err) {
+      if (allowNonZeroExit && typeof err?.code === 'number' && !err.killed) {
+        return {
+          stdout: String(err.stdout || '').trim(),
+          stderr: String(err.stderr || '').trim(),
+          exitCode: err.code,
+        };
+      }
+      throw err;
+    }
   }
 
   launchPermissionsGrant() {

@@ -65,7 +65,14 @@
       <div class="pip-hover-foot">
         <span id="pip-hint" data-i18n="pip.ui.hint_compact">拖拽 · 双击放大</span>
         <span class="pip-meta-wrap">
-          <span id="pip-zoom-badge" class="pip-zoom-pill hidden">100%</span>
+          <button
+            type="button"
+            id="pip-zoom-badge"
+            class="pip-zoom-pill hidden"
+            data-i18n-title="pip.ui.zoom_reset_tip"
+            title="点击还原 100%"
+            aria-label="Reset zoom"
+          >100%</button>
           <button
             type="button"
             id="pip-unlock-gpu"

@@ -900,6 +900,14 @@ test('CDP host injector uses lightweight heartbeat on steady-state syncs and re-
     assert.equal(s3.mounted, true);
     assert.equal(evalExprs.length, 4);
     assert.ok(evalExprs[3].length > 5000, 'needs_mount heartbeat must trigger full script re-injection');
+
+    // Explicit setUpdateNotice(null) propagates hasNotice:true with null payload on next heartbeat
+    hostAlive = true;
+    await injector.setUpdateNotice(null);
+    const s4 = await injector.sync();
+    assert.equal(s4.mounted, true);
+    const lastExpr = evalExprs[evalExprs.length - 1];
+    assert.ok(lastExpr.includes('"hasNotice":true') && lastExpr.includes('"updateNotice":null'));
   } finally {
     await injector.stop();
     rmSync(dir, { recursive: true, force: true });

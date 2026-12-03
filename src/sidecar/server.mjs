@@ -133,6 +133,8 @@ export async function createLivePaneServer(options = {}) {
   let actualPort = 0;
   let closingPromise = null;
   let toolsCatalogCache = { tools: [], fetchedAt: 0 };
+  let toolsCatalogInFlight = null;
+  let toolsCatalogGen = 0;
 
   const hostInjector =
     options.hostInjector ||
@@ -321,22 +323,36 @@ export async function createLivePaneServer(options = {}) {
     if (typeof bridge.listTools !== 'function') {
       return toolsCatalogCache.tools;
     }
-    try {
-      const rawTools = await bridge.listTools({ timeoutMs: 4_000 });
-      const catalog = rawTools
-        .filter((t) => t && typeof t.name === 'string')
-        .map((t) => ({
-          name: t.name,
-          bytes: Buffer.byteLength(JSON.stringify(t)),
-          summary: summarizeToolDescription(t.description),
-          description: String(t.description || '').trim().slice(0, 2400),
-          params: extractToolParams(t.inputSchema),
-        }));
-      toolsCatalogCache = { tools: catalog, fetchedAt: now };
-      return catalog;
-    } catch {
-      return toolsCatalogCache.tools;
+    if (!force && toolsCatalogInFlight && toolsCatalogInFlight.gen === toolsCatalogGen) {
+      return toolsCatalogInFlight.promise;
     }
+    const gen = toolsCatalogGen;
+    const promise = (async () => {
+      try {
+        const rawTools = await bridge.listTools({ timeoutMs: 4_000 });
+        const catalog = rawTools
+          .filter((t) => t && typeof t.name === 'string')
+          .map((t) => ({
+            name: t.name,
+            bytes: Buffer.byteLength(JSON.stringify(t)),
+            summary: summarizeToolDescription(t.description),
+            description: String(t.description || '').trim().slice(0, 2400),
+            params: extractToolParams(t.inputSchema),
+          }));
+        if (gen === toolsCatalogGen) {
+          toolsCatalogCache = { tools: catalog, fetchedAt: Date.now() };
+        }
+        return catalog;
+      } catch {
+        return toolsCatalogCache.tools;
+      }
+    })().finally(() => {
+      if (toolsCatalogInFlight?.promise === promise) {
+        toolsCatalogInFlight = null;
+      }
+    });
+    toolsCatalogInFlight = { gen, promise };
+    return promise;
   }
 
   function reconcileOwnedDisplays(displays, displaysKnown = true) {
@@ -393,7 +409,9 @@ export async function createLivePaneServer(options = {}) {
     getActualOrigin: () => actualOrigin,
     getPipStatus,
     clearToolsCatalogCache: () => {
+      toolsCatalogGen += 1;
       toolsCatalogCache = { tools: [], fetchedAt: 0 };
+      toolsCatalogInFlight = null;
     },
     onUpdateApplied,
     onReloadRequested,
