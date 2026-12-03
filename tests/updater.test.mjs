@@ -189,6 +189,8 @@ test('CDP reloadHostTargets invokes Page.reload and Sidecar /api/update/* enforc
     assert.equal(cdpCalls[0].params.ignoreCache, true);
 
     let onAppliedCalled = false;
+    let onReloadCalled = false;
+    let pipHiddenCalled = false;
     const settingsStore = createSettingsStore({ filePath: join(dir, 'settings.json') });
     const fakeBridge = {
       getStatus: () => ({ binaryFound: true, binaryPath: '/fake/cua-driver', running: true }),
@@ -205,10 +207,18 @@ test('CDP reloadHostTargets invokes Page.reload and Sidecar /api/update/* enforc
       bridge: fakeBridge,
       settingsStore,
       hostInjector: injector,
+      pipManager: {
+        hide: () => {
+          pipHiddenCalled = true;
+          return { hidden: true };
+        },
+        getStatus: () => ({ visible: false, activeRuns: [] }),
+        destroy: () => {},
+      },
       pluginUpdater: {
         checkForUpdate: async () => ({
-          currentVersion: '0.1.2',
-          latestVersion: '0.1.3',
+          currentVersion: '0.1.3',
+          latestVersion: '0.1.4',
           hasUpdate: true,
           installMode: 'git',
           dirtyWorkingTree: false,
@@ -216,13 +226,16 @@ test('CDP reloadHostTargets invokes Page.reload and Sidecar /api/update/* enforc
         applyUpdate: async () => ({
           updated: true,
           alreadyLatest: false,
-          previousVersion: '0.1.2',
-          newVersion: '0.1.3',
+          previousVersion: '0.1.3',
+          newVersion: '0.1.4',
           installMode: 'git',
         }),
       },
       onUpdateApplied: () => {
         onAppliedCalled = true;
+      },
+      onReloadRequested: () => {
+        onReloadCalled = true;
       },
     });
 
@@ -243,7 +256,7 @@ test('CDP reloadHostTargets invokes Page.reload and Sidecar /api/update/* enforc
     assert.equal(checkRes.status, 200);
     const checkBody = await checkRes.json();
     assert.equal(checkBody.hasUpdate, true);
-    assert.equal(checkBody.latestVersion, '0.1.3');
+    assert.equal(checkBody.latestVersion, '0.1.4');
 
     // Admin token succeeds on apply + schedules CDP reload & Sidecar restart callback
     cdpCalls.length = 0;
@@ -261,6 +274,32 @@ test('CDP reloadHostTargets invokes Page.reload and Sidecar /api/update/* enforc
     await new Promise((r) => setTimeout(r, 650));
     assert.ok(cdpCalls.some((c) => c.method === 'Page.reload'), 'Update apply must trigger CDP Page.reload on Antigravity');
     assert.equal(onAppliedCalled, true, 'Update apply must invoke onUpdateApplied callback');
+
+    // Viewer token MUST be forbidden on /api/plugin/reload
+    const forbiddenReload = await fetch(`${srv.origin}/api/plugin/reload`, {
+      method: 'POST',
+      headers: { 'X-Sidecar-Token': 'view-secret', 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    assert.equal(forbiddenReload.status, 403);
+
+    // Admin token succeeds on /api/plugin/reload: hides PiP, reloads Antigravity via CDP, schedules Sidecar respawn
+    cdpCalls.length = 0;
+    const pluginReloadRes = await fetch(`${srv.origin}/api/plugin/reload`, {
+      method: 'POST',
+      headers: { 'X-Sidecar-Token': 'adm-secret', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reloadHost: true }),
+    });
+    assert.equal(pluginReloadRes.status, 200);
+    const pluginReloadBody = await pluginReloadRes.json();
+    assert.equal(pluginReloadBody.reloading, true);
+    assert.equal(pluginReloadBody.hostReloadCapable, true);
+    assert.equal(pluginReloadBody.sidecarRestartScheduled, true);
+    assert.equal(pipHiddenCalled, true, 'Manual reload must hide active PiP before respawn');
+
+    await new Promise((r) => setTimeout(r, 550));
+    assert.ok(cdpCalls.some((c) => c.method === 'Page.reload'), 'Manual reload must refresh Antigravity via CDP');
+    assert.equal(onReloadCalled, true, 'Manual reload must invoke onReloadRequested callback');
   } finally {
     if (srv) await srv.close();
     rmSync(dir, { recursive: true, force: true });

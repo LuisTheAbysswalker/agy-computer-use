@@ -69,6 +69,10 @@ if (isDirectRun()) {
       console.log('[agy-computer-use/live_pane] update applied; exiting cleanly for Antigravity reload');
       setTimeout(() => shutdown(1), 250).unref?.();
     },
+    onReloadRequested: () => {
+      console.log('[agy-computer-use/live_pane] manual plugin reload requested; exiting cleanly for Antigravity respawn');
+      setTimeout(() => shutdown(1), 250).unref?.();
+    },
   });
   console.log(`[agy-computer-use/live_pane] listening on ${instance.origin} (pid=${process.pid})`);
 

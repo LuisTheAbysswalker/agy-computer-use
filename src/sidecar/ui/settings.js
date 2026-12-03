@@ -320,7 +320,7 @@
     if (!d) return;
 
     if ($('nav-version')) {
-      $('nav-version').textContent = `v${d.version || BOOT.version || '0.1.2'}`;
+      $('nav-version').textContent = `v${d.version || BOOT.version || '0.1.3'}`;
     }
 
     // Driver KPI
@@ -709,6 +709,34 @@
     $('nav-update-pill')?.addEventListener('click', () => {
       switchTab('overview');
       $('btn-apply-update')?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    });
+
+    $('btn-reload-plugin')?.addEventListener('click', async () => {
+      const btn = $('btn-reload-plugin');
+      if (!btn || btn.disabled) return;
+      btn.disabled = true;
+      btn.textContent = t('ops.reload.busy');
+      try {
+        const res = await apiFetch('/api/plugin/reload', {
+          method: 'POST',
+          body: JSON.stringify({ reloadHost: true }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        showToast(data.hostReloadCapable ? t('ops.reload.ok_refresh') : t('ops.reload.ok_manual'));
+        if (!data.hostReloadCapable) {
+          setTimeout(() => window.location.reload(), 1600);
+        } else {
+          setTimeout(() => {
+            btn.disabled = false;
+            btn.textContent = t('ops.reload.btn');
+          }, 4500);
+        }
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = t('ops.reload.btn');
+        showToast(t('ops.reload.failed', { err: err.message || 'failed' }));
+      }
     });
 
     $('btn-grant-perms')?.addEventListener('click', async () => {

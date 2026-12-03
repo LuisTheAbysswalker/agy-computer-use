@@ -92,6 +92,7 @@ export async function createLivePaneServer(options = {}) {
   const popoutLauncher = options.launchPopout || launchPopoutWindow;
   const pluginUpdater = options.pluginUpdater || createPluginUpdater();
   const onUpdateApplied = typeof options.onUpdateApplied === 'function' ? options.onUpdateApplied : null;
+  const onReloadRequested = typeof options.onReloadRequested === 'function' ? options.onReloadRequested : onUpdateApplied;
   const auth = createAuthGuard({
     adminToken: options.adminToken,
     viewerToken: options.viewerToken,
@@ -660,6 +661,47 @@ export async function createLivePaneServer(options = {}) {
       }
       const resReload = await hostInjector.reloadHostTargets({ ignoreCache: true });
       sendJson(res, 200, { ok: true, ...resReload });
+      return;
+    }
+
+    if (pathname === '/api/plugin/reload') {
+      const body = await readJsonBody(req);
+      const reloadHost = body.reloadHost !== false;
+      discovery.invalidate();
+      capture.clearCache();
+      toolsCatalogCache = { tools: [], fetchedAt: 0 };
+      try {
+        pipManager?.hide?.({ userDismissed: false });
+      } catch {
+        // Best-effort PiP reset before reload.
+      }
+      const hostReloadCapable = Boolean(
+        reloadHost &&
+          hostInjector &&
+          typeof hostInjector.reloadHostTargets === 'function' &&
+          hostInjector.getStatus?.().portFileFound !== false,
+      );
+      sendJson(res, 200, {
+        ok: true,
+        reloading: true,
+        hostReloadCapable,
+        sidecarRestartScheduled: Boolean(onReloadRequested),
+      });
+      const timer = setTimeout(async () => {
+        try {
+          if (reloadHost && hostInjector && typeof hostInjector.reloadHostTargets === 'function') {
+            await hostInjector.reloadHostTargets({ ignoreCache: true });
+          }
+        } catch {
+          // Best-effort host refresh.
+        }
+        try {
+          onReloadRequested?.({ reason: 'manual_reload' });
+        } catch {
+          // Ignore shutdown callback errors.
+        }
+      }, 400);
+      timer.unref?.();
       return;
     }
 
