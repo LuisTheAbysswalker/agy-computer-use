@@ -19,11 +19,14 @@ const VALID_PROFILES = new Set(['desktop', 'minimal', 'full']);
 const VALID_FORMATS = new Set(['jpeg', 'png']);
 const VALID_PIP_CORNERS = new Set(['top-right', 'bottom-right', 'top-left', 'bottom-left']);
 const VALID_PIP_SIZES = new Set(['compact', 'medium', 'large']);
+const VALID_LANGUAGES = new Set(['auto', 'zh-CN', 'en']);
 const TOOL_NAME_RE = /^[a-z][a-z0-9_]{0,63}$/;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 
 export const DEFAULT_SETTINGS = Object.freeze({
   schemaVersion: 1,
+  // UI Language ('auto' | 'zh-CN' | 'en')
+  language: 'auto',
   // MCP Tool Policy
   toolProfile: 'desktop',
   extraTools: Object.freeze([]),
@@ -147,8 +150,13 @@ export function sanitizeSettings(patch = {}, base = DEFAULT_SETTINGS) {
     ? String(input.pipSize ?? current.pipSize)
     : DEFAULT_SETTINGS.pipSize;
 
+  const language = VALID_LANGUAGES.has(String(input.language ?? current.language))
+    ? String(input.language ?? current.language)
+    : DEFAULT_SETTINGS.language;
+
   return {
     schemaVersion: 1,
+    language,
     toolProfile,
     extraTools: cleanExtra,
     disableTools,

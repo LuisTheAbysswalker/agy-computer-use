@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>AGY Computer Use · 设置与诊断</title>
+    <title>AGY Computer Use · Settings</title>
     <link rel="icon" type="image/svg+xml" href="/assets/logo.svg" />
     <link rel="stylesheet" href="/assets/settings.css" />
     <!--__SIDECAR_BOOT__-->
@@ -11,45 +11,105 @@
   <body>
     <div class="settings-shell">
       <aside class="settings-nav">
+        <!-- Prominent top-left Back to Chat pill when embedded inside Antigravity -->
+        <button
+          type="button"
+          id="btn-back-top"
+          class="back-pill hidden"
+          data-i18n-title="settings.nav.close_title"
+        >
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
+            <path d="M9.8 3.5L5.3 8l4.5 4.5" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <span data-i18n="common.back_to_chat">返回对话</span>
+        </button>
+
         <div class="nav-brand">
           <img class="nav-logo" src="/assets/logo.svg" alt="AGY Computer Use" />
           <div class="nav-brand-text">
             <div class="nav-title">AGY Computer Use</div>
-            <div id="nav-version" class="nav-sub">v0.1.0 · trycua/cua</div>
+            <div id="nav-version" class="nav-sub">v0.1.0</div>
           </div>
         </div>
 
-        <nav class="nav-list" role="tablist" aria-label="设置分区">
+        <nav class="nav-list" role="tablist" aria-label="Settings sections">
           <button type="button" class="nav-item active" data-tab="overview" role="tab" aria-selected="true">
-            <span class="nav-dot"></span><span>概览与诊断</span>
-          </button>
-          <button type="button" class="nav-item" data-tab="mcp" role="tab" aria-selected="false">
-            <span class="nav-dot"></span><span>MCP 工具精简</span>
+            <svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6">
+              <rect x="3" y="3" width="5.8" height="5.8" rx="1.5" />
+              <rect x="11.2" y="3" width="5.8" height="5.8" rx="1.5" />
+              <rect x="3" y="11.2" width="5.8" height="5.8" rx="1.5" />
+              <rect x="11.2" y="11.2" width="5.8" height="5.8" rx="1.5" />
+            </svg>
+            <span data-i18n="settings.nav.overview">概览与诊断</span>
           </button>
           <button type="button" class="nav-item" data-tab="preview" role="tab" aria-selected="false">
-            <span class="nav-dot"></span><span>悬浮 PiP 与画质</span>
+            <svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6">
+              <rect x="2.4" y="3.6" width="15.2" height="12.8" rx="2.4" />
+              <rect x="9.6" y="9.2" width="5.8" height="4.8" rx="1.1" fill="currentColor" fill-opacity="0.22" />
+            </svg>
+            <span data-i18n="settings.nav.preview">悬浮 PiP 与画质</span>
+          </button>
+          <button type="button" class="nav-item" data-tab="mcp" role="tab" aria-selected="false">
+            <svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6">
+              <path d="M3.5 5.5h4.5m3 0h5.5M3.5 10h9.5m3 0h.5M3.5 14.5h2.5m3 0h7.5" stroke-linecap="round" />
+              <circle cx="9.5" cy="5.5" r="1.6" />
+              <circle cx="14.5" cy="10" r="1.6" />
+              <circle cx="7.5" cy="14.5" r="1.6" />
+            </svg>
+            <span data-i18n="settings.nav.mcp">MCP 工具精简</span>
           </button>
           <button type="button" class="nav-item" data-tab="host" role="tab" aria-selected="false">
-            <span class="nav-dot"></span><span>虚拟屏与宿主</span>
+            <svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6">
+              <rect x="2.6" y="3.5" width="14.8" height="10.2" rx="2" />
+              <path d="M7.2 16.5h5.6M10 13.7v2.8" stroke-linecap="round" />
+            </svg>
+            <span data-i18n="settings.nav.host">虚拟屏与宿主</span>
           </button>
         </nav>
 
         <div class="nav-footer">
-          <button type="button" id="btn-nav-pip" class="btn-primary btn-full">弹出悬浮 PiP</button>
-          <button type="button" id="btn-open-aux" class="btn-secondary btn-full">打开右侧实时小窗</button>
-          <button type="button" id="btn-back-host" class="btn-ghost btn-full hidden">← 返回对话</button>
+          <button type="button" id="btn-nav-pip" class="btn-primary btn-full" data-i18n="settings.nav.pop_pip">
+            弹出悬浮 PiP
+          </button>
+          <button type="button" id="btn-open-aux" class="btn-secondary btn-full" data-i18n="settings.nav.open_aux">
+            打开右侧小窗
+          </button>
         </div>
       </aside>
 
       <main class="settings-main">
         <header class="main-header">
-          <div>
-            <h1 id="section-title" class="section-title">概览与诊断</h1>
-            <p id="section-desc" class="section-desc">查看 cua-driver 运行状态、macOS 权限与实时截帧性能统计。</p>
+          <div class="header-title-wrap">
+            <h1 id="section-title" class="section-title" data-i18n="settings.tab.overview.title">概览与诊断</h1>
+            <p id="section-desc" class="section-desc" data-i18n="settings.tab.overview.desc">
+              查看本地驱动运行状态、系统权限与实时截帧性能。
+            </p>
           </div>
           <div class="header-actions">
-            <span id="save-badge" class="save-badge hidden">已保存</span>
-            <button type="button" id="btn-refresh-diag" class="btn-secondary">刷新状态</button>
+            <span id="save-badge" class="save-badge hidden" data-i18n="common.save_badge">已保存</span>
+            <div class="lang-switch" id="header-lang-switch" role="group" aria-label="Language">
+              <button type="button" class="lang-pill" data-lang="auto" data-i18n="common.lang_auto">跟随系统</button>
+              <button type="button" class="lang-pill" data-lang="zh-CN" data-i18n="common.lang_zh">中文</button>
+              <button type="button" class="lang-pill" data-lang="en" data-i18n="common.lang_en">EN</button>
+            </div>
+            <button type="button" id="btn-refresh-diag" class="btn-icon-label" data-i18n-title="common.refresh">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6M13.5 2.5v2.9h-2.9" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+              <span data-i18n="common.refresh">刷新状态</span>
+            </button>
+            <button
+              type="button"
+              id="btn-close-header"
+              class="btn-close-pill hidden"
+              data-i18n-title="settings.nav.close_title"
+            >
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
+                <path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6" stroke-linecap="round" />
+              </svg>
+              <span data-i18n="common.close">关闭</span>
+              <kbd class="kbd-cap">Esc</kbd>
+            </button>
           </div>
         </header>
 
@@ -58,42 +118,66 @@
           <section id="tab-overview" class="tab-panel">
             <div class="kpi-grid">
               <div class="kpi-card">
-                <div class="kpi-label">底层驱动 (trycua/cua)</div>
-                <div id="kpi-driver" class="kpi-value">检测中…</div>
+                <div class="kpi-top">
+                  <span class="kpi-label" data-i18n="kpi.driver">驱动引擎</span>
+                  <span id="kpi-driver-dot" class="status-dot"></span>
+                </div>
+                <div id="kpi-driver" class="kpi-value" data-i18n="common.detecting">检测中…</div>
                 <div id="kpi-driver-sub" class="kpi-sub">--</div>
               </div>
               <div class="kpi-card">
-                <div class="kpi-label">macOS 系统权限</div>
-                <div id="kpi-perms" class="kpi-value">检测中…</div>
+                <div class="kpi-top">
+                  <span class="kpi-label" data-i18n="kpi.perms">系统权限</span>
+                  <span id="kpi-perms-dot" class="status-dot"></span>
+                </div>
+                <div id="kpi-perms" class="kpi-value" data-i18n="common.detecting">检测中…</div>
                 <div id="kpi-perms-sub" class="kpi-sub">--</div>
               </div>
               <div class="kpi-card">
-                <div class="kpi-label">MCP 工具档位</div>
+                <div class="kpi-top">
+                  <span class="kpi-label" data-i18n="kpi.profile">MCP 工具档位</span>
+                  <span class="status-dot dot-accent"></span>
+                </div>
                 <div id="kpi-profile" class="kpi-value">desktop</div>
                 <div id="kpi-profile-sub" class="kpi-sub">--</div>
               </div>
               <div class="kpi-card">
-                <div class="kpi-label">实时流性能 / 省流</div>
+                <div class="kpi-top">
+                  <span class="kpi-label" data-i18n="kpi.perf">实时流性能</span>
+                  <span id="kpi-perf-dot" class="status-dot"></span>
+                </div>
                 <div id="kpi-perf" class="kpi-value">--</div>
                 <div id="kpi-perf-sub" class="kpi-sub">--</div>
               </div>
             </div>
 
-            <div class="card">
+            <!-- Hero Floating PiP Card -->
+            <div class="card card-hero">
               <div class="card-head">
                 <div>
-                  <div class="card-title">悬浮置顶 PiP 小窗（仿 Codex，默认开启）</div>
-                  <div class="card-sub">Agent 操控桌面应用时自动在屏幕角落弹出置顶无边框小窗，不抢焦点、无 Dock 图标、悬停显示极简控制。</div>
+                  <div class="card-title-row">
+                    <span class="card-title" data-i18n="pip.hero.title">悬浮置顶 PiP 小窗</span>
+                    <span id="pip-hero-badge" class="pill-badge">ON</span>
+                  </div>
+                  <div class="card-sub" data-i18n="pip.hero.sub">
+                    Agent 操控桌面应用时自动在屏幕角落弹出置顶无边框小窗，不抢焦点、无 Dock 图标、悬停显示极简控制。
+                  </div>
                 </div>
                 <div class="inline-form">
-                  <button type="button" id="btn-overview-pip-test" class="btn-primary">立即测试弹出 PiP</button>
-                  <button type="button" id="btn-overview-pip-hide" class="btn-secondary">隐藏</button>
+                  <button type="button" id="btn-overview-pip-test" class="btn-primary" data-i18n="pip.hero.test">
+                    弹出悬浮 PiP
+                  </button>
+                  <button type="button" id="btn-overview-pip-hide" class="btn-secondary" data-i18n="pip.hero.hide">
+                    收起
+                  </button>
                 </div>
               </div>
               <div class="row-item">
                 <div class="row-info">
-                  <div class="row-title">Agent 操作时自动弹出置顶 PiP 小窗</div>
-                  <div id="pip-status-detail" class="row-desc">默认开启 · macOS 原生非激活 NSPanel（支持拖拽、双击放大、空闲自动收起）。</div>
+                  <div class="row-title" data-i18n="pip.auto.title">Agent 操作时自动弹出置顶 PiP</div>
+                  <div id="pip-status-detail" class="row-desc" data-i18n="pip.auto.desc_default">
+                    默认开启 · macOS 原生非激活浮窗（支持拖拽、双击放大、空闲自动收起）。
+                  </div>
                 </div>
                 <label class="switch">
                   <input type="checkbox" id="toggle-auto-pip-overview" checked />
@@ -105,21 +189,29 @@
             <div class="card">
               <div class="card-head">
                 <div>
-                  <div class="card-title">权限、遥测与快速运维</div>
-                  <div class="card-sub">直接管理底层 CuaDriver.app 的权限授权、匿名遥测与诊断信息。</div>
+                  <div class="card-title" data-i18n="ops.title">权限、遥测与快速运维</div>
+                  <div class="card-sub" data-i18n="ops.sub">
+                    直接管理本地 CuaDriver.app 的权限授权、匿名遥测与诊断信息。
+                  </div>
                 </div>
               </div>
               <div class="row-item">
                 <div class="row-info">
-                  <div class="row-title">macOS 辅助功能与屏幕录制授权</div>
-                  <div id="perm-detail" class="row-desc">启动官方引导程序将系统权限准确绑定至 CuaDriver.app。</div>
+                  <div class="row-title" data-i18n="ops.perm.title">macOS 辅助功能与屏幕录制授权</div>
+                  <div id="perm-detail" class="row-desc" data-i18n="ops.perm.desc">
+                    启动官方引导程序将系统权限准确绑定至 CuaDriver.app。
+                  </div>
                 </div>
-                <button type="button" id="btn-grant-perms" class="btn-secondary">打开权限引导</button>
+                <button type="button" id="btn-grant-perms" class="btn-secondary" data-i18n="ops.perm.btn">
+                  打开权限引导
+                </button>
               </div>
               <div class="row-item">
                 <div class="row-info">
-                  <div class="row-title">cua-driver 匿名遥测</div>
-                  <div id="telemetry-detail" class="row-desc">仅含匿名安装 ID 与不含内容的调用计数；可随时在此关闭。</div>
+                  <div class="row-title" data-i18n="ops.tele.title">cua-driver 匿名遥测</div>
+                  <div id="telemetry-detail" class="row-desc" data-i18n="ops.tele.desc">
+                    仅含匿名安装 ID 与不含内容的调用计数；可随时关闭。
+                  </div>
                 </div>
                 <label class="switch">
                   <input type="checkbox" id="toggle-telemetry" />
@@ -128,84 +220,50 @@
               </div>
               <div class="row-item">
                 <div class="row-info">
-                  <div class="row-title">左侧栏 CDP 宿主挂载状态</div>
-                  <div id="cdp-detail" class="row-desc">检测中…</div>
+                  <div class="row-title" data-i18n="ops.cdp.title">左侧栏宿主挂载状态</div>
+                  <div id="cdp-detail" class="row-desc" data-i18n="common.detecting">检测中…</div>
                 </div>
-                <span id="cdp-pill" class="status-pill">检查中</span>
+                <span id="cdp-pill" class="status-pill" data-i18n="common.detecting">检测中…</span>
               </div>
               <div class="row-item">
                 <div class="row-info">
-                  <div class="row-title">复制完整诊断信息</div>
-                  <div class="row-desc">包含版本、权限、工具档位、截帧指标与设置路径（不含屏幕内容或 Token）。</div>
+                  <div class="row-title" data-i18n="ops.diag.title">复制完整诊断信息</div>
+                  <div class="row-desc" data-i18n="ops.diag.desc">
+                    包含版本、权限、工具档位、截帧指标与设置路径（不含屏幕内容或 Token）。
+                  </div>
                 </div>
-                <button type="button" id="btn-copy-diag" class="btn-secondary">复制诊断 JSON</button>
+                <button type="button" id="btn-copy-diag" class="btn-secondary" data-i18n="ops.diag.btn">
+                  复制诊断 JSON
+                </button>
               </div>
             </div>
           </section>
 
-          <!-- TAB 2: MCP Tool Profiles -->
-          <section id="tab-mcp" class="tab-panel hidden">
-            <div class="card">
-              <div class="card-head">
-                <div>
-                  <div class="card-title">工具精简档位</div>
-                  <div class="card-sub">默认剔除与 Antigravity 内置浏览器冲突的 12 个工具及废弃接口，显著节省每轮上下文 Token。修改后在 MCP 列表刷新即可同步工具面板。</div>
-                </div>
-              </div>
-              <div class="segmented" id="profile-segmented">
-                <button type="button" class="seg-btn" data-profile="minimal">
-                  <strong>极简省流</strong><span>16 工具 · -71%</span>
-                </button>
-                <button type="button" class="seg-btn active" data-profile="desktop">
-                  <strong>桌面精选 (推荐)</strong><span>33 工具 · -38%</span>
-                </button>
-                <button type="button" class="seg-btn" data-profile="full">
-                  <strong>上游全量</strong><span>63 工具 · 0%</span>
-                </button>
-              </div>
-              <div class="budget-bar-wrap">
-                <div class="budget-meta">
-                  <span id="budget-summary">当前已启用 -- / -- 个工具</span>
-                  <span id="budget-savings" class="mono">--</span>
-                </div>
-                <div class="budget-track"><div id="budget-fill" class="budget-fill" style="width: 60%"></div></div>
-              </div>
-            </div>
-
-            <div class="card">
-              <div class="card-head">
-                <div>
-                  <div class="card-title">单工具精细覆写</div>
-                  <div class="card-sub">可在所选档位基础上单独放行或屏蔽某个工具（自动写入共享 settings.json）。</div>
-                </div>
-                <div class="tool-filter-bar">
-                  <input type="search" id="tool-search" class="text-input" placeholder="搜索工具名（如 recording / browser / kill）…" />
-                  <button type="button" id="btn-clear-overrides" class="btn-ghost">清除覆写</button>
-                </div>
-              </div>
-              <div id="tool-groups" class="tool-groups">
-                <div class="empty-note">正在读取上游工具清单…</div>
-              </div>
-            </div>
-          </section>
-
-          <!-- TAB 3: Floating PiP & Live Preview Performance -->
+          <!-- TAB 2: Floating PiP & Live Preview Performance -->
           <section id="tab-preview" class="tab-panel hidden">
-            <div class="card">
+            <div class="card card-hero">
               <div class="card-head">
                 <div>
-                  <div class="card-title">悬浮置顶 PiP 小窗（仿 Codex）</div>
-                  <div class="card-sub">独立于侧边栏的原生置顶浮窗；支持跨桌面空间显示、自适应目标窗口横竖比例、单击拖拽与双击动画放大。</div>
+                  <div class="card-title" data-i18n="pip.card.title">悬浮置顶 PiP 行为</div>
+                  <div class="card-sub" data-i18n="pip.card.sub">
+                    独立于侧边栏的原生置顶浮窗；支持跨桌面空间显示、自适应目标横竖比例、单击拖拽与双击放大。
+                  </div>
                 </div>
                 <div class="inline-form">
-                  <button type="button" id="btn-pip-test" class="btn-primary">弹出测试 PiP</button>
-                  <button type="button" id="btn-pip-hide" class="btn-secondary">收起</button>
+                  <button type="button" id="btn-pip-test" class="btn-primary" data-i18n="pip.hero.test">
+                    弹出悬浮 PiP
+                  </button>
+                  <button type="button" id="btn-pip-hide" class="btn-secondary" data-i18n="pip.hero.hide">
+                    收起
+                  </button>
                 </div>
               </div>
               <div class="row-item">
                 <div class="row-info">
-                  <div class="row-title">自动弹出置顶 PiP 小窗</div>
-                  <div class="row-desc">当 Agent 调用 Computer Use 桌面工具时自动弹出，并在任务空闲后自动收起（手动点 ✕ 关闭不会在本次任务反复打扰）。</div>
+                  <div class="row-title" data-i18n="pip.auto.title">Agent 操作时自动弹出置顶 PiP</div>
+                  <div class="row-desc" data-i18n="pip.auto.long_desc">
+                    当 Agent 调用桌面工具时自动弹出，并在任务空闲后淡出收起（手动点 ✕ 关闭不会在本次任务反复打扰）。
+                  </div>
                 </div>
                 <label class="switch">
                   <input type="checkbox" id="set-auto-pip" checked />
@@ -214,38 +272,44 @@
               </div>
               <div class="row-item">
                 <div class="row-info">
-                  <div class="row-title">默认停靠角落</div>
-                  <div class="row-desc">弹出时的默认屏幕位置；手动拖动小窗后会记住当前位置，切换角落立即平滑归位。</div>
+                  <div class="row-title" data-i18n="pip.corner.title">默认停靠角落</div>
+                  <div class="row-desc" data-i18n="pip.corner.desc">
+                    弹出时的默认屏幕位置；手动拖动小窗后会记住当前位置，切换角落立即平滑归位。
+                  </div>
                 </div>
                 <select id="set-pip-corner" class="select-field">
-                  <option value="top-right">右上角（推荐）</option>
-                  <option value="bottom-right">右下角</option>
-                  <option value="top-left">左上角</option>
-                  <option value="bottom-left">左下角</option>
+                  <option value="top-right" data-i18n="pip.corner.top-right">右上角（推荐）</option>
+                  <option value="bottom-right" data-i18n="pip.corner.bottom-right">右下角</option>
+                  <option value="top-left" data-i18n="pip.corner.top-left">左上角</option>
+                  <option value="bottom-left" data-i18n="pip.corner.bottom-left">左下角</option>
                 </select>
               </div>
               <div class="row-item">
                 <div class="row-info">
-                  <div class="row-title">小窗默认尺寸</div>
-                  <div class="row-desc">会自动贴合目标 App 的横屏或竖屏比例（如计算器竖屏 / 编辑器横屏）。</div>
+                  <div class="row-title" data-i18n="pip.size.title">小窗默认尺寸</div>
+                  <div class="row-desc" data-i18n="pip.size.desc">
+                    会自动贴合目标 App 的横屏或竖屏比例（如计算器竖屏 / 编辑器横屏）。
+                  </div>
                 </div>
                 <select id="set-pip-size" class="select-field">
-                  <option value="compact">紧凑（约 320px）</option>
-                  <option value="medium">标准（约 380px，推荐）</option>
-                  <option value="large">大号（约 460px）</option>
+                  <option value="compact" data-i18n="pip.size.compact">紧凑（约 320px）</option>
+                  <option value="medium" data-i18n="pip.size.medium">标准（约 380px，推荐）</option>
+                  <option value="large" data-i18n="pip.size.large">大号（约 460px）</option>
                 </select>
               </div>
               <div class="row-item">
                 <div class="row-info">
-                  <div class="row-title">任务空闲后自动收起</div>
-                  <div class="row-desc">Agent 停止操作达到指定秒数后淡出收起；处于放大浏览状态时不会打断收起。</div>
+                  <div class="row-title" data-i18n="pip.autohide.title">任务空闲后自动收起</div>
+                  <div class="row-desc" data-i18n="pip.autohide.desc">
+                    Agent 停止操作达到指定秒数后淡出收起；处于放大浏览状态时不会打断。
+                  </div>
                 </div>
                 <select id="set-pip-autohide" class="select-field">
-                  <option value="0">不自动收起（手动关闭）</option>
-                  <option value="5">5 秒后收起</option>
-                  <option value="8">8 秒后收起（推荐）</option>
-                  <option value="15">15 秒后收起</option>
-                  <option value="30">30 秒后收起</option>
+                  <option value="0" data-i18n="pip.autohide.0">不自动收起（手动关闭）</option>
+                  <option value="5" data-i18n="pip.autohide.5">5 秒后收起</option>
+                  <option value="8" data-i18n="pip.autohide.8">8 秒后收起（推荐）</option>
+                  <option value="15" data-i18n="pip.autohide.15">15 秒后收起</option>
+                  <option value="30" data-i18n="pip.autohide.30">30 秒后收起</option>
                 </select>
               </div>
             </div>
@@ -253,37 +317,43 @@
             <div class="card">
               <div class="card-head">
                 <div>
-                  <div class="card-title">实时围观流与画质设置</div>
-                  <div class="card-sub">控制悬浮 PiP、右侧栏与独立大窗的默认帧率、编码格式与分辨率上限（抓拍 📷 始终按需拉取无损 PNG）。</div>
+                  <div class="card-title" data-i18n="stream.card.title">实时围观流与画质设置</div>
+                  <div class="card-sub" data-i18n="stream.card.sub">
+                    控制悬浮 PiP、右侧栏与独立大窗的默认帧率、编码格式与分辨率上限（抓拍始终拉取无损 PNG）。
+                  </div>
                 </div>
               </div>
               <div class="row-item">
                 <div class="row-info">
-                  <div class="row-title">默认刷新帧率</div>
-                  <div class="row-desc">静止画面会自动走 304 去重零传输；较高帧率适合观察快速连续动作。</div>
+                  <div class="row-title" data-i18n="stream.fps.title">默认刷新帧率</div>
+                  <div class="row-desc" data-i18n="stream.fps.desc">
+                    静止画面自动走 304 去重零传输；较高帧率适合观察快速连续动作。
+                  </div>
                 </div>
                 <select id="set-fps" class="select-field">
-                  <option value="1">1 fps（超省电）</option>
-                  <option value="2">2 fps</option>
-                  <option value="3">3 fps（推荐均衡）</option>
-                  <option value="6">6 fps（流畅）</option>
-                  <option value="10">10 fps（高刷）</option>
+                  <option value="1" data-i18n="stream.fps.1">1 fps（超省电）</option>
+                  <option value="2" data-i18n="stream.fps.2">2 fps</option>
+                  <option value="3" data-i18n="stream.fps.3">3 fps（推荐均衡）</option>
+                  <option value="6" data-i18n="stream.fps.6">6 fps（流畅）</option>
+                  <option value="10" data-i18n="stream.fps.10">10 fps（高刷）</option>
                 </select>
               </div>
               <div class="row-item">
                 <div class="row-info">
-                  <div class="row-title">实时流图像编码</div>
-                  <div class="row-desc">JPEG 单帧体积比 PNG 小约 3.5–4.3 倍，画质几乎无损；旧版驱动会自动回退 PNG。</div>
+                  <div class="row-title" data-i18n="stream.format.title">实时流图像编码</div>
+                  <div class="row-desc" data-i18n="stream.format.desc">
+                    JPEG 单帧体积比 PNG 小约 3.5–4.3 倍，画质几乎无损；旧版驱动自动回退 PNG。
+                  </div>
                 </div>
                 <select id="set-format" class="select-field">
-                  <option value="jpeg">JPEG（极速低延迟）</option>
-                  <option value="png">PNG（全流程无损）</option>
+                  <option value="jpeg" data-i18n="stream.format.jpeg">JPEG（极速低延迟）</option>
+                  <option value="png" data-i18n="stream.format.png">PNG（全流程无损）</option>
                 </select>
               </div>
               <div class="row-item">
                 <div class="row-info">
-                  <div class="row-title">JPEG 压缩质量</div>
-                  <div class="row-desc">数值越高文字越锐利，推荐 80–88。</div>
+                  <div class="row-title" data-i18n="stream.quality.title">JPEG 压缩质量</div>
+                  <div class="row-desc" data-i18n="stream.quality.desc">数值越高文字越锐利，推荐 80–88。</div>
                 </div>
                 <div class="range-wrap">
                   <input type="range" id="set-quality" min="50" max="95" step="1" />
@@ -292,32 +362,32 @@
               </div>
               <div class="row-item">
                 <div class="row-info">
-                  <div class="row-title">侧栏缩略分辨率上限（长边 px）</div>
-                  <div class="row-desc">右侧栏小窗模式下的最大截帧尺寸。</div>
+                  <div class="row-title" data-i18n="stream.compact_dim.title">侧栏 / 小窗分辨率上限（长边 px）</div>
+                  <div class="row-desc" data-i18n="stream.compact_dim.desc">紧凑模式下的最大截帧尺寸。</div>
                 </div>
                 <select id="set-compact-dim" class="select-field">
-                  <option value="480">480 px（极省流）</option>
-                  <option value="680">680 px（推荐）</option>
-                  <option value="960">960 px（高清）</option>
-                  <option value="1280">1280 px（超清）</option>
+                  <option value="480" data-i18n="stream.compact_dim.480">480 px（极省流）</option>
+                  <option value="680" data-i18n="stream.compact_dim.680">680 px（推荐）</option>
+                  <option value="960" data-i18n="stream.compact_dim.960">960 px（高清）</option>
+                  <option value="1280" data-i18n="stream.compact_dim.1280">1280 px（超清）</option>
                 </select>
               </div>
               <div class="row-item">
                 <div class="row-info">
-                  <div class="row-title">放大灯箱 / 独立大窗分辨率（长边 px）</div>
-                  <div class="row-desc">点击放大或弹出独立大窗时自动升清到此尺寸。</div>
+                  <div class="row-title" data-i18n="stream.expanded_dim.title">放大灯箱 / 独立大窗分辨率（长边 px）</div>
+                  <div class="row-desc" data-i18n="stream.expanded_dim.desc">点击放大或弹出独立大窗时自动升清到此尺寸。</div>
                 </div>
                 <select id="set-expanded-dim" class="select-field">
-                  <option value="1280">1280 px</option>
-                  <option value="1600">1600 px（推荐 HD）</option>
-                  <option value="1920">1920 px（Full HD）</option>
-                  <option value="2560">2560 px（2.5K 原生级）</option>
+                  <option value="1280" data-i18n="stream.expanded_dim.1280">1280 px</option>
+                  <option value="1600" data-i18n="stream.expanded_dim.1600">1600 px（推荐 HD）</option>
+                  <option value="1920" data-i18n="stream.expanded_dim.1920">1920 px（Full HD）</option>
+                  <option value="2560" data-i18n="stream.expanded_dim.2560">2560 px（2.5K 原生级）</option>
                 </select>
               </div>
               <div class="row-item">
                 <div class="row-info">
-                  <div class="row-title">默认开启「自动跟随」</div>
-                  <div class="row-desc">优先自动锁定虚拟屏幕内的窗口，其次跟踪活跃后台窗口。</div>
+                  <div class="row-title" data-i18n="stream.autofollow.title">默认开启「自动跟随」</div>
+                  <div class="row-desc" data-i18n="stream.autofollow.desc">优先自动锁定虚拟屏幕内的窗口，其次跟踪活跃后台窗口。</div>
                 </div>
                 <label class="switch">
                   <input type="checkbox" id="set-autofollow" />
@@ -327,30 +397,95 @@
             </div>
           </section>
 
+          <!-- TAB 3: MCP Tool Profiles -->
+          <section id="tab-mcp" class="tab-panel hidden">
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <div class="card-title" data-i18n="mcp.profile.title">工具精简档位</div>
+                  <div class="card-sub" data-i18n="mcp.profile.sub">
+                    默认剔除与 Antigravity 内置浏览器冲突的 12 个工具及废弃接口，显著节省上下文 Token。修改后刷新 MCP 列表即可同步。
+                  </div>
+                </div>
+              </div>
+              <div class="segmented" id="profile-segmented">
+                <button type="button" class="seg-btn" data-profile="minimal">
+                  <strong data-i18n="mcp.profile.minimal.name">极简省流</strong>
+                  <span data-i18n="mcp.profile.minimal.meta">16 工具 · -71%</span>
+                </button>
+                <button type="button" class="seg-btn active" data-profile="desktop">
+                  <strong data-i18n="mcp.profile.desktop.name">桌面精选 (推荐)</strong>
+                  <span data-i18n="mcp.profile.desktop.meta">33 工具 · -38%</span>
+                </button>
+                <button type="button" class="seg-btn" data-profile="full">
+                  <strong data-i18n="mcp.profile.full.name">上游全量</strong>
+                  <span data-i18n="mcp.profile.full.meta">63 工具 · 0%</span>
+                </button>
+              </div>
+              <div class="budget-bar-wrap">
+                <div class="budget-meta">
+                  <span id="budget-summary">--</span>
+                  <span id="budget-savings" class="mono">--</span>
+                </div>
+                <div class="budget-track"><div id="budget-fill" class="budget-fill" style="width: 60%"></div></div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <div class="card-title" data-i18n="mcp.overrides.title">单工具精细覆写</div>
+                  <div class="card-sub" data-i18n="mcp.overrides.sub">
+                    可在所选档位基础上单独放行或屏蔽某个工具（自动写入共享 settings.json）。
+                  </div>
+                </div>
+                <div class="tool-filter-bar">
+                  <input
+                    type="search"
+                    id="tool-search"
+                    class="text-input"
+                    data-i18n-placeholder="mcp.overrides.search"
+                    placeholder="搜索工具名（如 recording / browser / kill）…"
+                  />
+                  <button type="button" id="btn-clear-overrides" class="btn-ghost" data-i18n="mcp.overrides.clear">
+                    清除覆写
+                  </button>
+                </div>
+              </div>
+              <div id="tool-groups" class="tool-groups">
+                <div class="empty-note" data-i18n="mcp.overrides.loading">正在读取上游工具清单…</div>
+              </div>
+            </div>
+          </section>
+
           <!-- TAB 4: Virtual Display & Host Integration -->
           <section id="tab-host" class="tab-panel hidden">
             <div class="card">
               <div class="card-head">
                 <div>
-                  <div class="card-title">macOS 虚拟屏幕（agent_display）默认参数</div>
-                  <div class="card-sub">在右侧栏一键「建虚拟屏」时使用的默认分辨率与名称。</div>
+                  <div class="card-title" data-i18n="host.vdisp.title">macOS 虚拟屏幕（agent_display）默认参数</div>
+                  <div class="card-sub" data-i18n="host.vdisp.sub">
+                    在右侧栏一键「虚拟屏」时使用的默认分辨率与名称。
+                  </div>
                 </div>
               </div>
               <div class="row-item">
                 <div class="row-info">
-                  <div class="row-title">默认分辨率预设</div>
-                  <div class="row-desc">虚拟屏按 1:1 像素渲染，1280×800 兼顾清晰度与单帧速度。</div>
+                  <div class="row-title" data-i18n="host.vdisp.preset">默认分辨率预设</div>
+                  <div class="row-desc" data-i18n="host.vdisp.preset_desc">
+                    虚拟屏按 1:1 像素渲染，1280×800 兼顾清晰度与单帧速度。
+                  </div>
                 </div>
                 <select id="set-vdisp-preset" class="select-field">
-                  <option value="1280x800">1280 × 800（默认推荐）</option>
-                  <option value="1440x900">1440 × 900（MacBook 比例）</option>
-                  <option value="1920x1080">1920 × 1080（1080p 大屏）</option>
+                  <option value="1280x800" data-i18n="host.vdisp.preset_1280">1280 × 800（默认推荐）</option>
+                  <option value="1440x900" data-i18n="host.vdisp.preset_1440">1440 × 900（MacBook 比例）</option>
+                  <option value="1920x1080" data-i18n="host.vdisp.preset_1920">1920 × 1080（1080p 大屏）</option>
                 </select>
               </div>
               <div class="row-item">
                 <div class="row-info">
-                  <div class="row-title">虚拟显示器名称</div>
-                  <div class="row-desc">会显示在 macOS「系统设置 → 显示器」中。</div>
+                  <div class="row-title" data-i18n="host.vdisp.name">虚拟显示器名称</div>
+                  <div class="row-desc" data-i18n="host.vdisp.name_desc">会显示在 macOS「系统设置 → 显示器」中。</div>
                 </div>
                 <input type="text" id="set-vdisp-name" class="text-input input-narrow" maxlength="64" placeholder="Agent Desktop" />
               </div>
@@ -359,14 +494,27 @@
             <div class="card">
               <div class="card-head">
                 <div>
-                  <div class="card-title">Antigravity 宿主集成与高级设置</div>
-                  <div class="card-sub">控制左侧栏原生入口与自定义驱动二进制路径。</div>
+                  <div class="card-title" data-i18n="host.adv.title">Antigravity 宿主集成与高级设置</div>
+                  <div class="card-sub" data-i18n="host.adv.sub">控制左侧栏原生入口与自定义驱动二进制路径。</div>
                 </div>
               </div>
               <div class="row-item">
                 <div class="row-info">
-                  <div class="row-title">在 Antigravity 左侧栏显示「Computer Use」入口</div>
-                  <div class="row-desc">复用本地 CDP 调试端口在左侧栏挂载独立大屏设置入口（与 Powertools 零冲突；关闭后立刻移除）。</div>
+                  <div class="row-title" data-i18n="host.lang.title">界面语言（Language）</div>
+                  <div class="row-desc" data-i18n="host.lang.desc">同步应用于设置页、右侧实时小窗与悬浮 PiP 浮窗。</div>
+                </div>
+                <select id="set-language" class="select-field">
+                  <option value="auto" data-i18n="common.lang_auto">跟随系统</option>
+                  <option value="zh-CN">简体中文</option>
+                  <option value="en">English</option>
+                </select>
+              </div>
+              <div class="row-item">
+                <div class="row-info">
+                  <div class="row-title" data-i18n="host.sidebar.title">在 Antigravity 左侧栏显示「Computer Use」入口</div>
+                  <div class="row-desc" data-i18n="host.sidebar.desc">
+                    复用本地 CDP 调试端口在左侧栏挂载大屏设置入口（与 Powertools 零冲突；关闭后立刻移除）。
+                  </div>
                 </div>
                 <label class="switch">
                   <input type="checkbox" id="set-left-sidebar" />
@@ -375,20 +523,28 @@
               </div>
               <div class="row-item">
                 <div class="row-info">
-                  <div class="row-title">自定义 cua-driver 路径（可选）</div>
-                  <div class="row-desc">留空则自动探测 ~/.local/bin/cua-driver、/Applications/CuaDriver.app 与 PATH。</div>
+                  <div class="row-title" data-i18n="host.driver_path.title">自定义 cua-driver 路径（可选）</div>
+                  <div class="row-desc" data-i18n="host.driver_path.desc">
+                    留空则自动探测 ~/.local/bin/cua-driver、/Applications/CuaDriver.app 与 PATH。
+                  </div>
                 </div>
                 <div class="inline-form">
-                  <input type="text" id="set-driver-path" class="text-input input-wide" placeholder="留空自动探测" />
-                  <button type="button" id="btn-save-path" class="btn-secondary">应用</button>
+                  <input
+                    type="text"
+                    id="set-driver-path"
+                    class="text-input input-wide"
+                    data-i18n-placeholder="host.driver_path.placeholder"
+                    placeholder="留空自动探测"
+                  />
+                  <button type="button" id="btn-save-path" class="btn-secondary" data-i18n="common.apply">应用</button>
                 </div>
               </div>
               <div class="row-item">
                 <div class="row-info">
-                  <div class="row-title">恢复全部默认设置</div>
-                  <div id="settings-path-hint" class="row-desc">配置文件：~/.gemini/antigravity/plugin_data/agy-computer-use/settings.json</div>
+                  <div class="row-title" data-i18n="host.reset.title">恢复全部默认设置</div>
+                  <div id="settings-path-hint" class="row-desc">--</div>
                 </div>
-                <button type="button" id="btn-reset-all" class="btn-danger">恢复默认</button>
+                <button type="button" id="btn-reset-all" class="btn-danger" data-i18n="host.reset.btn">恢复默认</button>
               </div>
             </div>
           </section>
@@ -397,6 +553,7 @@
     </div>
 
     <div id="toast" class="toast hidden" role="status"></div>
+    <script defer src="/assets/i18n.js"></script>
     <script defer src="/assets/settings.js"></script>
   </body>
 </html>

@@ -14,20 +14,20 @@
         <div class="brand">
           <img class="brand-icon" src="/assets/logo.svg" alt="AGY Computer Use" />
           <span class="brand-title">Computer Use</span>
-          <span id="live-pill" class="pill pill-idle" title="点击刷新状态">
+          <span id="live-pill" class="pill pill-idle" data-i18n-title="aux.refresh_title" title="点击刷新状态">
             <span class="dot"></span>
             <span id="live-pill-text">IDLE</span>
           </span>
         </div>
         <div class="topbar-actions">
-          <button id="btn-pip-toggle" class="pip-toggle-btn" title="弹出 / 收起原生置顶悬浮 PiP 小窗（仿 Codex）">
+          <button id="btn-pip-toggle" class="pip-toggle-btn" data-i18n-title="aux.pip_btn_title" title="弹出 / 收起原生置顶悬浮 PiP 小窗">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45">
               <rect x="1.8" y="2.6" width="12.4" height="10.8" rx="2.2" />
               <rect x="7.8" y="7.4" width="4.8" height="4.2" rx="1" fill="currentColor" fill-opacity="0.22" />
             </svg>
-            <span id="pip-toggle-label">悬浮 PiP</span>
+            <span id="pip-toggle-label" data-i18n="aux.pip_btn">悬浮 PiP</span>
           </button>
-          <button id="btn-open-settings" class="icon-btn" title="打开设置与诊断页" aria-label="设置">
+          <button id="btn-open-settings" class="icon-btn" data-i18n-title="aux.settings_title" title="打开设置与诊断页" aria-label="Settings">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45">
               <circle cx="8" cy="8" r="2.3"/>
               <path d="M8 1.8v1.5M8 12.7v1.5M1.8 8h1.5M12.7 8h1.5M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1" stroke-linecap="round"/>
@@ -46,13 +46,13 @@
             <canvas id="preview-canvas" class="preview-canvas"></canvas>
             <div id="stage-empty" class="stage-empty">
               <div class="shimmer-ring"></div>
-              <p id="stage-empty-text">等待可监控的后台窗口…</p>
+              <p id="stage-empty-text" data-i18n="aux.stage_waiting">等待可监控的后台窗口…</p>
             </div>
 
             <!-- Subtle Codex-style floating top-left badge -->
             <div class="stage-badge">
-              <span id="caption-app" class="caption-app">未选择窗口</span>
-              <span id="caption-vdisp" class="vdisp-tag hidden">虚拟屏</span>
+              <span id="caption-app" class="caption-app" data-i18n="aux.stage_no_window">未选择窗口</span>
+              <span id="caption-vdisp" class="vdisp-tag hidden">VDisplay</span>
             </div>
 
             <!-- Hover-only translucent controls -->
@@ -75,7 +75,7 @@
 
             <!-- Hover-only subtle bottom-right latency hint -->
             <div class="stage-hover-meta">
-              <span class="hover-hint-plain">点击放大 · 悬浮不抢焦点</span>
+              <span class="hover-hint-plain" data-i18n="aux.hover_hint">点击放大 · 悬浮不抢焦点</span>
               <span id="caption-meta" class="caption-meta">--</span>
             </div>
           </div>
@@ -83,13 +83,13 @@
 
         <!-- Ultra-Minimal Single-Row Bottom Dock -->
         <section class="compact-dock">
-          <select id="window-select" class="select-input" aria-label="选择监控窗口">
-            <option value="">正在扫描窗口…</option>
+          <select id="window-select" class="select-input" aria-label="Target window">
+            <option value="">…</option>
           </select>
-          <button id="btn-vdisp" class="dock-btn" title="创建或回收 macOS 独立虚拟屏幕">
-            <span id="vdisp-btn-label">虚拟屏</span>
+          <button id="btn-vdisp" class="dock-btn">
+            <span id="vdisp-btn-label" data-i18n="aux.vdisp_add">＋ 虚拟屏</span>
           </button>
-          <button id="btn-revoke" class="dock-btn dock-danger" title="立即终止并撤销全部 Cua 会话">
+          <button id="btn-revoke" class="dock-btn dock-danger" data-i18n="aux.stop">
             急停
           </button>
         </section>
@@ -97,32 +97,33 @@
     </div>
 
     <!-- Layer 1 Expand: In-Pane Interactive Zoom/Pan Lightbox -->
-    <div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true" aria-label="放大实时视图">
+    <div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true" aria-label="Expanded Live View">
       <div class="lightbox-bar">
         <div class="lightbox-title-wrap">
           <span id="lb-live-dot" class="dot"></span>
-          <span id="lb-title" class="lb-title">HD 实时预览</span>
+          <span id="lb-title" class="lb-title" data-i18n="aux.lb_title_default">HD 实时预览</span>
           <span id="lb-dims" class="lb-meta">--</span>
         </div>
         <div class="lightbox-tools">
-          <button id="lb-zoom-out" class="glass-btn" title="缩小">−</button>
+          <button id="lb-zoom-out" class="glass-btn">−</button>
           <span id="lb-zoom-label" class="zoom-label">Fit</span>
-          <button id="lb-zoom-in" class="glass-btn" title="放大">＋</button>
-          <button id="lb-zoom-reset" class="glass-btn" title="适配窗口">重置</button>
-          <button id="lb-popout" class="glass-btn glass-btn-accent" title="弹出独立高清大窗">独立大窗 ⤢</button>
-          <button id="lb-close" class="glass-btn" title="关闭放大视图 (Esc)">✕</button>
+          <button id="lb-zoom-in" class="glass-btn">＋</button>
+          <button id="lb-zoom-reset" class="glass-btn" data-i18n="common.reset">重置</button>
+          <button id="lb-popout" class="glass-btn glass-btn-accent" data-i18n="aux.lb_popout">独立大窗 ⤢</button>
+          <button id="lb-close" class="glass-btn">✕</button>
         </div>
       </div>
       <div id="lb-viewport" class="lb-viewport">
         <canvas id="lb-canvas" class="lb-canvas"></canvas>
       </div>
       <div class="lightbox-foot">
-        <span>滚轮缩放 · 按住拖拽平移 · 双击重置 · Esc 退出</span>
+        <span data-i18n="aux.lb_foot">滚轮缩放 · 按住拖拽平移 · 双击重置 · Esc 退出</span>
         <span id="lb-perf">--</span>
       </div>
     </div>
 
     <div id="toast" class="toast hidden" role="status"></div>
+    <script defer src="/assets/i18n.js"></script>
     <script defer src="/assets/viewport.js"></script>
     <script defer src="/assets/app.js"></script>
   </body>

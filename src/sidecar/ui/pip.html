@@ -14,7 +14,7 @@
         <canvas id="pip-canvas" class="pip-canvas"></canvas>
         <div id="pip-empty" class="pip-empty">
           <div class="pip-spinner"></div>
-          <span id="pip-empty-text">连接实时画面…</span>
+          <span id="pip-empty-text" data-i18n="pip.ui.connecting">连接实时画面…</span>
         </div>
       </div>
 
@@ -26,29 +26,30 @@
 
       <!-- Hover-only ultra-minimal floating glass controls -->
       <div class="pip-hover-controls">
-        <button id="pip-expand" class="pip-btn" title="放大 / 还原小窗" aria-label="放大或还原">
+        <button id="pip-expand" class="pip-btn" data-i18n-title="pip.ui.title_expand" title="放大 / 还原小窗" aria-label="Expand or restore">
           <svg id="pip-expand-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
             <path d="M9.8 2.5h3.7v3.7M6.2 13.5H2.5V9.8M13.3 2.7L9.2 6.8M2.7 13.3l4.1-4.1" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
         </button>
-        <button id="pip-pause" class="pip-btn" title="暂停 / 继续" aria-label="暂停或继续">
+        <button id="pip-pause" class="pip-btn" data-i18n-title="pip.ui.title_pause" title="暂停 / 继续" aria-label="Pause or resume">
           <span id="pip-pause-glyph">⏸</span>
         </button>
-        <button id="pip-stop" class="pip-btn pip-btn-danger" title="紧急停止所有 Cua 会话" aria-label="急停">
+        <button id="pip-stop" class="pip-btn pip-btn-danger" data-i18n-title="pip.ui.title_stop" title="紧急停止所有 Cua 会话" aria-label="Emergency stop">
           <span id="pip-stop-glyph">■</span>
         </button>
-        <button id="pip-close" class="pip-btn" title="隐藏浮窗（不中断任务）" aria-label="隐藏浮窗">
+        <button id="pip-close" class="pip-btn" data-i18n-title="pip.ui.title_close" title="隐藏浮窗（不中断任务）" aria-label="Hide floating PiP">
           ✕
         </button>
       </div>
 
       <!-- Subtle hover footer hint -->
       <div class="pip-hover-foot">
-        <span id="pip-hint">拖拽移动 · 双击放大</span>
+        <span id="pip-hint" data-i18n="pip.ui.hint_compact">拖拽移动 · 双击放大</span>
         <span id="pip-meta" class="pip-meta">--</span>
       </div>
     </div>
 
+    <script defer src="/assets/i18n.js"></script>
     <script defer src="/assets/pip.js"></script>
   </body>
 </html>

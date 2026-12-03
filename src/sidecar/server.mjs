@@ -47,6 +47,7 @@ const ASSETS_DIR = join(REPO_ROOT, 'assets');
 
 const STATIC_ALLOWLIST = new Map([
   ['/assets/styles.css', { path: join(UI_DIR, 'styles.css'), contentType: 'text/css; charset=utf-8' }],
+  ['/assets/i18n.js', { path: join(UI_DIR, 'i18n.js'), contentType: 'application/javascript; charset=utf-8' }],
   ['/assets/viewport.js', { path: join(UI_DIR, 'viewport.js'), contentType: 'application/javascript; charset=utf-8' }],
   ['/assets/app.js', { path: join(UI_DIR, 'app.js'), contentType: 'application/javascript; charset=utf-8' }],
   ['/assets/settings.css', { path: join(UI_DIR, 'settings.css'), contentType: 'text/css; charset=utf-8' }],
@@ -148,6 +149,9 @@ export async function createLivePaneServer(options = {}) {
       expanded: false,
       activeTarget: null,
       actionLabel: '',
+      actionTool: '',
+      actionApp: '',
+      actionEnded: false,
       lastActivityAt: 0,
       helperReady: false,
       error: null,
@@ -595,6 +599,7 @@ export async function createLivePaneServer(options = {}) {
             token: exposedToken,
             platform: process.platform,
             origin: actualOrigin,
+            language: settingsStore.get().language,
           },
         });
         const extraHeaders = authenticatedAdmin
@@ -625,6 +630,7 @@ export async function createLivePaneServer(options = {}) {
             token: auth.adminToken,
             platform: process.platform,
             origin: actualOrigin,
+            language: settingsStore.get().language,
           },
         });
         const extraHeaders = authenticatedAdmin
@@ -655,6 +661,7 @@ export async function createLivePaneServer(options = {}) {
             token: auth.adminToken,
             platform: process.platform,
             origin: actualOrigin,
+            language: settingsStore.get().language,
             initialPid: Number(url.searchParams.get('pid')) || null,
             initialWindowId: Number(url.searchParams.get('window_id')) || null,
           },
@@ -688,6 +695,7 @@ export async function createLivePaneServer(options = {}) {
             token: auth.viewerToken,
             platform: process.platform,
             origin: actualOrigin,
+            language: settingsStore.get().language,
             initialPid: Number(url.searchParams.get('pid')) || null,
             initialWindowId: Number(url.searchParams.get('window_id')) || null,
           },
@@ -788,6 +796,7 @@ export async function createLivePaneServer(options = {}) {
             ownedDisplayIds: [...ownedDisplayIds],
             captureStats: capture.getStats(),
             pip: getPipStatus(),
+            language: settingsStore.get().language,
           });
           return;
         }

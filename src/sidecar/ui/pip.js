@@ -3,6 +3,8 @@
 (function () {
   const BOOT = window.__AGY_CU_BOOT__ || {};
   const PARAMS = new URLSearchParams(window.location.search);
+  const I18N = window.AgyCuI18n;
+  const t = (key, vars) => (I18N ? I18N.t(key, vars) : key);
 
   function readToken() {
     const q = PARAMS.get('token') || PARAMS.get('viewerToken') || '';
@@ -139,13 +141,17 @@
     scheduleRender();
   }
 
+  function updateHintText() {
+    if (el.hint) {
+      el.hint.textContent = state.expanded ? t('pip.ui.hint_expanded') : t('pip.ui.hint_compact');
+    }
+  }
+
   function toggleExpand() {
     state.expanded = !state.expanded;
     state.lastEtag = '';
     resetZoom();
-    if (el.hint) {
-      el.hint.textContent = state.expanded ? '滚轮缩放 · 双击还原 · Esc 收起' : '拖拽移动 · 双击放大';
-    }
+    updateHintText();
     if (NATIVE_HOST) {
       NATIVE_HOST.postMessage({ action: 'setExpanded', expanded: state.expanded });
     }
@@ -183,9 +189,16 @@
       if (!res.ok) return;
       const data = await res.json();
       if (!data.ok) return;
+      if (data.language && I18N && data.language !== I18N.pref) {
+        I18N.setLang(data.language);
+        updateHintText();
+      }
 
       const pipSt = data.pip || {};
-      state.actionLabel = pipSt.actionLabel || '';
+      state.actionLabel =
+        (I18N && (pipSt.actionTool || pipSt.actionEnded)
+          ? I18N.formatActionLabel(pipSt.actionTool, pipSt.actionApp, pipSt.actionEnded)
+          : pipSt.actionLabel) || '';
 
       const windows = data.windows || [];
       const activeT = pipSt.activeTarget;
@@ -213,7 +226,7 @@
         state.selected = null;
         state.appName = '';
         if (el.empty) el.empty.classList.remove('hidden');
-        if (el.emptyText) el.emptyText.textContent = '等待 Agent 窗口…';
+        if (el.emptyText) el.emptyText.textContent = t('pip.ui.waiting');
         setDot('');
       }
       updateLabel();
@@ -323,7 +336,7 @@
         state.stopArmed = true;
         el.btnStop.classList.add('armed');
         el.shell?.classList.add('controls-pinned');
-        if (el.stopGlyph) el.stopGlyph.textContent = '停?';
+        if (el.stopGlyph) el.stopGlyph.textContent = t('pip.ui.stop_confirm');
         clearTimeout(state.stopTimer);
         state.stopTimer = setTimeout(() => {
           state.stopArmed = false;
@@ -340,7 +353,7 @@
       if (el.stopGlyph) el.stopGlyph.textContent = '■';
       try {
         await apiFetch('/api/revoke', { method: 'POST', body: '{}' });
-        state.actionLabel = '已急停';
+        state.actionLabel = t('pip.ui.stopped');
         updateLabel();
       } catch {
         // Ignore.
@@ -407,9 +420,7 @@
   window.__agyPipSync = function (opts = {}) {
     if (typeof opts.expanded === 'boolean') {
       state.expanded = opts.expanded;
-      if (el.hint) {
-        el.hint.textContent = state.expanded ? '滚轮缩放 · 双击还原 · Esc 收起' : '拖拽移动 · 双击放大';
-      }
+      updateHintText();
       resetZoom();
     }
     if (typeof opts.hidden === 'boolean') {
@@ -422,14 +433,13 @@
     panelHidden = false;
     if (typeof opts.expanded === 'boolean') {
       state.expanded = opts.expanded;
-      if (el.hint) {
-        el.hint.textContent = state.expanded ? '滚轮缩放 · 双击还原 · Esc 收起' : '拖拽移动 · 双击放大';
-      }
+      updateHintText();
       resetZoom();
     }
     syncSettings().then(() => pollState()).then(() => scheduleNextFrame(15));
   };
 
+  I18N?.applyDom();
   wire();
   syncSettings().then(() => pollState()).then(() => scheduleNextFrame(15));
   setInterval(() => {

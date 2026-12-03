@@ -33,11 +33,11 @@
           <button id="lb-zoom-out" class="glass-btn" title="缩小">−</button>
           <span id="lb-zoom-label" class="zoom-label">Fit</span>
           <button id="lb-zoom-in" class="glass-btn" title="放大">＋</button>
-          <button id="lb-zoom-reset" class="glass-btn" title="适配窗口">重置</button>
-          <button id="btn-pause" class="glass-btn" title="暂停 / 恢复">
+          <button id="lb-zoom-reset" class="glass-btn" data-i18n="common.reset">重置</button>
+          <button id="btn-pause" class="glass-btn">
             <span id="pause-icon">⏸</span>
           </button>
-          <button id="btn-snapshot" class="glass-btn" title="抓拍 PNG">📷</button>
+          <button id="btn-snapshot" class="glass-btn">📷</button>
         </div>
       </header>
 
@@ -45,16 +45,17 @@
         <canvas id="lb-canvas" class="lb-canvas"></canvas>
         <div id="stage-empty" class="stage-empty">
           <div class="shimmer-ring"></div>
-          <p id="stage-empty-text">正在连接实时高清画面…</p>
+          <p id="stage-empty-text" data-i18n="aux.viewer_connecting">正在连接实时高清画面…</p>
         </div>
       </main>
 
       <footer class="viewer-foot">
-        <span id="caption-meta">只读监控模式（不会抢占焦点）</span>
-        <span id="tele-perf">延迟: --</span>
+        <span id="caption-meta" data-i18n="aux.viewer_foot">只读监控模式（不会抢占焦点）</span>
+        <span id="tele-perf">--</span>
       </footer>
     </div>
     <div id="toast" class="toast hidden" role="status"></div>
+    <script defer src="/assets/i18n.js"></script>
     <script defer src="/assets/viewport.js"></script>
     <script defer src="/assets/app.js"></script>
   </body>

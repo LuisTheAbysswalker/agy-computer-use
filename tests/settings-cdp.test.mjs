@@ -400,3 +400,44 @@ test('CDP host injector reads DevToolsActivePort, mounts hub targets, opens sett
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('settings language sanitization and clean UI without trycua/cua noise', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-cu-lang-'));
+  const store = createSettingsStore({ filePath: join(dir, 'settings.json') });
+  try {
+    assert.equal(store.get().language, 'auto');
+    assert.equal(store.update({ language: 'en' }).language, 'en');
+    assert.equal(store.update({ language: 'zh-CN' }).language, 'zh-CN');
+    assert.equal(store.update({ language: 'fr-FR' }).language, 'auto');
+
+    const srv = await createLivePaneServer({
+      port: 0,
+      adminToken: 'adm',
+      viewerToken: 'view',
+      env: { ANTIGRAVITY_SIDECAR_TOKEN: 'adm' },
+      settingsStore: store,
+      bridge: {
+        getStatus: () => ({ binaryFound: true, binaryPath: '/fake/cua-driver', running: true }),
+        listTools: async () => [],
+        callTool: async () => ({ structuredContent: {} }),
+        destroy: () => {},
+      },
+      enablePassivePipObserver: false,
+      disableHostPreload: true,
+    });
+    try {
+      const i18nRes = await fetch(`${srv.origin}/assets/i18n.js`);
+      assert.equal(i18nRes.status, 200);
+      const html = await (await fetch(`${srv.origin}/settings?token=adm`)).text();
+      assert.match(html, /id="btn-back-top"/);
+      assert.match(html, /id="btn-close-header"/);
+      assert.match(html, /id="header-lang-switch"/);
+      assert.match(html, /src="\/assets\/i18n\.js"/);
+      assert.doesNotMatch(html, /trycua\/cua/i);
+    } finally {
+      await srv.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

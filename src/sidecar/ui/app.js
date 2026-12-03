@@ -1,6 +1,8 @@
 // Frontend controller for AGY Computer Use Aux Pane & Standalone HD Viewer (`src/sidecar/ui/app.js`).
 (function () {
   const { createViewportController } = window.AgyCuViewport || {};
+  const I18N = window.AgyCuI18n;
+  const t = (key, vars) => (I18N ? I18N.t(key, vars) : key);
 
 const BOOT = window.__AGY_CU_BOOT__ || {};
 const IS_VIEWER = BOOT.mode === 'viewer';
@@ -165,27 +167,27 @@ function getSelectedWindow() {
 }
 
 function renderOnboardingPanel(kind, message) {
-  let title = '需要配置 cua-driver';
+  let title = t('aux.onboard.err_title');
   let desc = message || '';
   let cmd = '';
 
   if (kind === 'binary_missing') {
-    title = '未检测到开源 cua-driver 运行时';
-    desc = '本插件基于开源 cua-driver (trycua/cua) 封装，请先在终端安装：';
+    title = t('aux.onboard.missing_title');
+    desc = t('aux.onboard.missing_desc');
     cmd = '/bin/bash -c "$(curl -fsSL https://cua.ai/driver/install.sh)" -- --no-connect';
   } else if (kind === 'permissions_needed') {
-    title = '需要开启 macOS 系统权限';
-    desc = '请在系统设置中为 Cua Driver 开启「辅助功能」和「屏幕录制」：';
+    title = t('aux.onboard.perm_title');
+    desc = t('aux.onboard.perm_desc');
     cmd = '~/.local/bin/cua-driver permissions grant';
   } else {
-    title = '连接 cua-driver 异常';
-    desc = message || '请检查 cua-driver 服务状态后点击刷新。';
+    title = t('aux.onboard.err_title');
+    desc = message || t('aux.onboard.err_desc');
     cmd = '~/.local/bin/cua-driver doctor';
   }
 
   // Standalone viewer has no #state-panel; surface error clearly in its stage empty overlay & footer.
   if (!el.statePanel) {
-    if (el.stageEmptyText) el.stageEmptyText.textContent = `${title}：${desc}`;
+    if (el.stageEmptyText) el.stageEmptyText.textContent = `${title}: ${desc}`;
     if (el.stageEmpty && (!viewport.hasFrame || kind === 'binary_missing' || kind === 'permissions_needed')) {
       el.stageEmpty.classList.remove('hidden');
     }
@@ -212,13 +214,13 @@ function renderOnboardingPanel(kind, message) {
     code.textContent = cmd;
     const copyBtn = document.createElement('button');
     copyBtn.className = 'action-btn';
-    copyBtn.textContent = '复制';
+    copyBtn.textContent = t('common.copy');
     copyBtn.addEventListener('click', async () => {
       try {
         await navigator.clipboard.writeText(cmd);
-        showToast('已复制命令到剪贴板');
+        showToast(t('aux.toast.cmd_copied'));
       } catch {
-        showToast('请手动选中命令复制');
+        showToast(t('aux.toast.cmd_manual'));
       }
     });
     box.append(code, copyBtn);
@@ -240,7 +242,8 @@ function renderWindowOptions() {
   if (!el.windowSelect) return;
   const selectedKey = state.selected ? `${state.selected.pid}:${state.selected.windowId}` : '';
   const currentKey = state.autoFollow ? '__auto__' : selectedKey;
-  const signature = `${state.autoFollow ? 'A' : 'M'}|${selectedKey}|${computeWindowOptionsSignature(state.windows)}`;
+  const langKey = I18N?.lang || 'zh-CN';
+  const signature = `${langKey}|${state.autoFollow ? 'A' : 'M'}|${selectedKey}|${computeWindowOptionsSignature(state.windows)}`;
 
   // Never rebuild <select> children if unchanged or while the user has the dropdown actively focused.
   if (signature === state.lastOptionsSignature) {
@@ -263,7 +266,9 @@ function renderWindowOptions() {
     const autoOpt = document.createElement('option');
     autoOpt.value = '__auto__';
     const win = getSelectedWindow();
-    autoOpt.textContent = win ? `✦ 自动跟随 · ${win.appName}` : '✦ 自动跟随活跃窗口';
+    autoOpt.textContent = win
+      ? t('aux.auto_follow_app', { app: win.appName })
+      : t('aux.auto_follow_opt');
     el.windowSelect.append(autoOpt);
   }
 
@@ -271,7 +276,7 @@ function renderWindowOptions() {
     if (IS_VIEWER) {
       const opt = document.createElement('option');
       opt.value = '';
-      opt.textContent = '暂无可监控窗口';
+      opt.textContent = t('aux.no_windows_opt');
       el.windowSelect.append(opt);
     }
     return;
@@ -288,14 +293,15 @@ function renderWindowOptions() {
       const opt = document.createElement('option');
       opt.value = `${w.pid}:${w.windowId}`;
       const shortTitle = w.title && w.title !== w.appName ? ` — ${w.title}` : '';
-      opt.textContent = `${w.inVirtualDisplay ? '[虚拟屏] ' : ''}${w.appName}${shortTitle}`.slice(0, 60);
+      const prefix = w.inVirtualDisplay ? `[${t('aux.vdisp_tag', { id: w.displayId })}] ` : '';
+      opt.textContent = `${prefix}${w.appName}${shortTitle}`.slice(0, 60);
       grp.append(opt);
     }
     el.windowSelect.append(grp);
   };
 
-  appendGroup('虚拟屏幕窗口 (Agent Desktop)', vdispWins);
-  appendGroup('桌面 / 后台窗口', normalWins);
+  appendGroup(t('aux.group_vdisp'), vdispWins);
+  appendGroup(t('aux.group_normal'), normalWins);
   if (currentKey) {
     el.windowSelect.value = currentKey;
   }
@@ -308,32 +314,28 @@ function syncControlsUI() {
   if (el.captionApp) {
     el.captionApp.textContent = win
       ? `${win.appName}${win.title && win.title !== win.appName ? ` · ${win.title}` : ''}`
-      : '未选择监控窗口';
+      : t('aux.stage_no_window');
   }
   if (el.viewerTitle && win) {
     el.viewerTitle.textContent = `${win.appName}${win.title && win.title !== win.appName ? ` — ${win.title}` : ''}`;
   }
   if (el.lbTitle) {
-    el.lbTitle.textContent = win ? `${win.appName} — ${win.title}` : 'HD 实时预览';
+    el.lbTitle.textContent = win ? `${win.appName} — ${win.title}` : t('aux.lb_title_default');
   }
 
   if (el.captionVdisp) {
     if (win && win.inVirtualDisplay) {
-      el.captionVdisp.textContent = `虚拟屏 #${win.displayId}`;
+      el.captionVdisp.textContent = t('aux.vdisp_tag', { id: win.displayId });
       el.captionVdisp.classList.remove('hidden');
     } else {
       el.captionVdisp.classList.add('hidden');
     }
   }
 
-  if (el.btnAutoFollow) {
-    el.btnAutoFollow.classList.toggle('active', state.autoFollow);
-  }
-
   if (el.btnPipToggle) {
     el.btnPipToggle.classList.toggle('active', state.pipVisible);
     if (el.pipToggleLabel) {
-      el.pipToggleLabel.textContent = state.pipVisible ? '悬浮中' : '悬浮 PiP';
+      el.pipToggleLabel.textContent = state.pipVisible ? t('aux.pip_btn_active') : t('aux.pip_btn');
     }
   }
 
@@ -344,40 +346,24 @@ function syncControlsUI() {
     if (ownedDisplay) {
       el.btnVdisp.classList.add('active');
       el.btnVdisp.disabled = false;
-      el.vdispBtnLabel.textContent = `收屏 #${ownedDisplay.displayId}`;
+      el.vdispBtnLabel.textContent = t('aux.vdisp_remove', { id: ownedDisplay.displayId });
     } else if (hasDisplay) {
       el.btnVdisp.classList.add('active');
       el.btnVdisp.disabled = true;
-      el.vdispBtnLabel.textContent = `虚拟屏 #${state.displays[0].displayId}`;
+      el.vdispBtnLabel.textContent = t('aux.vdisp_agent', { id: state.displays[0].displayId });
     } else {
       el.btnVdisp.classList.remove('active');
       el.btnVdisp.disabled = false;
-      el.vdispBtnLabel.textContent = '＋ 虚拟屏';
+      el.vdispBtnLabel.textContent = t('aux.vdisp_add');
     }
   }
 
-  if (el.btnMoveVdisp) {
-    const showMove = BOOT.platform === 'darwin' && hasDisplay && win && !win.inVirtualDisplay && !win.isHostApp;
-    el.btnMoveVdisp.classList.toggle('hidden', !showMove);
+  if (el.btnRevoke && !state.revokeArmed) {
+    el.btnRevoke.textContent = t('aux.stop');
   }
 
   if (el.pauseIcon) {
     el.pauseIcon.textContent = state.paused ? '▶' : '⏸';
-  }
-
-  if (el.teleSessions) {
-    el.teleSessions.textContent = `会话: ${state.sessions.length}`;
-  }
-  if (el.teleVdisp) {
-    el.teleVdisp.textContent = hasDisplay
-      ? `虚拟屏: ${state.displays[0].width}×${state.displays[0].height}`
-      : '虚拟屏: 0';
-  }
-  if (el.statusSub) {
-    const ver = BOOT.version ? `v${BOOT.version}` : '';
-    el.statusSub.textContent = hasDisplay
-      ? `虚拟屏就绪 · 只读零打扰 ${ver}`
-      : `后台只读围观 · 不抢焦点 ${ver}`;
   }
 }
 
@@ -410,6 +396,9 @@ async function pollState({ force = false } = {}) {
       return;
     }
 
+    if (data.language && I18N && data.language !== I18N.pref) {
+      I18N.setLang(data.language);
+    }
     state.status = data.status;
     state.windows = data.windows || [];
     state.displays = data.displays || [];
@@ -453,7 +442,7 @@ async function pollState({ force = false } = {}) {
     if (!state.selected) {
       viewport.clearBitmap();
       if (el.stageEmpty) el.stageEmpty.classList.remove('hidden');
-      if (el.stageEmptyText) el.stageEmptyText.textContent = '暂无可监控窗口，请打开目标 App 后刷新';
+      if (el.stageEmptyText) el.stageEmptyText.textContent = t('aux.stage_empty_none');
       setPill('idle', 'IDLE');
     }
 
@@ -465,7 +454,7 @@ async function pollState({ force = false } = {}) {
           : state.lastLatencyMs > 0
             ? `${state.lastLatencyMs}ms`
             : '--';
-      el.telePerf.textContent = `延迟: ${lat} · 省流 ${state.lastSavedKb}KB`;
+      el.telePerf.textContent = t('aux.tele_perf', { lat, kb: state.lastSavedKb });
     }
   } catch (err) {
     renderOnboardingPanel('error', err.message);
@@ -579,10 +568,14 @@ function updateFrameMeta(w, h, latencyMs, was304) {
     el.lbDims.textContent = dims;
   }
   if (el.lbPerf) {
-    el.lbPerf.textContent = `${state.fps} fps · ${latencyMs}ms${was304 ? ' (无变化省流)' : ''}`;
+    el.lbPerf.textContent = t('aux.lb_perf', {
+      fps: state.fps,
+      ms: latencyMs,
+      dedup: was304 ? t('aux.lb_dedup') : '',
+    });
   }
   if (el.telePerf) {
-    el.telePerf.textContent = `延迟: ${latencyMs}ms · 省流 ${state.lastSavedKb}KB`;
+    el.telePerf.textContent = t('aux.tele_perf', { lat: `${latencyMs}ms`, kb: state.lastSavedKb });
   }
 }
 
@@ -595,14 +588,14 @@ async function toggleFloatingPip() {
     });
     const data = await res.json();
     if (!res.ok || !data.ok) {
-      showToast(data.error || '切换悬浮 PiP 失败');
+      showToast(data.error || 'PiP error');
       return;
     }
     state.pipVisible = Boolean(data.pip?.visible ?? data.visible);
     syncControlsUI();
-    showToast(state.pipVisible ? '已弹出置顶悬浮 PiP 小窗（不抢焦点）' : '已收起悬浮 PiP 小窗');
+    showToast(state.pipVisible ? t('aux.toast.pip_on') : t('aux.toast.pip_off'));
   } catch (err) {
-    showToast(`悬浮 PiP 失败: ${err.message}`);
+    showToast(err.message);
   }
 }
 
@@ -615,12 +608,12 @@ async function triggerPopout() {
     });
     const data = await res.json();
     if (!res.ok || !data.ok) {
-      showToast(data.error || '弹出独立大窗失败');
+      showToast(data.error || 'Popout error');
       return;
     }
-    showToast('已弹出独立高清监控大窗');
+    showToast(t('aux.toast.popout_ok'));
   } catch (err) {
-    showToast(`弹出失败: ${err.message}`);
+    showToast(err.message);
   }
 }
 
@@ -638,7 +631,7 @@ function triggerBlobDownload(blob, filename) {
 async function downloadSnapshot() {
   if (state.snapshotBusy) return;
   if (!state.selected && !viewport.hasFrame) {
-    showToast('暂无可保存画面');
+    showToast(t('aux.toast.snap_none'));
     return;
   }
   state.snapshotBusy = true;
@@ -653,7 +646,7 @@ async function downloadSnapshot() {
       const frozenBlob = await viewport.exportPngBlob();
       if (frozenBlob) {
         triggerBlobDownload(frozenBlob, filename);
-        showToast('已下载当前暂停帧 PNG');
+        showToast(t('aux.toast.snap_paused'));
         return;
       }
     }
@@ -668,7 +661,7 @@ async function downloadSnapshot() {
         if (res.ok) {
           const blob = await res.blob();
           triggerBlobDownload(blob, filename);
-          showToast('已下载无损高清 PNG 抓拍');
+          showToast(t('aux.toast.snap_hd'));
           return;
         }
       } catch {
@@ -678,11 +671,11 @@ async function downloadSnapshot() {
 
     const fallbackBlob = await viewport.exportPngBlob();
     if (!fallbackBlob) {
-      showToast('暂无可保存画面');
+      showToast(t('aux.toast.snap_none'));
       return;
     }
     triggerBlobDownload(fallbackBlob, filename);
-    showToast('已下载当前画面 PNG');
+    showToast(t('aux.toast.snap_ok'));
   } finally {
     state.snapshotBusy = false;
     if (el.btnSnapshot) el.btnSnapshot.disabled = false;
@@ -707,10 +700,10 @@ function wireEvents() {
     try {
       const res = await apiFetch('/api/host/open-settings', { method: 'POST', body: '{}' });
       const data = await res.json();
-      if (!res.ok || !data.ok) throw new Error(data.error || '打开设置失败');
-      if (!data.openedInHost) showToast('已在独立窗口打开设置页');
+      if (!res.ok || !data.ok) throw new Error(data.error || 'failed');
+      if (!data.openedInHost) showToast(t('aux.toast.settings_popout'));
     } catch (err) {
-      showToast(`打开设置失败: ${err.message}`);
+      showToast(err.message);
     }
   });
 
@@ -724,13 +717,13 @@ function wireEvents() {
     if (IS_VIEWER) return;
     void loadUserSettings();
     pollState({ force: true });
-    showToast('已刷新窗口与状态');
+    showToast(t('aux.toast.refreshed'));
   });
 
   el.btnRefresh?.addEventListener('click', () => {
     void loadUserSettings();
     pollState({ force: true });
-    showToast('已刷新窗口与状态');
+    showToast(t('aux.toast.refreshed'));
   });
 
   el.windowSelect?.addEventListener('change', (ev) => {
@@ -741,7 +734,7 @@ function wireEvents() {
       state.lastEtag = '';
       syncControlsUI();
       pollState({ force: true });
-      showToast('已切换为自动跟随活跃窗口');
+      showToast(t('aux.toast.autofollow_on'));
       el.windowSelect.blur();
       return;
     }
@@ -761,16 +754,9 @@ function wireEvents() {
     }
   });
 
-  el.btnAutoFollow?.addEventListener('click', () => {
-    state.autoFollow = !state.autoFollow;
-    syncControlsUI();
-    if (state.autoFollow) pollState({ force: true });
-    showToast(state.autoFollow ? '已开启自动跟随虚拟屏/活跃窗口' : '已切换为手动锁定当前窗口');
-  });
-
   el.fpsSelect?.addEventListener('change', (ev) => {
     state.fps = Math.max(1, Math.min(12, Number(ev.target.value) || 3));
-    showToast(`刷新率已切换为 ${state.fps} fps`);
+    showToast(t('aux.toast.fps_changed', { fps: state.fps }));
   });
 
   el.btnPause?.addEventListener('click', () => {
@@ -795,8 +781,8 @@ function wireEvents() {
           body: JSON.stringify({ displayId: owned.displayId }),
         });
         const data = await res.json();
-        if (!res.ok || !data.ok) throw new Error(data.error || '移除失败');
-        showToast(`已回收虚拟屏 #${owned.displayId}`);
+        if (!res.ok || !data.ok) throw new Error(data.error || 'failed');
+        showToast(t('aux.toast.vdisp_removed', { id: owned.displayId }));
       } else {
         const res = await apiFetch('/api/display/create', {
           method: 'POST',
@@ -807,8 +793,14 @@ function wireEvents() {
           }),
         });
         const data = await res.json();
-        if (!res.ok || !data.ok) throw new Error(data.error || '创建失败');
-        showToast(`已创建虚拟屏 #${data.display.displayId} (${data.display.width}×${data.display.height})`);
+        if (!res.ok || !data.ok) throw new Error(data.error || 'failed');
+        showToast(
+          t('aux.toast.vdisp_created', {
+            id: data.display.displayId,
+            w: data.display.width,
+            h: data.display.height,
+          }),
+        );
       }
       await pollState({ force: true });
     } catch (err) {
@@ -848,12 +840,12 @@ function wireEvents() {
     if (!state.revokeArmed) {
       state.revokeArmed = true;
       el.btnRevoke.classList.add('armed');
-      el.btnRevoke.textContent = '确认急停?';
+      el.btnRevoke.textContent = t('aux.stop_confirm');
       clearTimeout(state.revokeTimer);
       state.revokeTimer = setTimeout(() => {
         state.revokeArmed = false;
         el.btnRevoke.classList.remove('armed');
-        el.btnRevoke.textContent = '急停';
+        el.btnRevoke.textContent = t('aux.stop');
       }, 4000);
       return;
     }
@@ -861,12 +853,12 @@ function wireEvents() {
     clearTimeout(state.revokeTimer);
     state.revokeArmed = false;
     el.btnRevoke.classList.remove('armed');
-    el.btnRevoke.textContent = '急停';
+    el.btnRevoke.textContent = t('aux.stop');
     try {
       const res = await apiFetch('/api/revoke', { method: 'POST', body: '{}' });
       const data = await res.json();
-      if (!res.ok || !data.ok) throw new Error(data.error || '急停失败');
-      showToast('已急停并撤销所有活跃 Cua 会话');
+      if (!res.ok || !data.ok) throw new Error(data.error || 'failed');
+      showToast(t('aux.toast.revoked'));
       await pollState({ force: true });
     } catch (err) {
       showToast(err.message);
@@ -911,6 +903,9 @@ async function loadUserSettings({ initial = false } = {}) {
     const data = await res.json();
     const s = data?.settings;
     if (!s) return;
+    if (s.language && I18N) {
+      I18N.setLang(s.language);
+    }
     state.streamFormat = s.streamFormat || 'jpeg';
     state.jpegQuality = Number(s.jpegQuality) || DEFAULT_STREAM_QUALITY;
     state.compactDim = Number(s.compactDimension) || DEFAULT_COMPACT_DIM;
@@ -936,6 +931,11 @@ async function loadUserSettings({ initial = false } = {}) {
 }
 
 // Boot
+I18N?.applyDom();
+I18N?.onChange(() => {
+  renderWindowOptions();
+  syncControlsUI();
+});
 wireEvents();
 loadUserSettings({ initial: true }).then(() => pollState({ force: true })).then(() => scheduleNextFrame(30));
 pollInterval = setInterval(() => {

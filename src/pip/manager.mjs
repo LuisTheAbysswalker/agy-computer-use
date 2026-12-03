@@ -97,6 +97,9 @@ export function createPipManager({
   let expanded = false;
   let activeTarget = null; // { pid, windowId, appName }
   let actionLabel = '';
+  let actionTool = '';
+  let actionApp = '';
+  let actionEnded = false;
   let activeRunKey = '';
   let dismissedRunKey = '';
   let lastActivityAt = 0;
@@ -198,6 +201,9 @@ export function createPipManager({
       autoHideTimer = null;
       if (visible && !expanded) {
         actionLabel = '';
+        actionTool = '';
+        actionApp = '';
+        actionEnded = false;
         hide({ userDismissed: false });
       }
     }, delaySec * 1000);
@@ -295,6 +301,9 @@ export function createPipManager({
 
     if (ended) {
       actionLabel = '任务已完成';
+      actionTool = 'end_session';
+      actionApp = '';
+      actionEnded = true;
       if (visible) scheduleAutoHide(Math.min(5, Math.max(2, Number(settingsStore.get().pipAutoHideSec || 5))));
       return { autoPopped: false, ended: true };
     }
@@ -309,7 +318,10 @@ export function createPipManager({
       }
     }
 
+    actionEnded = false;
     if (tool) {
+      actionTool = tool;
+      actionApp = app || '';
       actionLabel = formatActionLabel(tool, app);
     }
     if (pid && windowId) {
@@ -342,6 +354,9 @@ export function createPipManager({
       expanded,
       activeTarget,
       actionLabel,
+      actionTool,
+      actionApp,
+      actionEnded,
       lastActivityAt,
       helperReady: Boolean(helperBin && proc && !proc.killed),
       error: compileError || null,
