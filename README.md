@@ -41,24 +41,25 @@ Raw `cua-driver` exposes **63 MCP tools (~212 KB of JSON schemas)** — includin
 
 ### 2. Automatic Always-on-Top Floating PiP (macOS, Codex-Style, ON by Default) (`src/pip/`)
 - **Native Non-Activating `NSPanel`**: Built directly with Swift + Cocoa + `WKWebView` (auto-compiled & hash-cached on first run) — zero Dock icon (`NSApplication.ActivationPolicy.accessory`), floats across all Spaces (`canJoinAllSpaces`), and **never steals keyboard/mouse focus**.
-- **Automatic Popup & Idle Auto-Hide**: The bundled MCP proxy pushes non-blocking activity signals to the Sidecar whenever Antigravity runs a Computer Use tool; the floating PiP pops up automatically (adaptive portrait/landscape aspect ratio), shows live status badges, and gently fades away after configurable idle seconds (default `8s`). Dismissing with `✕` suppresses re-popping for the current task run.
-- **Minimal Codex Controls**: Edge-to-edge frameless glass card, drag anywhere to reposition, double-click for smooth animated expand ↔ compact (with wheel zoom & drag pan), and hover-only translucent actions (Expand / Pause / 2-step Emergency Stop / Hide).
-- **Configured in Settings (`autoPip: true` by default)**: Toggle auto-popup, choose screen corner (`top-right` / `bottom-right` / `top-left` / `bottom-left`), size (`compact` / `medium` / `large`), auto-hide delay, or test-pop immediately in 1 click.
+- **Anchored Inside Antigravity's Main Content Area**: Defaults to `top-left` inside the conversation content area (clear of the left sidebar and titlebar), dynamically tracking window movement/resizing and multi-monitor coordinates, while remembering manually dragged positions.
+- **Exact Target Tracking & Idle Auto-Hide**: The bundled MCP proxy pushes non-blocking activity signals to the Sidecar — resolving `pid`, `window_id`, `element_token` snapshot handles, nested `run_steps`, and localized app names (e.g. `Calculator` ↔ `计算器`) — so the floating PiP immediately locks onto the active background app, adapts to portrait/landscape aspect ratios, and fades away after configurable idle seconds (default `8s`).
+- **Cross-Platform Automatic Fallback**: On Windows/Linux (or macOS without Swift CLI tools), native PiP automatically falls back to expanding Antigravity's Right Split Console (once per task run, or standalone HD browser window if CDP is unavailable).
 
-### 3. Ultra-Clean Right Aux Pane Companion & Dual-Layer HD View (`sidecars/live_pane` + `src/sidecar/`)
-- **Minimal Companion Layout**: Single-row header with live status + 1-click **Floating PiP** toggle + **`⚙`** Settings shortcut, a frameless preview viewport with hover-only quick buttons (`PiP` / `Pause` / lossless `PNG` snapshot / HD pop-out), and a slim single-row bottom dock (window picker with `✦ Auto-follow`, macOS virtual display toggle, 2-step Emergency Stop).
+### 3. Native Right Split Console & Dual-Layer HD View (`sidecars/live_pane` + `src/sidecar/`)
+- **Calm Native Console Layout**: Matches Antigravity's surface & hairline aesthetic — shows a clean standby card (1-click **Floating PiP** / **Pop Out**, macOS virtual display toggle, 2-step Emergency Stop) plus a scrollable list of monitorable windows with 1-click PiP/Pop-out buttons. Clicking any window (or starting an agent task) smoothly expands an inline preview card with click-to-zoom HD lightbox and collapsible `✕` return to standby (zero idle frame capture overhead).
 - **Zero-Interference Fast Streaming**: Streams over a single persistent `cua-driver mcp` bridge using `display_only: true, include_accessibility_tree: false` in JPEG (`q=82`, **3.5×–4.3× smaller** than PNG) with single-flight + 40 ms micro-cache coalescing, SHA-1 ETag `304` deduplication, `max_image_dimension` `1600px` HD zoom, and on-demand lossless **PNG** snapshots.
 - **Read-Only Standalone HD Pop-out (`⤢`)**: Launches a chromeless monitor window scoped with a read-only `viewerToken` (scrubbed from browser history, backed by `HttpOnly; SameSite=Strict` reload cookies while APIs strictly enforce header tokens).
 
-### 4. Native Left-Sidebar Full-Width Settings & Diagnostics Page (`src/cdp/` + `/settings`)
-- **Powertools-Style Left-Sidebar Entry**: When Antigravity runs with `--remote-debugging-port` (reusing the same local `DevToolsActivePort` alongside `agy-powertools` with zero React/router patching and zero conflicts), a native **Computer Use** button mounts directly in Antigravity's left sidebar and opens a full-width Settings & Diagnostics view inside the main canvas.
-- **Graceful Fallback**: Even without a CDP debug port, clicking the **`⚙`** icon in the right Aux Pane opens the exact same Settings page cleanly in a standalone window.
-- **Shared Atomic Config (`settings.json`)**: Stored at `~/.gemini/antigravity/plugin_data/agy-computer-use/settings.json` and hot-read by **both** the Sidecar and the MCP proxy — visually switch tool profiles (`minimal` / `desktop` / `full`), toggle any of the 63 individual tools, tune FPS/JPEG quality/resolution, pick macOS virtual-display presets, toggle `cua-driver` telemetry, launch macOS permission grants, or copy full diagnostics JSON.
+### 4. Native Left-Sidebar Settings & Diagnostics Page (`src/cdp/` + `/settings`)
+- **Single-Column Native Settings Canvas**: When Antigravity runs with `--remote-debugging-port` (sharing local `DevToolsActivePort` cleanly alongside other plugins via plugin-agnostic structural CSS with zero React/router patching), a monochrome **Computer Use** entry mounts in Antigravity's left sidebar and opens a clean centered Settings & Diagnostics canvas with real-time bilingual (`zh-CN` / `en`) auto-sync.
+- **Graceful Fallback**: Even without a CDP debug port, clicking the **`⚙`** icon in the Right Split Console opens the exact same Settings page cleanly in a standalone window.
+- **Shared Atomic Config (`settings.json`)**: Stored at `~/.gemini/antigravity/plugin_data/agy-computer-use/settings.json` and hot-read by **both** the Sidecar and the MCP proxy — visually switch tool profiles (`minimal` / `desktop` / `full`), toggle any of the 63 individual tools, configure Floating PiP & FPS/JPEG quality, preset macOS virtual displays, toggle `cua-driver` telemetry, launch macOS permission grants, or copy full diagnostics JSON.
 
 ---
 
-## Prerequisites
+## Quick Start & Installation
 
+### Prerequisites
 1. **Node.js 20.11+** (Node 22 recommended)
 2. Open-source **[`cua-driver` (`trycua/cua`)](https://github.com/trycua/cua)** signed system runtime (MIT):
    - **macOS / Linux**:
@@ -69,26 +70,41 @@ Raw `cua-driver` exposes **63 MCP tools (~212 KB of JSON schemas)** — includin
      ```powershell
      irm https://cua.ai/driver/install.ps1 | iex
      ```
-3. On macOS, grant **Accessibility** and **Screen Recording** permissions to `CuaDriver.app`:
+3. **macOS only** — grant **Accessibility** and **Screen Recording** permissions to `CuaDriver.app`:
    ```bash
    ~/.local/bin/cua-driver permissions grant
    ```
 
 > No manual global `mcp_config.json` edits needed — enabling **AGY Computer Use** activates both the lean desktop MCP proxy and the live preview Sidecar together.
 
----
+### Option 1: One-Prompt Install Inside Antigravity (Recommended)
+Paste this directly into an Antigravity chat:
+> Help me install the Antigravity plugin `https://github.com/LuisTheAbysswalker/agy-computer-use`: install the `cua-driver` runtime if missing, clone the repo into `~/.gemini/config/plugins/agy-computer-use` (on Windows: `%USERPROFILE%\.gemini\config\plugins\agy-computer-use`), verify with `npm test`, and guide me through enabling it in Customizations and granting macOS permissions if needed.
 
-## Installation
-
-### Option 1: Install via AGY Market (GitHub URL)
-Open **AGY Market** in Antigravity → click **Add URL (`链接添加`)** → paste this repository URL.
-
-### Option 2: Manual / Local Development Symlink
-```bash
-git clone https://github.com/<your-username>/agy-computer-use.git
-ln -s "$(pwd)/agy-computer-use" ~/.gemini/config/plugins/agy-computer-use
+### Option 2: Install via AGY Market (GitHub URL)
+Open **AGY Market** in Antigravity → click **Add URL (`链接添加`)** → paste:
+```text
+https://github.com/LuisTheAbysswalker/agy-computer-use
 ```
-Enable **AGY Computer Use** in Antigravity Customizations (`customization://agy-computer-use`), then open the live preview panel via `sidecar://agy-computer-use/live_pane/`.
+
+### Option 3: Manual CLI Install
+- **macOS / Linux**:
+  ```bash
+  mkdir -p ~/.gemini/config/plugins
+  git clone https://github.com/LuisTheAbysswalker/agy-computer-use.git ~/.gemini/config/plugins/agy-computer-use
+  ```
+- **Windows (PowerShell)**:
+  ```powershell
+  New-Item -ItemType Directory -Force "$env:USERPROFILE\.gemini\config\plugins" | Out-Null
+  git clone https://github.com/LuisTheAbysswalker/agy-computer-use.git "$env:USERPROFILE\.gemini\config\plugins\agy-computer-use"
+  ```
+
+### Enable & Verify
+1. Open Antigravity **Customizations → Plugins** (`customization://agy-computer-use`) and enable **AGY Computer Use** (reload/refresh MCP once if Antigravity was already running).
+2. Try a quick smoke prompt in chat:
+   > `Use computer use to open Calculator and calculate 17 * 23.`
+   - On **macOS**, the floating PiP pops up automatically in the top-left of the conversation area and tracks Calculator live.
+   - On **Windows / Linux**, the Right Split Console opens automatically to stream the target window live.
 
 ---
 

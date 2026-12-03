@@ -5,6 +5,14 @@
   "type": "module",
   "description": "AGY Computer Use — All-in-one Google Antigravity plugin packaged directly on top of open-source cua-driver (trycua/cua): lean desktop MCP proxy + Codex-style live desktop & virtual-display preview Sidecar.",
   "license": "MIT",
+  "homepage": "https://github.com/LuisTheAbysswalker/agy-computer-use#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/LuisTheAbysswalker/agy-computer-use.git"
+  },
+  "bugs": {
+    "url": "https://github.com/LuisTheAbysswalker/agy-computer-use/issues"
+  },
   "engines": {
     "node": ">=20.11.0"
   },

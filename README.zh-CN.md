@@ -39,24 +39,25 @@
 
 ### 2. 仿 Codex 自动弹出置顶悬浮 PiP 小窗（macOS 原生，默认开启）（`src/pip/`）
 - **原生非激活 `NSPanel` 浮窗**：使用 Swift + Cocoa + `WKWebView` 原生构建（首次自动编译并按哈希缓存）——无 Dock 图标（`.accessory`）、跨全屏/多桌面空间置顶（`.canJoinAllSpaces`），**绝不抢占当前键鼠焦点**。
-- **自动弹出 + 空闲自动收起**：内置 MCP 代理在 Agent 调用桌面操控工具时非阻塞通知 Sidecar，小窗即刻按目标应用横竖屏比例平滑弹出并展示当前操作状态；任务空闲后按设定秒数（默认 `8s`）淡出收起；手动点击 `✕` 关闭后本次任务内不再重复打扰。
-- **极简 Codex 交互**：无边框圆角毛玻璃画面，任意位置拖拽移动，双击平滑动画放大 ↔ 还原（放大后支持滚轮缩放与拖拽平移），仅在鼠标悬停时浮现 4 个极简控制按钮（放大 / 暂停 / 两段式急停 / 隐藏）。
-- **设置页默认开启（`autoPip: true`）**：可在设置页随时开关自动弹出、配置停靠角落（右上/右下/左上/左下）、小窗尺寸（紧凑/标准/大号）、自动收起延迟或一键弹出测试。
+- **锚定在 Antigravity 主内容区**：默认停靠主对话区域左上角（不遮挡左侧栏与顶栏），随窗口移动、缩放与多屏自动适配，手动拖拽后记住位置，切换角落立即平滑归位。
+- **精准目标追踪 + 空闲自动收起**：内置 MCP 代理支持解析 `pid`、`window_id`、`element_token` 快照句柄、`run_steps` 嵌套步骤以及中英文应用名（如 `Calculator` ↔ `计算器`），实时锁定 Agent 正在后台操控的真实窗口并按横竖屏比例自适应尺寸；任务空闲后按设定秒数（默认 `8s`）淡出收起。
+- **跨平台自动兜底**：在 Windows / Linux（或 macOS 缺少 Swift 编译环境）下，自动兜底展开 Antigravity 右侧分屏控制台（同一任务最多兜底拉起一次，无 CDP 时手动点击退回独立大窗）。
 
-### 3. 极简右侧栏伴随视图与高速低延迟流（`sidecars/live_pane` + `src/sidecar/`）
-- **极简 Codex 风格侧栏**：单行顶栏（状态指示 + 一键 **悬浮 PiP** 切换 + **`⚙`** 设置入口）+ 无框大占比实时画布（悬停浮现快捷按钮）+ 极简单行底栏（窗口选择含 `✦ 自动跟随`、macOS 虚拟屏一键建收、两段式急停）。
+### 3. 原生风格右侧分屏控制台与双层高清视图（`sidecars/live_pane` + `src/sidecar/`）
+- **贴合 Antigravity 原生质感**：空闲时展示清爽的待命卡片（一键弹 PiP / 独立大窗、macOS 虚拟屏开关、两段式急停）与可滚动的后台/桌面窗口列表（每行支持一键弹 PiP / 大窗），彻底告别空黑框且零后台截帧开销；点击任意窗口或 Agent 干活时平滑展开分屏实时预览，支持点击放大灯箱与随时 `✕` 收回待命态。
 - **零干扰极速实时流**：复用单条常驻 `cua-driver mcp` 管道，全程 `display_only: true` + `include_accessibility_tree: false`，默认 JPEG 流（`q=82`，单帧体积比 PNG **缩小 3.5×–4.3×**），配合单飞 + 40 ms 微缓存合并、SHA-1 ETag `304` 去重、点击灯箱 `1600px` 真高清放大与按需无损 **PNG** 抓拍。
 - **只读独立高清大窗（`⤢`）**：使用隔离的只读 `viewerToken`（地址栏自动清除 + `HttpOnly; SameSite=Strict` 刷新 Cookie 维持重载可用，API 严格要求 Header Token 防 CSRF）。
 
-### 4. 仿 Powertools 左侧栏全宽设置与诊断页（`src/cdp/` + `/settings`）
-- **原生左侧栏大屏入口**：当 Antigravity 开启本地调试端口（与 `agy-powertools` 共享同一个 `DevToolsActivePort`，纯 DOM 挂载不侵入 React/路由内部符号，与 Powertools 零冲突共存）时，自动在左侧栏挂载 **Computer Use** 按钮，点击即可在主区域铺开全宽设置与诊断大屏。
-- **无调试端口无缝回退**：即使未开启 CDP 调试端口，点击右侧栏顶栏的 **`⚙`** 图标也能直接打开完全一致的设置页。
-- **共享原子配置（`settings.json`）**：配置保存在 `~/.gemini/antigravity/plugin_data/agy-computer-use/settings.json`，**Sidecar 与 MCP 代理实时共享热读取**——可视化切换工具档位（`minimal` / `desktop` / `full`）并按需勾选全部 63 个单工具、调节默认帧率/JPEG 画质/分辨率上限、预设 macOS 虚拟屏规格、一键开关 `cua-driver` 遥测、触发权限引导与复制诊断报告。
+### 4. 原生左侧栏单栏设置与诊断页（`src/cdp/` + `/settings`）
+- **原生单栏大屏设置**：当 Antigravity 开启本地调试端口时，使用与特定插件解耦的纯结构化 CSS 零冲突挂载单色 **Computer Use** 入口，点击在主区域展开仿 Powertools 单栏吸顶设置大屏，并支持 **中英双语自动实时同步**。
+- **无调试端口无缝回退**：即使未开启 CDP 调试端口，点击右侧控制台顶栏的 **`⚙`** 图标也能直接打开完全一致的设置页。
+- **共享原子配置（`settings.json`）**：配置保存在 `~/.gemini/antigravity/plugin_data/agy-computer-use/settings.json`，**Sidecar 与 MCP 代理实时共享热读取**——可视化切换工具档位（`minimal` / `desktop` / `full`）并按需勾选全部 63 个单工具、配置悬浮 PiP 角落/尺寸/收起延迟、调节帧率画质、预设 macOS 虚拟屏规格、开关遥测、触发权限引导与复制诊断报告。
 
 ---
 
-## 前置准备
+## 快速安装与上手指南
 
+### 前置准备
 1. **Node.js 20.11+**（推荐 Node 22）
 2. 安装开源运行时 **[`cua-driver`（`trycua/cua`）](https://github.com/trycua/cua)**（MIT）：
    - **macOS / Linux**：
@@ -67,26 +68,41 @@
      ```powershell
      irm https://cua.ai/driver/install.ps1 | iex
      ```
-3. macOS 授予 `CuaDriver.app` **辅助功能**与**屏幕录制**权限：
+3. **仅 macOS** —— 授予 `CuaDriver.app` **辅助功能**与**屏幕录制**权限：
    ```bash
    ~/.local/bin/cua-driver permissions grant
    ```
 
 > 无需手动编辑全局 `mcp_config.json` —— 启用 **AGY Computer Use** 插件后，精简桌面 MCP 与实时预览侧栏会作为一个整体自动生效。
 
----
+### 方式一：直接在 Antigravity 里一句话自动安装（最省事）
+把下面这段话直接发给 Antigravity，让它全自动帮你装好：
+> 帮我安装这个 Antigravity 插件：`https://github.com/LuisTheAbysswalker/agy-computer-use`。请先检查并安装 `cua-driver` 运行时，把仓库克隆到 `~/.gemini/config/plugins/agy-computer-use`（Windows 为 `%USERPROFILE%\.gemini\config\plugins\agy-computer-use`），跑一遍 `npm test` 确认通过，然后引导我在扩展页启用它（macOS 如缺权限顺便帮我拉起权限授权引导）。
 
-## 安装方式
-
-### 方式一：通过 AGY Market 链接添加
-打开 Antigravity 右侧栏的 **AGY Market** → 点击顶栏 **「链接添加」** → 粘贴本仓库 GitHub 地址即可一键安装。
-
-### 方式二：本地开发软链安装
-```bash
-git clone https://github.com/<你的用户名>/agy-computer-use.git
-ln -s "$(pwd)/agy-computer-use" ~/.gemini/config/plugins/agy-computer-use
+### 方式二：通过 AGY Market 链接添加
+打开 Antigravity 右侧栏的 **AGY Market** → 点击顶栏 **「链接添加」** → 粘贴仓库地址一键安装：
+```text
+https://github.com/LuisTheAbysswalker/agy-computer-use
 ```
-在 Antigravity 扩展页（`customization://agy-computer-use`）启用插件后，即可通过 `sidecar://agy-computer-use/live_pane/` 打开右侧栏实时围观面板。
+
+### 方式三：终端手动克隆安装
+- **macOS / Linux**：
+  ```bash
+  mkdir -p ~/.gemini/config/plugins
+  git clone https://github.com/LuisTheAbysswalker/agy-computer-use.git ~/.gemini/config/plugins/agy-computer-use
+  ```
+- **Windows（PowerShell）**：
+  ```powershell
+  New-Item -ItemType Directory -Force "$env:USERPROFILE\.gemini\config\plugins" | Out-Null
+  git clone https://github.com/LuisTheAbysswalker/agy-computer-use.git "$env:USERPROFILE\.gemini\config\plugins\agy-computer-use"
+  ```
+
+### 启用与验收
+1. 打开 Antigravity **自定义 → 插件**（`customization://agy-computer-use`）启用 **AGY Computer Use**（如果 Antigravity 已经打开，刷新一次 MCP 或重启一次 Antigravity 即可生效）。
+2. 在对话里直接试一句：
+   > `用 Computer Use 在后台打开计算器，帮我算一下 17 × 23`
+   - **macOS**：对话区左上角会自动弹出置顶竖屏悬浮 PiP，实时展示后台计算过程，不抢占键鼠焦点。
+   - **Windows / Linux**：自动展开右侧分屏控制台实时围观目标窗口。
 
 ---
 
