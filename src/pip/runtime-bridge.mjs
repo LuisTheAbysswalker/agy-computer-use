@@ -87,19 +87,32 @@ function readTargetFields(obj) {
   };
 }
 
+export function extractConversationIdFromSession(session) {
+  if (typeof session !== 'string') return '';
+  const m = session
+    .trim()
+    .match(/^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:[:_-]|$)/i);
+  return m ? m[1] : '';
+}
+
 export function extractActivityFromToolCall(
   toolName,
   args = {},
   { resolveSnapshot = null, conversationId = '' } = {},
 ) {
-  const cleanConvId = String(
-    conversationId || args?._conversation_id || args?.conversation_id || '',
+  const session = typeof args?.session === 'string' ? args.session : '';
+  let cleanConvId = String(
+    conversationId ||
+      args?.conversation_id ||
+      args?._conversation_id ||
+      extractConversationIdFromSession(session) ||
+      '',
   ).trim();
 
   if (toolName === 'end_session') {
     return {
       tool: 'end_session',
-      session: typeof args?.session === 'string' ? args.session : '',
+      session,
       conversationId: cleanConvId,
       phase: 'end',
       ended: true,
@@ -136,7 +149,7 @@ export function extractActivityFromToolCall(
   }
 
   // Element tokens (`<snapshot_id>:<row>`) carry implicit target identity when pid/window_id are omitted.
-  if ((!pid || !windowId) && elementToken && typeof resolveSnapshot === 'function') {
+  if (elementToken && typeof resolveSnapshot === 'function') {
     const snapId = extractSnapshotIdFromToken(elementToken);
     if (snapId) {
       const cached = resolveSnapshot(snapId);
@@ -144,11 +157,10 @@ export function extractActivityFromToolCall(
         if (!pid && cached.pid) pid = cached.pid;
         if (!windowId && cached.windowId) windowId = cached.windowId;
         if (!app && cached.app) app = cached.app;
+        if (!cleanConvId && cached.conversationId) cleanConvId = cached.conversationId;
       }
     }
   }
-
-  const session = typeof args?.session === 'string' ? args.session : '';
 
   return {
     tool: toolName,

@@ -660,3 +660,142 @@ test('createPipManager isolates concurrent conversations, hides on chat switch, 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('MCP proxy injects/strips conversation_id cleanly and prevents background chat from hijacking foreground chat PiP', async () => {
+  const clientIn = new PassThrough();
+  const clientOut = new PassThrough();
+  const upIn = new PassThrough();
+  const upOut = new PassThrough();
+  const fakeChild = new EventEmitter();
+  fakeChild.stdin = upIn;
+  fakeChild.stdout = upOut;
+  fakeChild.stderr = new PassThrough();
+  fakeChild.kill = () => true;
+
+  const activities = [];
+  const upstreamArgs = [];
+  const proxy = createMcpFilterProxy({
+    profile: 'desktop',
+    binaryPath: '/fake/cua-driver',
+    spawnFn: () => fakeChild,
+    inStream: clientIn,
+    outStream: clientOut,
+    errStream: new PassThrough(),
+    onToolActivity: (ev) => activities.push(ev),
+  });
+
+  const clientReplies = new Map();
+  let cBuf = '';
+  clientOut.on('data', (chunk) => {
+    cBuf += chunk.toString('utf8');
+    let i;
+    while ((i = cBuf.indexOf('\n')) !== -1) {
+      const l = cBuf.slice(0, i).trim();
+      cBuf = cBuf.slice(i + 1);
+      if (!l) continue;
+      const m = JSON.parse(l);
+      if (m.id !== undefined) clientReplies.set(m.id, m);
+    }
+  });
+
+  upIn.on('data', (chunk) => {
+    for (const line of chunk.toString('utf8').split('\n')) {
+      if (!line.trim()) continue;
+      const msg = JSON.parse(line);
+      if (msg.method === 'initialize') {
+        upOut.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2024-11-05', capabilities: {}, instructions: '' } })}\n`);
+      } else if (msg.method === 'tools/list') {
+        upOut.write(
+          `${JSON.stringify({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: {
+              tools: [
+                { name: 'launch_app', inputSchema: { type: 'object', additionalProperties: false, properties: { name: { type: 'string' }, session: { type: 'string' } } } },
+                { name: 'get_window_state', inputSchema: { type: 'object', additionalProperties: false, properties: { pid: { type: 'integer' }, window_id: { type: 'integer' } } } },
+                { name: 'click', inputSchema: { type: 'object', additionalProperties: false, properties: { element_token: { type: 'string' } } } },
+                { name: 'list_apps', inputSchema: { type: 'object', additionalProperties: false, properties: {} } },
+                { name: 'end_session', inputSchema: { type: 'object', additionalProperties: false, properties: { session: { type: 'string' } } } },
+              ],
+            },
+          })}\n`,
+        );
+      } else if (msg.method === 'tools/call') {
+        upstreamArgs.push({ name: msg.params.name, args: msg.params.arguments });
+        assert.equal('conversation_id' in (msg.params.arguments || {}), false, 'conversation_id MUST be stripped before upstream cua-driver');
+        if (msg.params.name === 'get_window_state') {
+          upOut.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: '{}' }], structuredContent: { pid: 1294, window_id: 80577, app_name: 'Google Chrome', snapshot_id: 's0000beef' } } })}\n`);
+        } else {
+          upOut.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: '{}' }], structuredContent: { pid: 1294, window_id: 80577, app_name: 'Google Chrome' } } })}\n`);
+        }
+      }
+    }
+  });
+
+  clientIn.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })}\n`);
+  clientIn.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })}\n`);
+  await new Promise((r) => setTimeout(r, 40));
+
+  const toolsList = clientReplies.get(2)?.result?.tools || [];
+  assert.ok(toolsList.find((t) => t.name === 'launch_app')?.inputSchema?.properties?.conversation_id);
+  assert.ok(toolsList.find((t) => t.name === 'end_session')?.inputSchema?.properties?.conversation_id);
+  assert.equal(toolsList.find((t) => t.name === 'list_apps')?.inputSchema?.properties?.conversation_id, undefined);
+
+  // Background video conversation sends launch_app + get_window_state with conversation_id, then click by element_token ONLY
+  clientIn.write(`${JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'launch_app', arguments: { name: 'Google Chrome', session: 'vid-1', conversation_id: 'conv-video-B' } } })}\n`);
+  clientIn.write(`${JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'get_window_state', arguments: { pid: 1294, window_id: 80577, session: 'vid-1' } } })}\n`);
+  await new Promise((r) => setTimeout(r, 40));
+  clientIn.write(`${JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'click', arguments: { element_token: 's0000beef:9' } } })}\n`);
+  clientIn.write(`${JSON.stringify({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'end_session', arguments: { session: 'vid-1' } } })}\n`);
+  await new Promise((r) => setTimeout(r, 40));
+
+  const clickEv = activities.find((a) => a.tool === 'click' && a.phase === 'start');
+  assert.equal(clickEv?.conversationId, 'conv-video-B', 'element_token click must inherit conversationId from snapshot cache');
+  const endEv = activities.find((a) => a.tool === 'end_session');
+  assert.equal(endEv?.conversationId, 'conv-video-B', 'end_session must inherit conversationId from session cache');
+  proxy.close();
+
+  // Verify user's exact cross-talk scenario: user is viewing conv-calc-A while conv-video-B launches Chrome!
+  const dir = makeTempDir();
+  try {
+    const settingsStore = createSettingsStore({ filePath: join(dir, 'settings.json') });
+    const windows = [
+      { pid: 1294, windowId: 80577, appName: 'Google Chrome', title: 'YouTube', bounds: { x: 0, y: 0, width: 1280, height: 800 } },
+    ];
+    const { proc } = createFakePipChild();
+    const mgr = createPipManager({
+      getServerInfo: () => ({ origin: 'http://127.0.0.1:55555', port: 55555, adminToken: 'adm' }),
+      settingsStore,
+      discovery: { getSnapshot: async () => ({ windows }), invalidate() {} },
+      getActiveConversationId: async () => 'conv-calc-A',
+      platform: 'darwin',
+      ensureBinary: () => ({ available: true, binaryPath: '/fake/agy-pip-helper' }),
+      spawnFn: () => proc,
+    });
+    await mgr.setActiveConversation('conv-calc-A');
+
+    // Background conv-video-B launches Chrome with explicit conversationId -> MUST NOT pop in conv-calc-A!
+    const bgRes = await mgr.reportActivity({
+      tool: 'launch_app',
+      pid: 1294,
+      windowId: 80577,
+      app: 'Google Chrome',
+      session: 'vid-1',
+      conversationId: 'conv-video-B',
+      phase: 'start',
+    });
+    assert.equal(bgRes.autoPopped, false);
+    assert.equal(bgRes.reason, 'background_conversation');
+    assert.equal(bgRes.conversationId, 'conv-video-B');
+    assert.equal(mgr.getStatus().visible, false);
+
+    // Switch to conv-video-B -> Chrome PiP immediately appears!
+    await mgr.setActiveConversation('conv-video-B');
+    assert.equal(mgr.getStatus().visible, true);
+    assert.equal(mgr.getStatus().activeTarget.windowId, 80577);
+
+    mgr.destroy();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

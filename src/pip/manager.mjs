@@ -800,14 +800,16 @@ export function createPipManager({
     }
 
     if (!run) {
-      // Bind brand-new run to the conversation currently viewed in Antigravity (unless explicit).
+      // Bind brand-new run strictly to explicit conversationId if provided; otherwise fall back to current active tab.
       const liveConv = explicitConvId || (await resolveLiveConversationId());
       const boundConvId = typeof liveConv === 'string' ? liveConv : activeConversationId || '';
       run = {
         runKey,
         session: cleanSession,
         conversationId: boundConvId,
+        conversationBoundBy: explicitConvId ? 'explicit' : boundConvId ? 'heuristic' : 'none',
         activeTarget: null,
+        lastBounds: null,
         actionLabel: '',
         actionTool: '',
         actionApp: '',
@@ -825,9 +827,14 @@ export function createPipManager({
       runs.set(runKey, run);
       trimRunCapacity();
     } else {
-      // Preserve existing conversation binding so switching tabs mid-run never leaks into another chat!
-      if (!run.conversationId && explicitConvId) {
+      // Explicit conversationId always wins over an earlier heuristic guess; otherwise preserve existing binding.
+      if (explicitConvId && (run.conversationBoundBy !== 'explicit' || !run.conversationId)) {
+        const prevConv = run.conversationId;
         run.conversationId = explicitConvId;
+        run.conversationBoundBy = 'explicit';
+        if (prevConv && prevConv !== explicitConvId && displayedRunKey === run.runKey && !isRunEligibleForConversation(run, activeConversationId)) {
+          await reconcileDisplay();
+        }
       }
       run.lastActivityAt = now;
       if (!isPassive) {

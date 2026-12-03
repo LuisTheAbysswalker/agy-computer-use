@@ -14,7 +14,52 @@ import { GUI_ACTIVITY_TOOLS, extractActivityFromToolCall } from '../pip/runtime-
 import { createToolPolicy } from './profiles.mjs';
 
 const PREVIEW_HINT =
-  `\nLive Preview: an always-on-top floating PiP window opens automatically when auto-PiP is enabled, and you can also surface [${SIDECAR_URI}](${SIDECAR_URI}) for the Antigravity side pane.`;
+  `\nLive Preview & Multi-Chat Isolation: an always-on-top floating PiP window opens automatically when auto-PiP is enabled (or falls back to [${SIDECAR_URI}](${SIDECAR_URI})). IMPORTANT: Always pass \`conversation_id\` (your exact Conversation ID from <user_information>) and a short unique \`session\` label on Computer Use tool calls (launch_app, get_window_state, run_steps, click, end_session, etc.) so the PiP binds strictly to THIS conversation and never cross-talks if the user switches chats.`;
+
+const CONVERSATION_ID_PROP_SCHEMA = Object.freeze({
+  type: 'string',
+  description:
+    'Antigravity Conversation ID from <user_information> (scopes floating PiP strictly to this conversation so switching chats never cross-talks; stripped before forwarding to cua-driver).',
+});
+
+function augmentToolSchemasWithConversationId(tools) {
+  return tools.map((tool) => {
+    if (!tool || (!GUI_ACTIVITY_TOOLS.has(tool.name) && tool.name !== 'end_session')) {
+      return tool;
+    }
+    const schema = tool.inputSchema;
+    if (!schema || typeof schema !== 'object' || !schema.properties || typeof schema.properties !== 'object') {
+      return tool;
+    }
+    if ('conversation_id' in schema.properties) return tool;
+    return {
+      ...tool,
+      inputSchema: {
+        ...schema,
+        properties: {
+          ...schema.properties,
+          conversation_id: CONVERSATION_ID_PROP_SCHEMA,
+        },
+      },
+    };
+  });
+}
+
+function stripProxyOnlyArgs(msg) {
+  const args = msg?.params?.arguments;
+  if (!args || typeof args !== 'object') return msg;
+  if (!('conversation_id' in args) && !('_conversation_id' in args)) return msg;
+  const cleanedArgs = { ...args };
+  delete cleanedArgs.conversation_id;
+  delete cleanedArgs._conversation_id;
+  return {
+    ...msg,
+    params: {
+      ...msg.params,
+      arguments: cleanedArgs,
+    },
+  };
+}
 
 const MISSING_BINARY_INSTRUCTIONS =
   process.platform === 'win32'
@@ -376,7 +421,7 @@ export function createMcpFilterProxy({
           const activePolicy = getActivePolicy();
           msg.result = {
             ...msg.result,
-            tools: activePolicy.filterTools(msg.result.tools),
+            tools: augmentToolSchemasWithConversationId(activePolicy.filterTools(msg.result.tools)),
           };
         } else if (meta.method === 'initialize') {
           upstreamHandshaked = true;
@@ -407,13 +452,16 @@ export function createMcpFilterProxy({
               pid: mergedPid,
               windowId: mergedWid,
               app: mergedApp,
+              conversationId: convId,
             });
           }
-          if (session && (mergedPid || mergedWid)) {
+          if (session && (mergedPid || mergedWid || convId)) {
+            const prevSess = sessionTargets.get(session) || {};
             rememberBounded(sessionTargets, session, {
-              pid: mergedPid,
-              windowId: mergedWid,
-              app: mergedApp,
+              pid: mergedPid || prevSess.pid || null,
+              windowId: mergedWid || prevSess.windowId || null,
+              app: mergedApp || prevSess.app || '',
+              conversationId: convId || prevSess.conversationId || '',
             });
           }
           // Always pair every `start` with a `finish` so in-flight PiP keep-alive never leaks.
@@ -555,31 +603,45 @@ export function createMcpFilterProxy({
       });
       if (activity) {
         if (activity.ended) {
-          if (activity.session) sessionTargets.delete(activity.session);
+          if (activity.session) {
+            const prevSess = sessionTargets.get(activity.session);
+            if (!activity.conversationId && prevSess?.conversationId) {
+              activity.conversationId = prevSess.conversationId;
+            }
+            sessionTargets.delete(activity.session);
+          }
         } else {
-          if (!activity.pid && !activity.windowId && activity.session && sessionTargets.has(activity.session)) {
+          if (activity.session && sessionTargets.has(activity.session)) {
             const cached = sessionTargets.get(activity.session);
-            const launchingDifferentApp =
-              activity.tool === 'launch_app' &&
-              activity.app &&
-              cached.app &&
-              !cached.app.toLowerCase().includes(activity.app.toLowerCase());
-            if (!launchingDifferentApp) {
-              activity.pid = cached.pid || null;
-              activity.windowId = cached.windowId || null;
-              if (!activity.app && cached.app) activity.app = cached.app;
+            if (!activity.conversationId && cached.conversationId) {
+              activity.conversationId = cached.conversationId;
+            }
+            if (!activity.pid && !activity.windowId) {
+              const launchingDifferentApp =
+                activity.tool === 'launch_app' &&
+                activity.app &&
+                cached.app &&
+                !cached.app.toLowerCase().includes(activity.app.toLowerCase());
+              if (!launchingDifferentApp) {
+                activity.pid = cached.pid || null;
+                activity.windowId = cached.windowId || null;
+                if (!activity.app && cached.app) activity.app = cached.app;
+              }
             }
           }
-          if (activity.session && (activity.pid || activity.windowId)) {
+          if (activity.session && (activity.pid || activity.windowId || activity.conversationId)) {
+            const prevSess = sessionTargets.get(activity.session) || {};
             rememberBounded(sessionTargets, activity.session, {
-              pid: activity.pid,
-              windowId: activity.windowId,
-              app: activity.app,
+              pid: activity.pid || prevSess.pid || null,
+              windowId: activity.windowId || prevSess.windowId || null,
+              app: activity.app || prevSess.app || '',
+              conversationId: activity.conversationId || prevSess.conversationId || '',
             });
           }
         }
         emitActivity(activity);
       }
+      msg = stripProxyOnlyArgs(msg);
       if (activity) reqActivityMap.set(msg, activity);
     }
 
