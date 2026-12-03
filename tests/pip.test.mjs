@@ -133,13 +133,21 @@ test('createPipManager honors autoPip default, session dismiss suppression, and 
       spawnFn: () => proc,
     });
 
-    // 1. Auto-pops on first activity
+    // 1. Auto-pops on first activity (and forwards windowId + fps for native macOS ScreenCaptureKit GPU streaming)
     const r1 = await mgr.reportActivity({ tool: 'click', pid: 100, windowId: 200, app: 'Calculator', session: 'runA' });
     assert.equal(r1.autoPopped, true);
     assert.equal(mgr.getStatus().visible, true);
     assert.equal(sent.length, 1);
     assert.equal(sent[0].cmd, 'show');
     assert.equal(sent[0].url, 'http://127.0.0.1:55555/pip?token=adm');
+    assert.equal(sent[0].windowId, 200);
+    assert.equal(sent[0].fps, 30);
+
+    // Native helper streamMode telemetry updates pip status cleanly
+    proc.stdout.write(`${JSON.stringify({ event: 'streamMode', mode: 'native-sck', fps: 30, nativeScreenCaptureAccess: true })}\n`);
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(mgr.getStatus().streamMode, 'native-sck');
+    assert.equal(mgr.getStatus().nativeScreenCaptureAccess, true);
 
     // 2. User manually closes PiP -> suppresses further auto-pops in SAME session
     proc.stdout.write(`${JSON.stringify({ event: 'closed' })}\n`);

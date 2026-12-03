@@ -54,7 +54,7 @@ test('settings store persists atomically, sanitizes bounds, and resolves extra/d
     assert.equal(updated.toolProfile, 'minimal');
     assert.deepEqual(updated.extraTools, ['click']); // browser_click removed because also in disableTools
     assert.deepEqual(updated.disableTools, ['browser_click', 'kill_app']);
-    assert.equal(updated.defaultFps, 12);
+    assert.equal(updated.defaultFps, 60);
     assert.equal(updated.jpegQuality, 40);
     assert.equal(updated.compactDimension, 240);
     assert.equal(updated.expandedDimension, 2560);
@@ -72,6 +72,13 @@ test('settings store persists atomically, sanitizes bounds, and resolves extra/d
     const sanitizedInvalid = sanitizeSettings({ toolProfile: 'bogus', streamFormat: 'bmp' });
     assert.equal(sanitizedInvalid.toolProfile, 'desktop');
     assert.equal(sanitizedInvalid.streamFormat, 'jpeg');
+
+    // Schema v1 legacy defaultFps=3 migrates cleanly to v2 default (30 fps), while explicit custom choices are preserved
+    const migratedV1 = sanitizeSettings({ schemaVersion: 1, defaultFps: 3 });
+    assert.equal(migratedV1.schemaVersion, 2);
+    assert.equal(migratedV1.defaultFps, 30);
+    const preservedCustom = sanitizeSettings({ schemaVersion: 1, defaultFps: 6 });
+    assert.equal(preservedCustom.defaultFps, 6);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

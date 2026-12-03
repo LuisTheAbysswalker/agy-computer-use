@@ -293,7 +293,15 @@
       if ([...sel.options].some((o) => o.value === val)) sel.value = val;
     }
 
-    $('set-fps').value = String(s.defaultFps);
+    const fpsSel = $('set-fps');
+    if (fpsSel) {
+      const targetVal = String(s.defaultFps);
+      if ([...fpsSel.options].some((o) => o.value === targetVal)) {
+        fpsSel.value = targetVal;
+      } else {
+        fpsSel.value = '30';
+      }
+    }
     $('set-format').value = s.streamFormat;
     $('set-quality').value = String(s.jpegQuality);
     $('set-quality-val').textContent = String(s.jpegQuality);
@@ -320,7 +328,7 @@
     if (!d) return;
 
     if ($('nav-version')) {
-      $('nav-version').textContent = `v${d.version || BOOT.version || '0.1.3'}`;
+      $('nav-version').textContent = `v${d.version || BOOT.version || '0.1.4'}`;
     }
 
     // Driver KPI
@@ -414,6 +422,23 @@
             ? t('pip.status.autohide_sec', { sec: pip.autoHideSec })
             : t('pip.status.autohide_manual'),
         });
+      }
+    }
+    const nativeDetail = $('native-stream-detail');
+    const screenRecBtn = $('btn-open-screen-rec');
+    if (nativeDetail) {
+      if (d.platform !== 'darwin') {
+        nativeDetail.textContent = t('stream.native_gpu.unsupported');
+        if (screenRecBtn) screenRecBtn.classList.add('hidden');
+      } else if (pip.nativeScreenCaptureAccess === true) {
+        nativeDetail.textContent = t('stream.native_gpu.ready');
+        if (screenRecBtn) screenRecBtn.classList.add('hidden');
+      } else if (pip.nativeScreenCaptureAccess === false) {
+        nativeDetail.textContent = t('stream.native_gpu.fallback');
+        if (screenRecBtn) screenRecBtn.classList.remove('hidden');
+      } else {
+        nativeDetail.textContent = t('stream.native_gpu.desc_checking');
+        if (screenRecBtn) screenRecBtn.classList.remove('hidden');
       }
     }
     renderUpdateState();
@@ -736,6 +761,17 @@
         btn.disabled = false;
         btn.textContent = t('ops.reload.btn');
         showToast(t('ops.reload.failed', { err: err.message || 'failed' }));
+      }
+    });
+
+    $('btn-open-screen-rec')?.addEventListener('click', async () => {
+      try {
+        const res = await apiFetch('/api/permissions/screen-recording', { method: 'POST', body: '{}' });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || 'failed');
+        showToast(t('stream.native_gpu.opened'));
+      } catch (err) {
+        showToast(err.message);
       }
     });
 

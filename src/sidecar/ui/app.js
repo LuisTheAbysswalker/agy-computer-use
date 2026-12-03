@@ -48,7 +48,8 @@ const state = {
   agentActive: false,
   paused: false,
   expanded: IS_VIEWER,
-  fps: IS_VIEWER ? 4 : 3,
+  fps: 30,
+  consecutive304: 0,
   streamFormat: 'jpeg',
   jpegQuality: DEFAULT_STREAM_QUALITY,
   compactDim: DEFAULT_COMPACT_DIM,
@@ -681,7 +682,7 @@ async function pollState({ force = false } = {}) {
 
 function scheduleNextFrame(delayOverride = null) {
   clearTimeout(frameTimer);
-  const intervalMs = delayOverride !== null ? delayOverride : Math.max(80, Math.round(1000 / state.fps));
+  const intervalMs = delayOverride !== null ? Math.max(0, Math.round(delayOverride)) : Math.max(16, Math.round(1000 / state.fps));
   frameTimer = setTimeout(fetchFrameTick, intervalMs);
 }
 
@@ -709,6 +710,7 @@ async function fetchFrameTick() {
   const dim = state.expanded ? state.expandedDim : state.compactDim;
   const headers = {};
   if (state.lastEtag) headers['If-None-Match'] = state.lastEtag;
+  const startedAt = performance.now();
 
   try {
     const res = await apiFetch(
@@ -732,9 +734,12 @@ async function fetchFrameTick() {
 
     if (res.status === 304) {
       state.dedup304Count += 1;
+      state.consecutive304 += 1;
       setPill('live', `LIVE · ${latencyMs}ms`);
       updateFrameMeta(frameW, frameH, latencyMs, true);
-      scheduleNextFrame();
+      const idleFps = state.consecutive304 >= 3 ? Math.min(state.fps, 3) : state.fps;
+      const targetMs = Math.max(16, Math.round(1000 / idleFps));
+      scheduleNextFrame(Math.max(0, targetMs - (performance.now() - startedAt)));
       return;
     }
 
@@ -752,6 +757,7 @@ async function fetchFrameTick() {
       return;
     }
 
+    state.consecutive304 = 0;
     const etag = res.headers.get('ETag') || '';
     const blob = await res.blob();
     const bitmap = await createImageBitmap(blob);
@@ -767,6 +773,10 @@ async function fetchFrameTick() {
     if (el.stageEmpty) el.stageEmpty.classList.add('hidden');
     setPill('live', `LIVE · ${latencyMs}ms`);
     updateFrameMeta(bitmap.width, bitmap.height, latencyMs, false);
+
+    const targetMs = Math.max(16, Math.round(1000 / state.fps));
+    scheduleNextFrame(Math.max(0, targetMs - (performance.now() - startedAt)));
+    return;
   } catch (err) {
     if (err.name === 'AbortError' || seq !== captureSeq) {
       return;
@@ -1027,8 +1037,9 @@ function wireEvents() {
   });
 
   el.fpsSelect?.addEventListener('change', (ev) => {
-    state.fps = Math.max(1, Math.min(12, Number(ev.target.value) || 3));
+    state.fps = Math.max(1, Math.min(60, Number(ev.target.value) || 10));
     showToast(t('aux.toast.fps_changed', { fps: state.fps }));
+    scheduleNextFrame(10);
   });
 
   el.btnPause?.addEventListener('click', () => {
@@ -1207,7 +1218,7 @@ async function loadUserSettings({ initial = false } = {}) {
     state.vdispName = s.virtualDisplayName || 'Agent Desktop';
     if (initial) {
       if (!IS_VIEWER && Number.isFinite(Number(s.defaultFps))) {
-        state.fps = Math.max(1, Math.min(12, Number(s.defaultFps)));
+        state.fps = Math.max(1, Math.min(60, Number(s.defaultFps)));
         if (el.fpsSelect && [...el.fpsSelect.options].some((o) => o.value === String(state.fps))) {
           el.fpsSelect.value = String(state.fps);
         }

@@ -24,7 +24,7 @@ const TOOL_NAME_RE = /^[a-z][a-z0-9_]{0,63}$/;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 
 export const DEFAULT_SETTINGS = Object.freeze({
-  schemaVersion: 1,
+  schemaVersion: 2,
   // UI Language ('auto' | 'zh-CN' | 'en')
   language: 'auto',
   // MCP Tool Policy
@@ -36,8 +36,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
   pipCorner: 'top-left',
   pipSize: 'medium',
   pipAutoHideSec: 8,
-  // Live Preview Performance
-  defaultFps: 3,
+  // Live Preview Performance (30 fps unlocks native macOS GPU streaming; fallback auto-caps cleanly & backs off on idle)
+  defaultFps: 30,
   streamFormat: DEFAULT_STREAM_FORMAT,
   jpegQuality: DEFAULT_JPEG_QUALITY,
   compactDimension: DEFAULT_COMPACT_DIMENSION,
@@ -195,7 +195,7 @@ export function sanitizeSettings(patch = {}, base = DEFAULT_SETTINGS) {
     : DEFAULT_SETTINGS.language;
 
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     language,
     toolProfile,
     extraTools: cleanExtra,
@@ -212,7 +212,12 @@ export function sanitizeSettings(patch = {}, base = DEFAULT_SETTINGS) {
       120,
       DEFAULT_SETTINGS.pipAutoHideSec,
     ),
-    defaultFps: clampInt(input.defaultFps ?? current.defaultFps, 1, 12, DEFAULT_SETTINGS.defaultFps),
+    defaultFps: clampInt(
+      input.schemaVersion === 1 && input.defaultFps === 3 ? DEFAULT_SETTINGS.defaultFps : (input.defaultFps ?? current.defaultFps),
+      1,
+      60,
+      DEFAULT_SETTINGS.defaultFps,
+    ),
     streamFormat,
     jpegQuality: clampInt(input.jpegQuality ?? current.jpegQuality, 40, 95, DEFAULT_SETTINGS.jpegQuality),
     compactDimension: clampInt(

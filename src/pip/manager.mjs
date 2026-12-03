@@ -77,20 +77,34 @@ export function ensureMacPipBinary({
   }
 
   mkdirSync(binDir, { recursive: true });
+  const sckFlags = [
+    '-O',
+    '-framework', 'Cocoa',
+    '-framework', 'WebKit',
+    '-framework', 'ScreenCaptureKit',
+    '-framework', 'CoreMedia',
+    '-framework', 'CoreVideo',
+    '-framework', 'IOSurface',
+    swiftSourcePath,
+    '-o', binPath,
+  ];
+  const baseFlags = ['-O', '-framework', 'Cocoa', '-framework', 'WebKit', swiftSourcePath, '-o', binPath];
   try {
-    execSyncFn(
-      'swiftc',
-      ['-O', '-framework', 'Cocoa', '-framework', 'WebKit', swiftSourcePath, '-o', binPath],
-      { timeout: 45_000, stdio: ['ignore', 'pipe', 'pipe'] },
-    );
+    execSyncFn('swiftc', sckFlags, { timeout: 45_000, stdio: ['ignore', 'pipe', 'pipe'] });
     writeFileSync(hashPath, `${sourceHash}\n`, 'utf8');
     return { available: true, binaryPath: binPath, compiled: true };
-  } catch (err) {
-    return {
-      available: false,
-      reason: `swiftc_failed: ${err?.stderr ? String(err.stderr).slice(0, 200) : err.message}`,
-      binaryPath: null,
-    };
+  } catch (sckErr) {
+    try {
+      execSyncFn('swiftc', baseFlags, { timeout: 45_000, stdio: ['ignore', 'pipe', 'pipe'] });
+      writeFileSync(hashPath, `${sourceHash}\n`, 'utf8');
+      return { available: true, binaryPath: binPath, compiled: true };
+    } catch (err) {
+      return {
+        available: false,
+        reason: `swiftc_failed: ${err?.stderr ? String(err.stderr).slice(0, 200) : err.message || sckErr.message}`,
+        binaryPath: null,
+      };
+    }
   }
 }
 
@@ -145,6 +159,8 @@ export function createPipManager({
   let visible = false;
   let expanded = false;
   let destroyed = false;
+  let streamMode = 'cua-jpeg';
+  let nativeScreenCaptureAccess = null;
 
   // Per-session isolated run table so concurrent Antigravity conversations never clobber each other.
   const runs = new Map(); // runKey -> RunState
@@ -305,9 +321,21 @@ export function createPipManager({
           } else if (ev.event === 'hidden') {
             visible = false;
             expanded = false;
+          } else if (ev.event === 'ready') {
+            if (typeof ev.nativeScreenCaptureAccess === 'boolean') {
+              nativeScreenCaptureAccess = ev.nativeScreenCaptureAccess;
+            }
+          } else if (ev.event === 'streamMode') {
+            if (typeof ev.mode === 'string') streamMode = ev.mode;
+            if (typeof ev.nativeScreenCaptureAccess === 'boolean') {
+              nativeScreenCaptureAccess = ev.nativeScreenCaptureAccess;
+            }
           } else if (ev.event === 'shown') {
             visible = true;
             expanded = Boolean(ev.expanded);
+            if (typeof ev.nativeScreenCaptureAccess === 'boolean') {
+              nativeScreenCaptureAccess = ev.nativeScreenCaptureAccess;
+            }
           } else if (ev.event === 'expanded') {
             expanded = Boolean(ev.expanded);
           }
@@ -570,6 +598,8 @@ export function createPipManager({
       sendHelper({
         cmd: 'show',
         url,
+        windowId: run.activeTarget?.windowId || 0,
+        fps: Number(s.defaultFps) || 10,
         corner: s.pipCorner,
         width: dims.width,
         height: dims.height,
@@ -1102,6 +1132,8 @@ export function createPipManager({
       lastActivityAt,
       lastDirectActivityAt,
       activeRuns,
+      streamMode,
+      nativeScreenCaptureAccess,
       helperReady: Boolean(helperBin && proc && !proc.killed),
       error: compileError || null,
     };

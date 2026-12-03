@@ -27,6 +27,18 @@ body {
   background: radial-gradient(circle at 50% 35%, #161b26 0%, #0a0c12 100%);
 }
 
+html.native-stream,
+html.native-stream body,
+.pip-shell.native-stream {
+  background: transparent !important;
+}
+
+.pip-shell.native-stream .pip-canvas,
+.pip-shell.native-stream .pip-empty {
+  opacity: 0;
+  pointer-events: none;
+}
+
 .pip-viewport {
   position: absolute;
   inset: 0;

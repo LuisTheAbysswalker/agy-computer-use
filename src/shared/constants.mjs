@@ -16,7 +16,7 @@ function loadPackageVersion() {
   } catch {
     // Fall back to default version if package.json cannot be read.
   }
-  return '0.1.3';
+  return '0.1.4';
 }
 
 export const PLUGIN_ID = 'agy-computer-use';
@@ -37,7 +37,7 @@ export const DEFAULT_STREAM_FORMAT = 'jpeg';
 export const DEFAULT_JPEG_QUALITY = 82;
 export const MIN_JPEG_QUALITY = 30;
 export const MAX_JPEG_QUALITY = 95;
-export const FRAME_MICRO_CACHE_TTL_MS = 40;
+export const FRAME_MICRO_CACHE_TTL_MS = 20;
 
 export const RPC_INIT_TIMEOUT_MS = 10_000;
 export const RPC_CALL_TIMEOUT_MS = 8_000;

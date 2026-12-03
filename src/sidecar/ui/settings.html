@@ -29,7 +29,7 @@
               <div class="cu-brand">
                 <img class="cu-brand-logo" src="/assets/logo.svg" alt="AGY Computer Use" />
                 <h1 class="cu-brand-title">Computer Use</h1>
-                <span id="nav-version" class="cu-version-pill">v0.1.3</span>
+                <span id="nav-version" class="cu-version-pill">v0.1.4</span>
                 <button type="button" id="nav-update-pill" class="cu-update-pill hidden"></button>
               </div>
             </div>
@@ -337,17 +337,29 @@
               </div>
               <div class="row-item">
                 <div class="row-info">
+                  <div class="row-title" data-i18n="stream.native_gpu.title">macOS 原生 60fps 硬件流（ScreenCaptureKit）</div>
+                  <div id="native-stream-detail" class="row-desc" data-i18n="stream.native_gpu.desc_checking">
+                    为 Antigravity 开启系统「屏幕录制」权限后，悬浮 PiP 自动启用零拷贝 GPU 30–60fps 丝滑视频流（不开启则自动回退 cua-driver 高速流）。
+                  </div>
+                </div>
+                <button type="button" id="btn-open-screen-rec" class="btn-secondary" data-i18n="stream.native_gpu.btn">
+                  打开录屏权限设置
+                </button>
+              </div>
+              <div class="row-item">
+                <div class="row-info">
                   <div class="row-title" data-i18n="stream.fps.title">默认刷新帧率</div>
                   <div class="row-desc" data-i18n="stream.fps.desc">
-                    静止画面自动走 304 去重零传输；较高帧率适合观察快速连续动作。
+                    静止画面自动省流降频，动态画面满速追帧；开启 macOS 原生 GPU 硬件流后最高支持 30–60 fps 如浏览器般丝滑。
                   </div>
                 </div>
                 <select id="set-fps" class="select-field">
-                  <option value="1" data-i18n="stream.fps.1">1 fps（超省电）</option>
-                  <option value="2" data-i18n="stream.fps.2">2 fps</option>
-                  <option value="3" data-i18n="stream.fps.3">3 fps（推荐均衡）</option>
-                  <option value="6" data-i18n="stream.fps.6">6 fps（流畅）</option>
-                  <option value="10" data-i18n="stream.fps.10">10 fps（高刷）</option>
+                  <option value="3" data-i18n="stream.fps.3">3 fps（省电）</option>
+                  <option value="6" data-i18n="stream.fps.6">6 fps（均衡）</option>
+                  <option value="10" data-i18n="stream.fps.10">10 fps（流畅）</option>
+                  <option value="15" data-i18n="stream.fps.15">15 fps</option>
+                  <option value="30" data-i18n="stream.fps.30">30 fps（推荐 · 原生 GPU 丝滑）</option>
+                  <option value="60" data-i18n="stream.fps.60">60 fps（原生 GPU 极速）</option>
                 </select>
               </div>
               <div class="row-item">

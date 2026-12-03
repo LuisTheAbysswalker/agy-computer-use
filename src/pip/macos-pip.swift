@@ -1,7 +1,19 @@
 import Cocoa
 import WebKit
+import CoreGraphics
+#if canImport(ScreenCaptureKit)
+import ScreenCaptureKit
+import CoreMedia
+import CoreVideo
+import IOSurface
+#endif
 
 // Native macOS always-on-top, non-activating Picture-in-Picture NSPanel for AGY Computer Use.
+// Dual-engine video pipeline:
+//   1. When Antigravity has macOS Screen Recording access (checked read-only via CGPreflightScreenCaptureAccess),
+//      uses ScreenCaptureKit (SCStream -> IOSurface GPU layer) for silky-smooth 30–60 FPS zero-copy playback.
+//   2. Otherwise (or on any SCStream error), falls back seamlessly to the Sidecar's deadline-paced JPEG stream
+//      inside the transparent overlay WKWebView with zero permission prompts.
 // Communicates via newline-delimited JSON on stdin/stdout and WKScriptMessageHandler "pipHost".
 
 final class FloatingPipPanel: NSPanel {
@@ -9,10 +21,204 @@ final class FloatingPipPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
+final class VideoHostView: NSView {
+    let videoLayer = CALayer()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        videoLayer.contentsGravity = .resizeAspect
+        videoLayer.backgroundColor = NSColor(calibratedRed: 0.047, green: 0.055, blue: 0.078, alpha: 1.0).cgColor
+        layer?.addSublayer(videoLayer)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        videoLayer.frame = bounds
+        CATransaction.commit()
+    }
+}
+
+#if canImport(ScreenCaptureKit)
+@available(macOS 12.3, *)
+final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+    private weak var targetLayer: CALayer?
+    private var stream: SCStream?
+    private var activeWindowId: CGWindowID = 0
+    private var activeFps: Int = 30
+    private var activeExpanded: Bool = false
+    private var paused: Bool = false
+    private var deliveredFirstFrame: Bool = false
+    private var streamEpoch: Int = 0
+    private let outputQueue = DispatchQueue(label: "agy.cu.pip.sck", qos: .userInteractive)
+
+    var onStateChange: ((Bool, Int) -> Void)?
+
+    init(targetLayer: CALayer) {
+        self.targetLayer = targetLayer
+        super.init()
+    }
+
+    static func hasPermission() -> Bool {
+        CGPreflightScreenCaptureAccess()
+    }
+
+    func setPaused(_ next: Bool) {
+        paused = next
+    }
+
+    func start(windowId: CGWindowID, fps: Int, expanded: Bool) {
+        let clampedFps = max(1, min(60, fps))
+        guard windowId > 0, Self.hasPermission() else {
+            stop()
+            return
+        }
+        if stream != nil,
+           activeWindowId == windowId,
+           activeFps == clampedFps,
+           activeExpanded == expanded {
+            return
+        }
+
+        stopInternal(notifyFallback: false)
+        streamEpoch += 1
+        let myEpoch = streamEpoch
+        activeWindowId = windowId
+        activeFps = clampedFps
+        activeExpanded = expanded
+        deliveredFirstFrame = false
+
+        SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: false) { [weak self] content, error in
+            guard let self = self else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self, myEpoch == self.streamEpoch else { return }
+                guard error == nil,
+                      let win = content?.windows.first(where: { $0.windowID == windowId }) else {
+                    self.activeWindowId = 0
+                    self.onStateChange?(false, 0)
+                    return
+                }
+
+                let filter = SCContentFilter(desktopIndependentWindow: win)
+                let cfg = SCStreamConfiguration()
+                let maxEdge: CGFloat = expanded ? 1920 : 960
+                let srcW = max(64, win.frame.width * 2.0)
+                let srcH = max(64, win.frame.height * 2.0)
+                let scale = min(1.0, maxEdge / max(srcW, srcH))
+                let outW = max(64, Int((srcW * scale).rounded()) & ~1)
+                let outH = max(64, Int((srcH * scale).rounded()) & ~1)
+
+                cfg.width = outW
+                cfg.height = outH
+                cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(clampedFps))
+                cfg.queueDepth = 3
+                cfg.showsCursor = false
+                cfg.pixelFormat = kCVPixelFormatType_32BGRA
+                if #available(macOS 13.0, *) {
+                    cfg.capturesAudio = false
+                }
+
+                let nextStream = SCStream(filter: filter, configuration: cfg, delegate: self)
+                do {
+                    try nextStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: self.outputQueue)
+                } catch {
+                    self.activeWindowId = 0
+                    self.onStateChange?(false, 0)
+                    return
+                }
+
+                self.stream = nextStream
+                nextStream.startCapture { [weak self] startErr in
+                    guard let self = self else { return }
+                    if startErr != nil {
+                        DispatchQueue.main.async {
+                            guard myEpoch == self.streamEpoch else { return }
+                            self.stop()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func stop() {
+        stopInternal(notifyFallback: true)
+    }
+
+    private func stopInternal(notifyFallback: Bool) {
+        streamEpoch += 1
+        let prev = stream
+        stream = nil
+        activeWindowId = 0
+        let wasActive = deliveredFirstFrame
+        deliveredFirstFrame = false
+
+        if let s = prev {
+            s.stopCapture { _ in }
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        targetLayer?.contents = nil
+        CATransaction.commit()
+
+        if notifyFallback || wasActive {
+            onStateChange?(false, 0)
+        }
+    }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard type == .screen, !paused, sampleBuffer.isValid else { return }
+        guard let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
+              let statusRaw = attachments.first?[.status] as? Int,
+              let status = SCFrameStatus(rawValue: statusRaw),
+              status == .complete else {
+            return
+        }
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer),
+              let surfaceRef = CVPixelBufferGetIOSurface(pixelBuffer)?.takeUnretainedValue() else {
+            return
+        }
+
+        let myEpoch = streamEpoch
+        let fps = activeFps
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, myEpoch == self.streamEpoch, self.stream === stream else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            self.targetLayer?.contents = surfaceRef
+            CATransaction.commit()
+
+            if !self.deliveredFirstFrame {
+                self.deliveredFirstFrame = true
+                self.onStateChange?(true, fps)
+            }
+        }
+    }
+
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.stream === stream else { return }
+            self.stop()
+        }
+    }
+}
+#endif
+
 final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate {
     private var panel: FloatingPipPanel!
+    private var videoHostView: VideoHostView!
+    private var videoLayer: CALayer { videoHostView.videoLayer }
     private var webView: WKWebView!
     private var currentUrl: String = ""
+    private var currentWindowId: CGWindowID = 0
+    private var currentFps: Int = 30
+    private var nativeStreamActive: Bool = false
     private var expanded: Bool = false
     private var compactSize: NSSize = NSSize(width: 360, height: 240)
     private var lastCorner: String = "top-left"
@@ -21,6 +227,10 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     private var userHasDragged: Bool = false
     private var isProgrammaticMove: Bool = false
 
+    #if canImport(ScreenCaptureKit)
+    private var nativeStreamerAny: AnyObject? = nil
+    #endif
+
     func emit(_ dict: [String: Any]) {
         guard let data = try? JSONSerialization.data(withJSONObject: dict, options: []),
               var line = String(data: data, encoding: .utf8) else { return }
@@ -28,11 +238,18 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         FileHandle.standardOutput.write(Data(line.utf8))
     }
 
+    private func hasNativeScreenAccess() -> Bool {
+        CGPreflightScreenCaptureAccess()
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         buildPanel()
         startStdinReader()
-        emit(["event": "ready"])
+        emit([
+            "event": "ready",
+            "nativeScreenCaptureAccess": hasNativeScreenAccess(),
+        ])
     }
 
     private func buildPanel() {
@@ -60,11 +277,37 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         container.wantsLayer = true
         container.layer?.cornerRadius = 18
         container.layer?.masksToBounds = true
-        container.layer?.backgroundColor = NSColor(calibratedRed: 0.06, green: 0.07, blue: 0.10, alpha: 0.96).cgColor
+        container.layer?.backgroundColor = NSColor(calibratedRed: 0.047, green: 0.055, blue: 0.078, alpha: 0.98).cgColor
         container.layer?.borderWidth = 1.0
         container.layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
         container.autoresizingMask = [.width, .height]
 
+        // Bottom hardware GPU video layer (active automatically when ScreenCaptureKit access is granted)
+        videoHostView = VideoHostView(frame: container.bounds)
+        videoHostView.autoresizingMask = [.width, .height]
+        videoHostView.isHidden = true
+        container.addSubview(videoHostView)
+
+        #if canImport(ScreenCaptureKit)
+        if #available(macOS 12.3, *) {
+            let streamer = NativeWindowStreamer(targetLayer: videoLayer)
+            streamer.onStateChange = { [weak self] active, fps in
+                guard let self = self else { return }
+                self.nativeStreamActive = active
+                self.videoHostView.isHidden = !active
+                self.notifyJs("window.__agyPipSync && window.__agyPipSync({ nativeStream: \(active ? "true" : "false"), nativeFps: \(fps) })")
+                self.emit([
+                    "event": "streamMode",
+                    "mode": active ? "native-sck" : "cua-jpeg",
+                    "fps": fps,
+                    "nativeScreenCaptureAccess": self.hasNativeScreenAccess(),
+                ])
+            }
+            nativeStreamerAny = streamer
+        }
+        #endif
+
+        // Top transparent overlay WKWebView for controls, action pill, and fallback JPEG canvas
         let config = WKWebViewConfiguration()
         config.userContentController.add(self, name: "pipHost")
         webView = WKWebView(frame: container.bounds, configuration: config)
@@ -84,6 +327,52 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             self.savedCompactOrigin = self.panel.frame.origin
             self.userHasDragged = true
         }
+    }
+
+    private func syncNativeStream() {
+        #if canImport(ScreenCaptureKit)
+        if #available(macOS 12.3, *), let streamer = nativeStreamerAny as? NativeWindowStreamer {
+            if panel.isVisible, currentWindowId > 0, hasNativeScreenAccess() {
+                streamer.start(windowId: currentWindowId, fps: currentFps, expanded: expanded)
+            } else {
+                streamer.stop()
+            }
+        }
+        #endif
+    }
+
+    private func stopNativeStream() {
+        #if canImport(ScreenCaptureKit)
+        if #available(macOS 12.3, *), let streamer = nativeStreamerAny as? NativeWindowStreamer {
+            streamer.stop()
+        }
+        #endif
+    }
+
+    private func setNativePaused(_ paused: Bool) {
+        #if canImport(ScreenCaptureKit)
+        if #available(macOS 12.3, *), let streamer = nativeStreamerAny as? NativeWindowStreamer {
+            streamer.setPaused(paused)
+        }
+        #endif
+    }
+
+    private func applyVideoTransform(zoom: CGFloat, panX: CGFloat, panY: CGFloat) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if zoom <= 1.01 {
+            videoLayer.transform = CATransform3DIdentity
+        } else {
+            var t = CATransform3DIdentity
+            t = CATransform3DTranslate(t, panX, -panY, 0)
+            t = CATransform3DScale(t, zoom, zoom, 1)
+            videoLayer.transform = t
+        }
+        CATransaction.commit()
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        notifyJs("window.__agyPipSync && window.__agyPipSync({ expanded: \(expanded ? "true" : "false"), nativeStream: \(nativeStreamActive ? "true" : "false"), nativeFps: \(currentFps) })")
     }
 
     private func notifyJs(_ js: String) {
@@ -185,6 +474,12 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         switch cmd {
         case "show":
             let urlStr = (msg["url"] as? String) ?? ""
+            if let wid = (msg["windowId"] as? NSNumber)?.uint32Value, wid > 0 {
+                currentWindowId = wid
+            }
+            if let fpsVal = (msg["fps"] as? NSNumber)?.intValue, fpsVal > 0 {
+                currentFps = max(1, min(60, fpsVal))
+            }
             if let corner = msg["corner"] as? String, !corner.isEmpty {
                 if corner != lastCorner {
                     lastCorner = corner
@@ -195,7 +490,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             if msg.keys.contains("anchorRect") {
                 lastAnchorRect = parseAnchorRect(msg["anchorRect"])
             }
-            if let w = msg["width"] as? Double, let h = msg["height"] as? Double, w >= 180, h >= 140 {
+            if let w = (msg["width"] as? NSNumber)?.doubleValue, let h = (msg["height"] as? NSNumber)?.doubleValue, w >= 180, h >= 140 {
                 compactSize = NSSize(width: w, height: h)
             }
             if !urlStr.isEmpty, urlStr != currentUrl, let url = URL(string: urlStr) {
@@ -233,8 +528,22 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             } else {
                 panel.orderFrontRegardless()
             }
-            notifyJs("window.__agyPipRefresh && window.__agyPipRefresh({ expanded: \(expanded ? "true" : "false") })")
-            emit(["event": "shown", "expanded": expanded])
+            syncNativeStream()
+            notifyJs("window.__agyPipRefresh && window.__agyPipRefresh({ expanded: \(expanded ? "true" : "false"), nativeStream: \(nativeStreamActive ? "true" : "false"), nativeFps: \(currentFps) })")
+            emit([
+                "event": "shown",
+                "expanded": expanded,
+                "nativeScreenCaptureAccess": hasNativeScreenAccess(),
+            ])
+
+        case "target":
+            if let wid = (msg["windowId"] as? NSNumber)?.uint32Value {
+                currentWindowId = wid
+            }
+            if let fpsVal = (msg["fps"] as? NSNumber)?.intValue, fpsVal > 0 {
+                currentFps = max(1, min(60, fpsVal))
+            }
+            syncNativeStream()
 
         case "hide":
             hidePanel(userInitiated: false)
@@ -244,6 +553,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             setExpanded(want)
 
         case "quit":
+            stopNativeStream()
             NSApp.terminate(nil)
 
         default:
@@ -254,6 +564,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     private func setExpanded(_ want: Bool) {
         if want == expanded { return }
         expanded = want
+        applyVideoTransform(zoom: 1, panX: 0, panY: 0)
         let vis = lastAnchorRect.map { screenVisibleFrame(for: $0) } ?? screenVisibleFrame(for: panel.frame)
         let targetFrame: NSRect
         if expanded {
@@ -292,10 +603,12 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         }, completionHandler: { [weak self] in
             self?.isProgrammaticMove = false
         })
+        syncNativeStream()
         emit(["event": "expanded", "expanded": expanded])
     }
 
     private func hidePanel(userInitiated: Bool) {
+        stopNativeStream()
         if !panel.isVisible {
             if userInitiated { emit(["event": "closed"]) }
             return
@@ -306,7 +619,8 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         }, completionHandler: { [weak self] in
             self?.panel.orderOut(nil)
             self?.expanded = false
-            self?.notifyJs("window.__agyPipSync && window.__agyPipSync({ expanded: false, hidden: true })")
+            self?.applyVideoTransform(zoom: 1, panX: 0, panY: 0)
+            self?.notifyJs("window.__agyPipSync && window.__agyPipSync({ expanded: false, hidden: true, nativeStream: false })")
             self?.emit(["event": userInitiated ? "closed" : "hidden"])
         })
     }
@@ -319,6 +633,13 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             setExpanded(!expanded)
         case "setExpanded":
             if let v = body["expanded"] as? Bool { setExpanded(v) }
+        case "setPaused":
+            if let v = body["paused"] as? Bool { setNativePaused(v) }
+        case "setTransform":
+            let zoom = CGFloat((body["zoom"] as? NSNumber)?.doubleValue ?? 1.0)
+            let panX = CGFloat((body["panX"] as? NSNumber)?.doubleValue ?? 0.0)
+            let panY = CGFloat((body["panY"] as? NSNumber)?.doubleValue ?? 0.0)
+            applyVideoTransform(zoom: zoom, panX: panX, panY: panY)
         case "close":
             hidePanel(userInitiated: true)
         case "drag":
@@ -344,6 +665,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
                 }
             }
             DispatchQueue.main.async {
+                self?.stopNativeStream()
                 NSApp.terminate(nil)
             }
         }

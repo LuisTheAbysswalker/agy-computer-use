@@ -1,5 +1,6 @@
 // Modular loopback HTTP server for AGY Computer Use Sidecar (`src/sidecar/server.mjs`).
 
+import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -502,7 +503,7 @@ export async function createLivePaneServer(options = {}) {
       if (
         pipManager &&
         pipManager.getStatus().visible &&
-        (prev.pipCorner !== next.pipCorner || prev.pipSize !== next.pipSize)
+        (prev.pipCorner !== next.pipCorner || prev.pipSize !== next.pipSize || prev.defaultFps !== next.defaultFps)
       ) {
         await pipManager.show({ manual: false });
       }
@@ -637,6 +638,25 @@ export async function createLivePaneServer(options = {}) {
       }
       const resLaunch = bridge.launchPermissionsGrant();
       sendJson(res, 200, { ok: true, ...resLaunch });
+      return;
+    }
+
+    if (pathname === '/api/permissions/screen-recording') {
+      if (process.platform !== 'darwin' && !options.allowNonMacDisplay) {
+        sendJson(res, 400, {
+          ok: false,
+          code: 'UNSUPPORTED_PLATFORM',
+          error: 'Screen Recording settings are macOS only',
+        });
+        return;
+      }
+      const child = spawn(
+        'open',
+        ['x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture'],
+        { detached: true, stdio: 'ignore' },
+      );
+      child.unref?.();
+      sendJson(res, 200, { ok: true, opened: true });
       return;
     }
 

@@ -33,10 +33,13 @@
     actionLabel: '',
     expanded: false,
     paused: false,
-    fps: 4,
+    nativeStream: false,
+    nativeFps: 30,
+    fps: 30,
+    consecutive304: 0,
     streamFormat: 'jpeg',
-    jpegQuality: 84,
-    compactDim: 760,
+    jpegQuality: 82,
+    compactDim: 680,
     expandedDim: 1600,
     lastEtag: '',
     bitmap: null,
@@ -97,7 +100,39 @@
     }
   }
 
+  function syncNativeTransform() {
+    if (state.nativeStream && NATIVE_HOST) {
+      NATIVE_HOST.postMessage({
+        action: 'setTransform',
+        zoom: state.expanded ? state.zoom : 1,
+        panX: state.expanded ? state.panX : 0,
+        panY: state.expanded ? state.panY : 0,
+      });
+    }
+  }
+
+  function applyNativeStreamMode(active, fps = 0) {
+    const next = Boolean(active);
+    const changed = next !== state.nativeStream;
+    state.nativeStream = next;
+    if (fps > 0) state.nativeFps = fps;
+    document.documentElement.classList.toggle('native-stream', next);
+    el.shell?.classList.toggle('native-stream', next);
+    if (next) {
+      clearTimeout(frameTimer);
+      if (frameAbort) frameAbort.abort();
+      if (el.empty) el.empty.classList.add('hidden');
+      setDot(state.paused ? 'paused' : 'live');
+      if (el.meta) el.meta.textContent = `${state.nativeFps || state.fps} fps · GPU`;
+    } else if (changed && !panelHidden && !state.paused) {
+      state.lastEtag = '';
+      scheduleNextFrame(10);
+    }
+  }
+
   function scheduleRender() {
+    syncNativeTransform();
+    if (state.nativeStream) return;
     if (rafId) return;
     rafId = requestAnimationFrame(() => {
       rafId = 0;
@@ -173,10 +208,10 @@
       const data = await res.json();
       const s = data?.settings;
       if (!s) return;
-      state.fps = Math.max(2, Math.min(12, Number(s.defaultFps) || 4));
+      state.fps = Math.max(1, Math.min(60, Number(s.defaultFps) || 30));
       state.streamFormat = s.streamFormat || 'jpeg';
-      state.jpegQuality = Number(s.jpegQuality) || 84;
-      state.compactDim = Math.max(680, Number(s.compactDimension) || 760);
+      state.jpegQuality = Number(s.jpegQuality) || 82;
+      state.compactDim = Math.max(360, Number(s.compactDimension) || 680);
       state.expandedDim = Number(s.expandedDimension) || 1600;
     } catch {
       // Keep defaults.
@@ -250,11 +285,13 @@
 
   function scheduleNextFrame(delayMs = null) {
     clearTimeout(frameTimer);
-    const ms = delayMs !== null ? delayMs : Math.max(85, Math.round(1000 / state.fps));
+    if (state.nativeStream) return;
+    const ms = delayMs !== null ? Math.max(0, Math.round(delayMs)) : Math.max(16, Math.round(1000 / state.fps));
     frameTimer = setTimeout(fetchFrame, ms);
   }
 
   async function fetchFrame() {
+    if (state.nativeStream) return;
     if (panelHidden) {
       scheduleNextFrame(1200);
       return;
@@ -277,12 +314,15 @@
     const dim = state.expanded ? state.expandedDim : state.compactDim;
     const headers = {};
     if (state.lastEtag) headers['If-None-Match'] = state.lastEtag;
+    const startedAt = performance.now();
 
     try {
       const res = await apiFetch(
         `/api/frame?pid=${pid}&window_id=${windowId}&dim=${dim}&format=${state.streamFormat}&quality=${state.jpegQuality}`,
         { headers, signal: controller.signal },
       );
+
+      if (state.nativeStream) return;
 
       if (res.status === 404) {
         state.lastEtag = '';
@@ -292,10 +332,15 @@
       }
 
       const latency = Number(res.headers.get('X-Frame-Latency-Ms') || 0);
+      const elapsed = performance.now() - startedAt;
       if (res.status === 304) {
+        state.consecutive304 += 1;
         setDot('live');
         if (el.meta) el.meta.textContent = `${latency}ms · 304`;
-        scheduleNextFrame();
+        // Back off gently on completely static windows; snap right back on first motion frame.
+        const idleFps = state.consecutive304 >= 3 ? Math.min(state.fps, 3) : state.fps;
+        const targetMs = Math.max(16, Math.round(1000 / idleFps));
+        scheduleNextFrame(Math.max(0, targetMs - elapsed));
         return;
       }
 
@@ -305,9 +350,14 @@
         return;
       }
 
+      state.consecutive304 = 0;
       const etag = res.headers.get('ETag') || '';
       const blob = await res.blob();
       const bmp = await createImageBitmap(blob);
+      if (state.nativeStream) {
+        bmp.close?.();
+        return;
+      }
       if (state.bitmap && typeof state.bitmap.close === 'function') {
         state.bitmap.close();
       }
@@ -317,6 +367,11 @@
       setDot('live');
       if (el.meta) el.meta.textContent = `${bmp.width}×${bmp.height} · ${latency}ms`;
       scheduleRender();
+
+      const totalElapsed = performance.now() - startedAt;
+      const targetMs = Math.max(16, Math.round(1000 / state.fps));
+      scheduleNextFrame(Math.max(0, targetMs - totalElapsed));
+      return;
     } catch (err) {
       if (err.name !== 'AbortError') setDot('error');
     }
@@ -334,8 +389,15 @@
       ev.stopPropagation();
       state.paused = !state.paused;
       if (el.pauseGlyph) el.pauseGlyph.textContent = state.paused ? '▶' : '⏸';
-      if (!state.paused) scheduleNextFrame(10);
-      else setDot('paused');
+      if (NATIVE_HOST) {
+        NATIVE_HOST.postMessage({ action: 'setPaused', paused: state.paused });
+      }
+      if (!state.paused) {
+        setDot('live');
+        if (!state.nativeStream) scheduleNextFrame(10);
+      } else {
+        setDot('paused');
+      }
     });
 
     el.btnClose?.addEventListener('click', (ev) => {
@@ -440,6 +502,9 @@
       panelHidden = opts.hidden;
       if (panelHidden && frameAbort) frameAbort.abort();
     }
+    if (typeof opts.nativeStream === 'boolean') {
+      applyNativeStreamMode(opts.nativeStream, Number(opts.nativeFps) || 0);
+    }
   };
 
   window.__agyPipRefresh = function (opts = {}) {
@@ -449,7 +514,12 @@
       updateHintText();
       resetZoom();
     }
-    syncSettings().then(() => pollState()).then(() => scheduleNextFrame(15));
+    if (typeof opts.nativeStream === 'boolean') {
+      applyNativeStreamMode(opts.nativeStream, Number(opts.nativeFps) || 0);
+    }
+    syncSettings().then(() => pollState()).then(() => {
+      if (!state.nativeStream) scheduleNextFrame(15);
+    });
   };
 
   I18N?.applyDom();
