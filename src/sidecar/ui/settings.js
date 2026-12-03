@@ -508,9 +508,15 @@
     $('btn-open-aux')?.addEventListener('click', () => {
       if (IS_EMBEDDED_HOST) {
         window.parent?.postMessage({ type: 'agy-cu-open-aux-pane' }, '*');
-        showToast(t('toast.switched_aux'));
       } else {
         window.location.href = `/?token=${encodeURIComponent(TOKEN)}`;
+      }
+    });
+
+    window.addEventListener('message', (ev) => {
+      if (!ev.data || typeof ev.data !== 'object') return;
+      if (ev.data.type === 'agy-cu-open-aux-result' && ev.data.opened === false) {
+        showToast(t('toast.aux_unavailable'));
       }
     });
 

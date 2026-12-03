@@ -376,6 +376,13 @@ test('CDP host injector reads DevToolsActivePort, mounts hub targets, opens sett
         if (params.expression.includes('openSettings?.()')) {
           return { result: { value: true } };
         }
+        if (params.expression.includes('getContentScreenBounds?.()')) {
+          return {
+            result: {
+              value: { x: 257, y: 73, width: 1471, height: 963, focused: true, visible: true },
+            },
+          };
+        }
         return { result: { value: { status: 'mounted', version: '0.1.0' } } };
       },
       close() {},
@@ -387,6 +394,9 @@ test('CDP host injector reads DevToolsActivePort, mounts hub targets, opens sett
     assert.equal(st.mounted, true);
     assert.equal(st.cdpPort, 50011);
 
+    const bounds = await injector.getHostContentBounds();
+    assert.deepEqual(bounds, { x: 257, y: 73, width: 1471, height: 963 });
+
     const openRes = await injector.openSettingsInHost();
     assert.equal(openRes.opened, true);
 
@@ -394,13 +404,18 @@ test('CDP host injector reads DevToolsActivePort, mounts hub targets, opens sett
     assert.equal(injector.getStatus().mounted, false);
     assert.ok(evals.some((e) => e.expression.includes('dispose?.()')));
 
-    // Verify injected host script uses native monochrome currentColor icon & plugin-agnostic structural ordering
+    // Verify injected host script uses native monochrome currentColor icon, plugin-agnostic structural ordering,
+    // content-area bounds reporting, and aria-expanded Aux Pane activation.
     const mountScript = evals.find((e) => e.expression.includes('data-agy-cu-root'))?.expression || '';
     assert.match(mountScript, /viewBox=\\"0 -960 960 960\\"/);
     assert.match(mountScript, /fill=\\"currentColor\\"/);
     assert.match(mountScript, /:has\(> section, > div, > ul, > nav\)/);
     assert.doesNotMatch(mountScript, /data-agy-powertools-root/);
     assert.match(mountScript, /isOverlayActuallyVisible/);
+    assert.match(mountScript, /getContentScreenBounds/);
+    assert.match(mountScript, /aria-expanded/);
+    assert.match(mountScript, /new-tab-card-extensions/);
+    assert.match(mountScript, /plugins-submenu-item/);
   } finally {
     await injector.stop();
     rmSync(dir, { recursive: true, force: true });

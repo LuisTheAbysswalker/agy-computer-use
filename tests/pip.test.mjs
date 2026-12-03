@@ -165,6 +165,48 @@ test('createPipManager honors autoPip default, session dismiss suppression, and 
   }
 });
 
+test('createPipManager forwards host content anchorRect and degrades safely on anchor lookup failures', async () => {
+  const dir = makeTempDir();
+  try {
+    const settingsStore = createSettingsStore({ filePath: join(dir, 'settings.json') });
+    const { proc, sent } = createFakePipChild();
+    let mode = 'valid';
+    const mgr = createPipManager({
+      getServerInfo: () => ({ origin: 'http://127.0.0.1:55555', port: 55555, adminToken: 'adm' }),
+      settingsStore,
+      platform: 'darwin',
+      ensureBinary: () => ({ available: true, binaryPath: '/fake/agy-pip-helper' }),
+      spawnFn: () => proc,
+      getAnchorBounds: async () => {
+        if (mode === 'valid') return { x: 257.4, y: 73.2, width: 1471, height: 963 };
+        if (mode === 'tiny') return { x: 0, y: 0, width: 120, height: 80 };
+        throw new Error('cdp_timeout');
+      },
+    });
+
+    const r1 = await mgr.show({ manual: true });
+    assert.equal(r1.shown, true);
+    assert.deepEqual(r1.anchorRect, { x: 257, y: 73, width: 1471, height: 963 });
+    assert.deepEqual(sent[0].anchorRect, { x: 257, y: 73, width: 1471, height: 963 });
+
+    mode = 'tiny';
+    const r2 = await mgr.show({ manual: true });
+    assert.equal(r2.shown, true);
+    assert.equal(r2.anchorRect, null);
+    assert.equal(sent[1].anchorRect, null);
+
+    mode = 'throw';
+    const r3 = await mgr.show({ manual: true });
+    assert.equal(r3.shown, true);
+    assert.equal(r3.anchorRect, null);
+    assert.equal(sent[2].anchorRect, null);
+
+    mgr.destroy();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('server exposes /pip and /api/pip/* with strict admin-only scope', async () => {
   const dir = makeTempDir();
   const settingsStore = createSettingsStore({ filePath: join(dir, 'settings.json') });

@@ -3,8 +3,8 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { PLUGIN_ID, PLUGIN_VERSION, SIDECAR_ID } from '../shared/constants.mjs';
-import { buildHostClientScript } from './client-script.mjs';
+import { PLUGIN_DISPLAY_NAME, PLUGIN_ID, PLUGIN_VERSION, SIDECAR_ID } from '../shared/constants.mjs';
+import { buildContentBoundsProbeScript, buildHostClientScript } from './client-script.mjs';
 
 const HUB_TITLE_RE = /(?:Antigravity(?:\s*(?:\([^)]+\)|\[[^\]]+\]))?)$/;
 const HUB_PATH_RE = /^\/(?:c\/[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}|powertools|customizations|automations)(?:\/|$)/;
@@ -229,6 +229,7 @@ export function createHostSidebarInjector({
           version: PLUGIN_VERSION,
           pluginId: PLUGIN_ID,
           sidecarId: SIDECAR_ID,
+          displayName: PLUGIN_DISPLAY_NAME,
         });
 
         const results = await evaluateOnHubTargets(script);
@@ -247,6 +248,64 @@ export function createHostSidebarInjector({
     });
 
     return inFlight;
+  }
+
+  async function getHostContentBounds({ timeoutMs = 1_500 } = {}) {
+    try {
+      const info = readCdpPort(state.portFilePath);
+      if (!info) return null;
+      const res = await fetchFn(`http://127.0.0.1:${info.port}/json/list`, {
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!res.ok) return null;
+      const targets = await res.json();
+      const hubs = (Array.isArray(targets) ? targets : []).filter(isHubTarget);
+      if (hubs.length === 0) return null;
+
+      const probeExpr = buildContentBoundsProbeScript();
+      const candidates = [];
+      for (const hub of hubs) {
+        let client = null;
+        try {
+          client = await connectFn(hub.webSocketDebuggerUrl, { timeoutMs });
+          const evalRes = await client.send(
+            'Runtime.evaluate',
+            { expression: probeExpr, returnByValue: true },
+            timeoutMs,
+          );
+          const val = evalRes?.result?.value;
+          if (
+            val &&
+            typeof val === 'object' &&
+            Number.isFinite(val.x) &&
+            Number.isFinite(val.y) &&
+            Number.isFinite(val.width) &&
+            Number.isFinite(val.height) &&
+            val.width >= 300 &&
+            val.height >= 180
+          ) {
+            candidates.push(val);
+          }
+        } catch {
+          // Ignore individual target failures.
+        } finally {
+          client?.close();
+        }
+      }
+      if (candidates.length === 0) return null;
+      const best =
+        candidates.find((c) => c.visible && c.focused) ||
+        candidates.find((c) => c.visible) ||
+        candidates[0];
+      return {
+        x: Math.round(best.x),
+        y: Math.round(best.y),
+        width: Math.round(best.width),
+        height: Math.round(best.height),
+      };
+    } catch {
+      return null;
+    }
   }
 
   async function openSettingsInHost() {
@@ -299,6 +358,7 @@ export function createHostSidebarInjector({
     sync,
     setEnabled,
     openSettingsInHost,
+    getHostContentBounds,
     getStatus,
   };
 }

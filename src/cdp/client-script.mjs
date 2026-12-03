@@ -1,12 +1,64 @@
 // Self-contained, namespaced DOM script injected into Antigravity's Hub renderer via CDP (`src/cdp/client-script.mjs`).
 // Zero React/router private-symbol monkey-patching — coexists cleanly with agy-powertools and host upgrades.
 
-const HOST_SCRIPT_REV = 8;
+const HOST_SCRIPT_REV = 9;
 
 // Monochrome Material-Symbols-style 16x16 desktop + pointer icon matching Antigravity's native sidebar aesthetic.
 const COMPACT_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true" style="flex-shrink:0"><path d="M340-140v-60h110v-80H180q-33 0-56.5-23.5T100-360v-380q0-33 23.5-56.5T180-820h600q33 0 56.5 23.5T860-740v380q0 33-23.5 56.5T780-280H510v80h110v60H340ZM180-340h600q8 0 14-6t6-14v-380q0-8-6-14t-14-6H180q-8 0-14 6t-6 14v380q0 8 6 14t14 6Zm210-310 215 112-86 24-28 86-101-222Z"/></svg>`;
 
-export function buildHostClientScript({ port, token, version, pluginId = 'agy-computer-use', sidecarId = 'live_pane' }) {
+// Pure read-only probe so PiP content-area anchoring works even when leftSidebarEntry is disabled.
+export function buildContentBoundsProbeScript() {
+  return `(() => {
+    try {
+      const viaHost = globalThis.__agyComputerUseHost?.getContentScreenBounds?.();
+      if (viaHost && viaHost.width >= 300 && viaHost.height >= 180) return viaHost;
+      if (document.visibilityState === 'hidden') return null;
+      const candidates = [
+        ...document.querySelectorAll('div.flex-1.min-w-0.h-full'),
+        ...document.querySelectorAll('main'),
+      ];
+      let best = null;
+      let bestArea = 0;
+      for (const el of candidates) {
+        if (!el || el.closest('[data-agy-cu-root]')) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width < 320 || r.height < 240) continue;
+        const area = r.width * r.height;
+        if (area > bestArea) {
+          bestArea = area;
+          best = el;
+        }
+      }
+      if (!best) return null;
+      const r = best.getBoundingClientRect();
+      const chromeTop = Math.max(0, Math.round((window.outerHeight || 0) - (window.innerHeight || 0)));
+      const chromeLeft = Math.max(0, Math.round(((window.outerWidth || 0) - (window.innerWidth || 0)) / 2));
+      const topInset = r.top < 36 ? Math.max(0, Math.round(40 - r.top)) : 0;
+      const width = Math.round(r.width);
+      const height = Math.round(r.height - topInset);
+      if (width < 300 || height < 180) return null;
+      return {
+        x: Math.round((window.screenX || 0) + chromeLeft + r.left),
+        y: Math.round((window.screenY || 0) + chromeTop + r.top + topInset),
+        width,
+        height,
+        focused: typeof document.hasFocus === 'function' ? document.hasFocus() : false,
+        visible: document.visibilityState === 'visible',
+      };
+    } catch {
+      return null;
+    }
+  })();`;
+}
+
+export function buildHostClientScript({
+  port,
+  token,
+  version,
+  pluginId = 'agy-computer-use',
+  sidecarId = 'live_pane',
+  displayName = 'AGY Computer Use',
+}) {
   const cfg = JSON.stringify({
     rev: HOST_SCRIPT_REV,
     port: Number(port),
@@ -14,6 +66,7 @@ export function buildHostClientScript({ port, token, version, pluginId = 'agy-co
     version: String(version || '0.1.0'),
     pluginId: String(pluginId),
     sidecarId: String(sidecarId),
+    displayName: String(displayName),
     iconSvg: COMPACT_ICON_SVG,
   });
 
@@ -353,16 +406,171 @@ export function buildHostClientScript({ port, token, version, pluginId = 'agy-co
       }
     }
 
+    function getContentScreenBounds() {
+      if (document.visibilityState === 'hidden') return null;
+      const host = findMainContentHost();
+      if (!host) return null;
+      const r = host.getBoundingClientRect();
+      if (r.width < 300 || r.height < 220) return null;
+      const chromeTop = Math.max(0, Math.round((window.outerHeight || 0) - (window.innerHeight || 0)));
+      const chromeLeft = Math.max(0, Math.round(((window.outerWidth || 0) - (window.innerWidth || 0)) / 2));
+      const topInset = r.top < 36 ? Math.max(0, Math.round(40 - r.top)) : 0;
+      const width = Math.round(r.width);
+      const height = Math.round(r.height - topInset);
+      if (width < 300 || height < 180) return null;
+      return {
+        x: Math.round((window.screenX || 0) + chromeLeft + r.left),
+        y: Math.round((window.screenY || 0) + chromeTop + r.top + topInset),
+        width,
+        height,
+        focused: typeof document.hasFocus === 'function' ? document.hasFocus() : false,
+        visible: document.visibilityState === 'visible',
+      };
+    }
+
+    function waitForDom(predicate, timeoutMs = 800, intervalMs = 40) {
+      return new Promise((resolve) => {
+        const initial = predicate();
+        if (initial) {
+          resolve(initial);
+          return;
+        }
+        const deadline = Date.now() + timeoutMs;
+        const timer = setInterval(() => {
+          const hit = predicate();
+          if (hit || Date.now() >= deadline) {
+            clearInterval(timer);
+            resolve(hit || null);
+          }
+        }, intervalMs);
+      });
+    }
+
+    function isLivePaneIframeVisible() {
+      const frames = document.querySelectorAll('iframe');
+      for (const f of frames) {
+        const src = String(f.getAttribute('src') || '');
+        if (!src.includes(CFG.pluginId + '--' + CFG.sidecarId)) continue;
+        if (src.includes('/settings')) continue;
+        const r = f.getBoundingClientRect();
+        if (r.width > 120 && r.height > 120) return true;
+      }
+      return false;
+    }
+
+    function findOpenLivePaneTabButton() {
+      const targetName = String(CFG.displayName || 'AGY Computer Use').trim().toLowerCase();
+      const btns = document.querySelectorAll('button, [role="tab"]');
+      for (const btn of btns) {
+        if (btn.closest('[data-agy-cu-root]')) continue;
+        const r = btn.getBoundingClientRect();
+        if (r.width < 12 || r.height < 12 || r.top < 0 || r.top > 52) continue;
+        if (r.left < window.innerWidth * 0.35) continue;
+        const title = String(btn.getAttribute('title') || btn.getAttribute('aria-label') || '').trim().toLowerCase();
+        const text = String(btn.textContent || '').trim().toLowerCase();
+        if (title.startsWith('close ') || title.includes('关闭')) continue;
+        if (title === targetName || text === targetName) return btn;
+      }
+      return null;
+    }
+
+    function findPluginSubmenuItem() {
+      const targetName = String(CFG.displayName || 'AGY Computer Use').trim().toLowerCase();
+      const items = document.querySelectorAll('[data-testid="plugins-submenu-item"], [role="menuitem"]');
+      for (const el of items) {
+        if (el.closest('[data-agy-cu-root]')) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width < 12 || r.height < 12 || r.left < window.innerWidth * 0.35) continue;
+        const title = String(el.getAttribute('title') || el.getAttribute('aria-label') || '').trim().toLowerCase();
+        const text = String(el.textContent || '').trim().toLowerCase();
+        if (title.startsWith('close ') || title.includes('关闭')) continue;
+        if (text.includes(targetName) || text.includes('computer use') || title.includes(targetName)) {
+          return el;
+        }
+      }
+      return null;
+    }
+
+    async function openAuxLivePane() {
+      const toggleBtn = document.querySelector('[data-testid="toggle-aux-sidebar"]');
+      if (!toggleBtn) {
+        return { opened: false, reason: 'no_aux_sidebar' };
+      }
+
+      const isCollapsed =
+        toggleBtn.getAttribute('aria-expanded') === 'false' ||
+        toggleBtn.getAttribute('aria-pressed') === 'false';
+      if (isCollapsed) {
+        toggleBtn.click();
+        await waitForDom(
+          () =>
+            toggleBtn.getAttribute('aria-expanded') === 'true' ||
+            toggleBtn.getAttribute('aria-pressed') === 'true' ||
+            isLivePaneIframeVisible() ||
+            Boolean(document.querySelector('[data-testid="side-panel-new-tab-view"], [data-testid="side-panel-new-tab-button"]')),
+          700,
+        );
+      }
+
+      if (isLivePaneIframeVisible()) {
+        pushLangToIframe();
+        return { opened: true, via: 'already_active' };
+      }
+
+      const existingTab = findOpenLivePaneTabButton();
+      if (existingTab) {
+        existingTab.click();
+        const visible = await waitForDom(() => isLivePaneIframeVisible(), 700);
+        if (visible) {
+          pushLangToIframe();
+          return { opened: true, via: 'existing_tab' };
+        }
+      }
+
+      let extCard = document.querySelector('[data-testid="new-tab-card-extensions"]');
+      if (!extCard || extCard.getBoundingClientRect().width < 10) {
+        const newTabBtn = document.querySelector('[data-testid="side-panel-new-tab-button"]');
+        if (newTabBtn) {
+          newTabBtn.click();
+          extCard = await waitForDom(() => {
+            const el = document.querySelector('[data-testid="new-tab-card-extensions"]');
+            return el && el.getBoundingClientRect().width > 10 ? el : null;
+          }, 700);
+        }
+      }
+
+      if (extCard) {
+        extCard.click();
+        const cuItem = await waitForDom(() => findPluginSubmenuItem(), 700);
+        if (cuItem) {
+          cuItem.click();
+          const visible = await waitForDom(() => isLivePaneIframeVisible(), 900);
+          if (visible) {
+            pushLangToIframe();
+            return { opened: true, via: 'plugins_submenu' };
+          }
+        }
+      }
+
+      const finalVisible = isLivePaneIframeVisible();
+      if (finalVisible) pushLangToIframe();
+      return { opened: finalVisible, via: 'panel_toggled' };
+    }
+
     function onWindowMessage(ev) {
       if (!ev.data || typeof ev.data !== 'object') return;
       if (ev.data.type === 'agy-cu-close-settings') {
         closeSettings();
       } else if (ev.data.type === 'agy-cu-open-aux-pane') {
-        closeSettings();
         const toggleBtn = document.querySelector('[data-testid="toggle-aux-sidebar"]');
-        if (toggleBtn && toggleBtn.getAttribute('aria-pressed') === 'false') {
-          toggleBtn.click();
+        if (!toggleBtn) {
+          try {
+            ev.source?.postMessage({ type: 'agy-cu-open-aux-result', opened: false, reason: 'no_aux_sidebar' }, '*');
+          } catch {}
+          return;
         }
+        closeSettings();
+        void openAuxLivePane();
       }
     }
 
@@ -415,6 +623,8 @@ export function buildHostClientScript({ port, token, version, pluginId = 'agy-co
       ensureMounted: ensureNavMounted,
       openSettings,
       closeSettings,
+      openAuxPane: openAuxLivePane,
+      getContentScreenBounds,
       dispose() {
         if (disposed) return;
         disposed = true;

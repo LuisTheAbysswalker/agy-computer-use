@@ -101,7 +101,7 @@
       'pip.card.sub': '独立于侧边栏的原生置顶浮窗；支持跨桌面空间显示、自适应目标横竖比例、单击拖拽与双击放大。',
       'pip.auto.long_desc': '当 Agent 调用桌面工具时自动弹出，并在任务空闲后淡出收起（手动点 ✕ 关闭不会在本次任务反复打扰）。',
       'pip.corner.title': '默认停靠角落',
-      'pip.corner.desc': '弹出时的默认屏幕位置；手动拖动小窗后会记住当前位置，切换角落立即平滑归位。',
+      'pip.corner.desc': '默认锚定在 Antigravity 主内容区对应角落（不遮挡左侧栏）；手动拖动后会记住位置，切换角落立即平滑归位。',
       'pip.corner.top-left': '左上角（推荐）',
       'pip.corner.top-right': '右上角',
       'pip.corner.bottom-left': '左下角',
@@ -224,6 +224,7 @@
       'toast.pip_size_updated': '已更新 PiP 小窗尺寸',
       'toast.lang_updated': '界面语言已切换',
       'toast.switched_aux': '已切换回对话并打开右侧栏',
+      'toast.aux_unavailable': '当前页面没有右侧小窗，请先进入对话页面',
 
       // Aux Pane & Standalone Viewer
       'aux.pip_btn': '悬浮 PiP',
@@ -410,8 +411,8 @@
       'pip.card.title': 'Floating PiP Behavior',
       'pip.card.sub': 'Native macOS floating window across all Spaces; adapts to target aspect ratio with drag & animated expand.',
       'pip.auto.long_desc': 'Pops up automatically on agent desktop calls and fades out when idle (closing with ✕ suppresses re-popping for the current run).',
-      'pip.corner.title': 'Default Screen Corner',
-      'pip.corner.desc': 'Initial corner when popping up; manually dragging remembers position until you change corners.',
+      'pip.corner.title': 'Default Anchor Corner',
+      'pip.corner.desc': 'Anchors inside Antigravity\'s main content area (clear of the left sidebar); remembers dragged position until you change corners.',
       'pip.corner.top-left': 'Top Left (Recommended)',
       'pip.corner.top-right': 'Top Right',
       'pip.corner.bottom-left': 'Bottom Left',
@@ -534,6 +535,7 @@
       'toast.pip_size_updated': 'PiP size updated',
       'toast.lang_updated': 'Language updated',
       'toast.switched_aux': 'Returned to chat and opened side pane',
+      'toast.aux_unavailable': 'Right side pane is only available inside a conversation',
 
       // Aux Pane & Standalone Viewer
       'aux.pip_btn': 'Float PiP',

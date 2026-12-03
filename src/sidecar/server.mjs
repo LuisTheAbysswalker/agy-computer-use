@@ -129,6 +129,10 @@ export async function createLivePaneServer(options = {}) {
           }),
           settingsStore,
           discovery,
+          getAnchorBounds: () =>
+            hostInjector && typeof hostInjector.getHostContentBounds === 'function'
+              ? hostInjector.getHostContentBounds()
+              : Promise.resolve(null),
           fallbackLauncher: popoutLauncher,
         })
       : null);

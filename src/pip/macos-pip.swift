@@ -16,6 +16,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     private var expanded: Bool = false
     private var compactSize: NSSize = NSSize(width: 360, height: 240)
     private var lastCorner: String = "top-left"
+    private var lastAnchorRect: NSRect? = nil
     private var savedCompactOrigin: NSPoint? = nil
     private var userHasDragged: Bool = false
     private var isProgrammaticMove: Bool = false
@@ -101,11 +102,55 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         return NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
     }
 
-    private func computeFrame(size: NSSize, corner: String) -> NSRect {
-        let vis = activeScreenFrame()
-        let margin: CGFloat = 18
-        let w = min(size.width, vis.width - margin * 2)
-        let h = min(size.height, vis.height - margin * 2)
+    private func screenVisibleFrame(for rect: NSRect) -> NSRect {
+        let center = NSPoint(x: rect.midX, y: rect.midY)
+        for screen in NSScreen.screens {
+            if screen.frame.contains(center) {
+                return screen.visibleFrame
+            }
+        }
+        var bestScreen: NSScreen? = nil
+        var bestArea: CGFloat = 0
+        for screen in NSScreen.screens {
+            let inter = rect.intersection(screen.frame)
+            if !inter.isNull {
+                let area = inter.width * inter.height
+                if area > bestArea {
+                    bestArea = area
+                    bestScreen = screen
+                }
+            }
+        }
+        return bestScreen?.visibleFrame ?? activeScreenFrame()
+    }
+
+    private func parseAnchorRect(_ raw: Any?) -> NSRect? {
+        guard let dict = raw as? [String: Any],
+              let ax = (dict["x"] as? NSNumber)?.doubleValue,
+              let ay = (dict["y"] as? NSNumber)?.doubleValue,
+              let aw = (dict["width"] as? NSNumber)?.doubleValue,
+              let ah = (dict["height"] as? NSNumber)?.doubleValue,
+              aw >= 260, ah >= 180 else {
+            return nil
+        }
+        // Convert global Quartz top-left coordinates (Chromium/Electron screenX/screenY) to AppKit bottom-left coordinates.
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? activeScreenFrame().maxY
+        let appKitRect = NSRect(x: ax, y: primaryHeight - (ay + ah), width: aw, height: ah)
+        let screenVis = screenVisibleFrame(for: appKitRect)
+        let clamped = appKitRect.intersection(screenVis)
+        guard !clamped.isNull, clamped.width >= 260, clamped.height >= 180 else {
+            return nil
+        }
+        return clamped
+    }
+
+    private func computeFrame(size: NSSize, corner: String, anchorRect: NSRect? = nil) -> NSRect {
+        let vis = anchorRect ?? activeScreenFrame()
+        let margin: CGFloat = anchorRect != nil ? 16 : 18
+        let maxW = max(200, vis.width - margin * 2)
+        let maxH = max(150, vis.height - margin * 2)
+        let w = min(size.width, maxW)
+        let h = min(size.height, maxH)
         let x: CGFloat
         let y: CGFloat
         switch corner {
@@ -126,10 +171,10 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     }
 
     private func clampFrame(_ rect: NSRect) -> NSRect {
-        let vis = activeScreenFrame()
+        let vis = screenVisibleFrame(for: rect)
         let margin: CGFloat = 12
-        let w = min(rect.width, vis.width - margin * 2)
-        let h = min(rect.height, vis.height - margin * 2)
+        let w = min(rect.width, max(200, vis.width - margin * 2))
+        let h = min(rect.height, max(150, vis.height - margin * 2))
         let x = max(vis.minX + margin, min(vis.maxX - w - margin, rect.origin.x))
         let y = max(vis.minY + margin, min(vis.maxY - h - margin, rect.origin.y))
         return NSRect(x: round(x), y: round(y), width: round(w), height: round(h))
@@ -147,6 +192,9 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
                     savedCompactOrigin = nil
                 }
             }
+            if msg.keys.contains("anchorRect") {
+                lastAnchorRect = parseAnchorRect(msg["anchorRect"])
+            }
             if let w = msg["width"] as? Double, let h = msg["height"] as? Double, w >= 180, h >= 140 {
                 compactSize = NSSize(width: w, height: h)
             }
@@ -159,7 +207,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
                 if userHasDragged, let orig = savedCompactOrigin {
                     targetFrame = clampFrame(NSRect(origin: orig, size: compactSize))
                 } else {
-                    targetFrame = computeFrame(size: compactSize, corner: lastCorner)
+                    targetFrame = computeFrame(size: compactSize, corner: lastCorner, anchorRect: lastAnchorRect)
                 }
                 if panel.isVisible {
                     isProgrammaticMove = true
@@ -206,7 +254,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     private func setExpanded(_ want: Bool) {
         if want == expanded { return }
         expanded = want
-        let vis = activeScreenFrame()
+        let vis = lastAnchorRect.map { screenVisibleFrame(for: $0) } ?? screenVisibleFrame(for: panel.frame)
         let targetFrame: NSRect
         if expanded {
             if !userHasDragged {
@@ -223,14 +271,17 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             }
             w = max(560, min(maxW, w))
             h = max(400, min(maxH, h))
-            let cx = vis.midX - w / 2
-            let cy = vis.midY - h / 2
+            let centerBox = (lastAnchorRect != nil && lastAnchorRect!.width >= w + 24 && lastAnchorRect!.height >= h + 24)
+                ? lastAnchorRect!
+                : vis
+            let cx = centerBox.midX - w / 2
+            let cy = centerBox.midY - h / 2
             targetFrame = clampFrame(NSRect(x: cx, y: cy, width: w, height: h))
         } else {
             if let orig = savedCompactOrigin {
                 targetFrame = clampFrame(NSRect(origin: orig, size: compactSize))
             } else {
-                targetFrame = computeFrame(size: compactSize, corner: lastCorner)
+                targetFrame = computeFrame(size: compactSize, corner: lastCorner, anchorRect: lastAnchorRect)
             }
         }
         isProgrammaticMove = true

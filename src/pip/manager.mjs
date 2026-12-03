@@ -83,6 +83,7 @@ export function createPipManager({
   getServerInfo,
   settingsStore,
   discovery = null,
+  getAnchorBounds = null,
   platform = process.platform,
   dataDir = resolvePluginDataDir(),
   ensureBinary = ensureMacPipBinary,
@@ -223,6 +224,33 @@ export function createPipManager({
     }
   }
 
+  async function resolveAnchorBounds() {
+    if (typeof getAnchorBounds !== 'function') return null;
+    try {
+      const rect = await getAnchorBounds();
+      if (
+        rect &&
+        typeof rect === 'object' &&
+        Number.isFinite(rect.x) &&
+        Number.isFinite(rect.y) &&
+        Number.isFinite(rect.width) &&
+        Number.isFinite(rect.height) &&
+        rect.width >= 260 &&
+        rect.height >= 180
+      ) {
+        return {
+          x: Math.round(rect.x),
+          y: Math.round(rect.y),
+          width: Math.round(rect.width),
+          height: Math.round(rect.height),
+        };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
   async function show({ pid = null, windowId = null, appName = '', manual = false } = {}) {
     if (destroyed) return { shown: false, reason: 'destroyed' };
     const s = settingsStore.get();
@@ -239,7 +267,10 @@ export function createPipManager({
     if (!url) return { shown: false, reason: 'server_not_ready' };
 
     if (platform === 'darwin' && ensureHelperProcess()) {
-      const bounds = await resolveTargetBounds(activeTarget);
+      const [bounds, anchorRect] = await Promise.all([
+        resolveTargetBounds(activeTarget),
+        resolveAnchorBounds(),
+      ]);
       const dims = computePipDimensions(s.pipSize, bounds);
       sendHelper({
         cmd: 'show',
@@ -247,9 +278,10 @@ export function createPipManager({
         corner: s.pipCorner,
         width: dims.width,
         height: dims.height,
+        anchorRect,
       });
       visible = true;
-      return { shown: true, mode: 'native-nspanel', dims };
+      return { shown: true, mode: 'native-nspanel', dims, anchorRect };
     }
 
     if (manual && typeof fallbackLauncher === 'function') {
