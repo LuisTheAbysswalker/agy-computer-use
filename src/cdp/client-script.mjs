@@ -1,26 +1,14 @@
 // Self-contained, namespaced DOM script injected into Antigravity's Hub renderer via CDP (`src/cdp/client-script.mjs`).
 // Zero React/router private-symbol monkey-patching — coexists cleanly with agy-powertools and host upgrades.
 
-const COMPACT_ICON_SVG = `<svg viewBox="0 0 128 128" fill="none" style="width:16px;height:16px;flex-shrink:0;border-radius:4px;display:block">
-  <defs>
-    <linearGradient id="cu-nav-bg" x1="12" y1="12" x2="116" y2="116" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#E4ECFC"/>
-      <stop offset="55%" stop-color="#F8FAFD"/>
-      <stop offset="100%" stop-color="#F1DCE9"/>
-    </linearGradient>
-    <linearGradient id="cu-nav-cur" x1="34" y1="30" x2="94" y2="92" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FBBC04"/>
-      <stop offset="32%" stop-color="#EA4335"/>
-      <stop offset="68%" stop-color="#2979FF"/>
-      <stop offset="100%" stop-color="#34A853"/>
-    </linearGradient>
-  </defs>
-  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#cu-nav-bg)" stroke="#CBD5E1" stroke-width="5"/>
-  <path d="M46 31 C39 28 32 34 34 42 L48 92 C50 99 61 99 62 91 L63 79 C64 69 72 63 81 66 L87 68 C95 70 100 61 94 56 L46 31 Z" fill="url(#cu-nav-cur)"/>
-</svg>`;
+const HOST_SCRIPT_REV = 2;
+
+// Monochrome Material-Symbols-style 16x16 desktop + pointer icon matching Antigravity's native sidebar aesthetic.
+const COMPACT_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true" style="flex-shrink:0"><path d="M340-140v-60h110v-80H180q-33 0-56.5-23.5T100-360v-380q0-33 23.5-56.5T180-820h600q33 0 56.5 23.5T860-740v380q0 33-23.5 56.5T780-280H510v80h110v60H340ZM180-340h600q8 0 14-6t6-14v-380q0-8-6-14t-14-6H180q-8 0-14 6t-6 14v380q0 8 6 14t14 6Zm210-310 215 112-86 24-28 86-101-222Z"/></svg>`;
 
 export function buildHostClientScript({ port, token, version, pluginId = 'agy-computer-use', sidecarId = 'live_pane' }) {
   const cfg = JSON.stringify({
+    rev: HOST_SCRIPT_REV,
     port: Number(port),
     token: String(token || ''),
     version: String(version || '0.1.0'),
@@ -32,9 +20,9 @@ export function buildHostClientScript({ port, token, version, pluginId = 'agy-co
   return `(() => {
     const CFG = ${cfg};
     const prev = globalThis.__agyComputerUseHost;
-    if (prev && prev.version === CFG.version && prev.port === CFG.port && prev.token === CFG.token && prev.isAlive?.()) {
+    if (prev && prev.rev === CFG.rev && prev.version === CFG.version && prev.port === CFG.port && prev.token === CFG.token && prev.isAlive?.()) {
       prev.ensureMounted?.();
-      return { status: 'already_mounted', version: CFG.version };
+      return { status: 'already_mounted', version: CFG.version, rev: CFG.rev };
     }
     try { prev?.dispose?.(); } catch {}
 
@@ -111,9 +99,11 @@ export function buildHostClientScript({ port, token, version, pluginId = 'agy-co
       const customLink = document.querySelector('a[href="/customizations"]');
       if (!customLink || !customLink.parentElement) return null;
       const container = customLink.parentElement;
+      const ptRunning = container.querySelector('[data-agy-powertools-root="sidebar-running-group"]');
       const ptNode = container.querySelector('[data-agy-powertools-root="management"]');
       const ptLink = container.querySelector('a[href="/powertools"]');
-      const afterNode = ptNode || (ptLink ? (ptLink.closest('span') || ptLink) : customLink);
+      // Anchor after Powertools' running group (if mounted) or Powertools management so we never fight Powertools' insertBefore order.
+      const afterNode = ptRunning || ptNode || (ptLink ? (ptLink.closest('span') || ptLink) : customLink);
       return { container, afterNode };
     }
 
@@ -137,11 +127,21 @@ export function buildHostClientScript({ port, token, version, pluginId = 'agy-co
       return best;
     }
 
+    function isOverlayActuallyVisible() {
+      return Boolean(
+        overlayOpen &&
+        overlayEl &&
+        overlayEl.isConnected &&
+        overlayEl.style.display !== 'none'
+      );
+    }
+
     function updateNavButtonState() {
       if (!navBtn) return;
-      navBtn.setAttribute('aria-current', overlayOpen ? 'page' : 'false');
-      navBtn.style.background = overlayOpen ? 'var(--sidebar-accent, rgba(148,163,184,0.16))' : '';
-      navBtn.style.color = overlayOpen ? 'var(--sidebar-accent-foreground, var(--foreground))' : '';
+      const active = isOverlayActuallyVisible();
+      navBtn.setAttribute('aria-current', active ? 'page' : 'false');
+      navBtn.style.background = active ? 'var(--sidebar-muted, rgba(148,163,184,0.16))' : '';
+      navBtn.style.color = active ? 'var(--foreground)' : '';
       const rect = navBtn.getBoundingClientRect();
       const labelEl = navBtn.querySelector('[data-agy-cu-label]');
       if (labelEl) {
@@ -156,10 +156,8 @@ export function buildHostClientScript({ port, token, version, pluginId = 'agy-co
       const anchor = findSidebarAnchor();
       if (!anchor) return false;
 
+      // Once mounted inside the sidebar container, never detach/re-insert on mutation ticks so clicks are never cancelled.
       if (navWrap && navWrap.isConnected && navWrap.parentElement === anchor.container) {
-        if (anchor.afterNode && anchor.afterNode.nextElementSibling !== navWrap) {
-          anchor.afterNode.insertAdjacentElement('afterend', navWrap);
-        }
         updateNavButtonState();
         return true;
       }
@@ -176,12 +174,12 @@ export function buildHostClientScript({ port, token, version, pluginId = 'agy-co
       navBtn.dataset.agyCuNav = 'settings';
       navBtn.title = 'AGY Computer Use 设置与诊断';
       navBtn.className =
-        'flex w-full items-center justify-start h-8 min-w-0 gap-1.5 px-2 py-1 rounded-lg text-secondary-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground transition-colors cursor-pointer text-[13px] font-medium border-0 bg-transparent';
+        'flex w-full items-center justify-start h-8 min-w-0 gap-1.5 px-2 py-1 rounded-lg text-secondary-foreground hover:bg-sidebar-muted hover:text-foreground transition-colors duration-150 cursor-pointer border-0 bg-transparent';
       navBtn.innerHTML = CFG.iconSvg + '<span data-agy-cu-label="1" class="truncate">Computer Use</span>';
       navBtn.addEventListener('click', (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
-        if (overlayOpen) closeSettings();
+        if (isOverlayActuallyVisible()) closeSettings();
         else openSettings();
       });
 
@@ -197,12 +195,15 @@ export function buildHostClientScript({ port, token, version, pluginId = 'agy-co
 
     function openSettings() {
       if (disposed) return false;
+      lastPath = location.pathname + location.search;
       ensureNavMounted();
       const host = findMainContentHost();
       if (!host) return false;
 
       if (overlayEl && overlayEl.isConnected && mainHostEl === host) {
         overlayEl.style.display = 'flex';
+        overlayEl.style.visibility = 'visible';
+        overlayEl.style.opacity = '1';
         overlayOpen = true;
         updateNavButtonState();
         pushThemeToIframe();
@@ -222,7 +223,7 @@ export function buildHostClientScript({ port, token, version, pluginId = 'agy-co
       overlayEl = document.createElement('div');
       overlayEl.dataset.agyCuRoot = OVERLAY_ATTR;
       overlayEl.style.cssText =
-        'position:absolute;left:0;right:0;bottom:0;top:' + topInset + 'px;z-index:35;background:var(--background,#111319);display:flex;flex-direction:column;overflow:hidden;';
+        'position:absolute;left:0;right:0;bottom:0;top:' + topInset + 'px;z-index:45;background:var(--background,#111319);display:flex;flex-direction:column;overflow:hidden;';
 
       iframeEl = document.createElement('iframe');
       iframeEl.dataset.agyCuFrame = 'settings';
@@ -326,12 +327,13 @@ export function buildHostClientScript({ port, token, version, pluginId = 'agy-co
     const mountedNow = ensureNavMounted();
 
     globalThis.__agyComputerUseHost = {
+      rev: CFG.rev,
       version: CFG.version,
       port: CFG.port,
       token: CFG.token,
       isAlive: () => !disposed,
       isMounted: () => Boolean(navWrap && navWrap.isConnected),
-      isOpen: () => overlayOpen,
+      isOpen: () => isOverlayActuallyVisible(),
       ensureMounted: ensureNavMounted,
       openSettings,
       closeSettings,
@@ -347,12 +349,12 @@ export function buildHostClientScript({ port, token, version, pluginId = 'agy-co
         window.removeEventListener('message', onWindowMessage);
         closeSettings({ destroy: true });
         document.querySelectorAll('[data-agy-cu-root]').forEach((n) => n.remove());
-        if (globalThis.__agyComputerUseHost?.version === CFG.version) {
+        if (globalThis.__agyComputerUseHost?.rev === CFG.rev && globalThis.__agyComputerUseHost?.port === CFG.port) {
           delete globalThis.__agyComputerUseHost;
         }
       },
     };
 
-    return { status: mountedNow ? 'mounted' : 'waiting_sidebar', version: CFG.version };
+    return { status: mountedNow ? 'mounted' : 'waiting_sidebar', version: CFG.version, rev: CFG.rev };
   })();`;
 }
