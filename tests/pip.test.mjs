@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PassThrough } from 'node:stream';
+import vm from 'node:vm';
 import { createMcpFilterProxy } from '../src/mcp/proxy.mjs';
 import { computePipDimensions, createPipManager, matchWindowByTarget } from '../src/pip/manager.mjs';
 import {
@@ -1328,4 +1329,357 @@ test('createPipManager records bounded activity timeline, pairs durations, suppo
     if (srv) await srv.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('macos-pip.swift guards resize mutations behind throttle gate and resets pause only on hidePanel/re-show', () => {
+  const swiftSrc = readFileSync(join(REPO_ROOT, 'src/pip/macos-pip.swift'), 'utf8');
+
+  // 1. Resize throttle must NOT mutate sourceWindowSize / sourceScaleFactor before the >= 0.35 gate
+  const resizeStart = swiftSrc.indexOf('// Live target window resize');
+  const autoFpsStart = swiftSrc.indexOf('if self.autoFpsMode && uptime - self.lastLowPowerCheckAt');
+  assert.ok(resizeStart > 0 && autoFpsStart > resizeStart, 'Expected resize tracking block in macos-pip.swift');
+  const resizeBlock = swiftSrc.slice(resizeStart, autoFpsStart);
+  const gateIdx = resizeBlock.indexOf('if needsReconfig && uptime - self.lastResizeReconfigAt >= 0.35');
+  assert.ok(gateIdx > 0, 'Expected 0.35s resize throttle gate');
+  const beforeGate = resizeBlock.slice(0, gateIdx);
+  const afterGate = resizeBlock.slice(gateIdx);
+  assert.equal(
+    beforeGate.includes('self.sourceWindowSize ='),
+    false,
+    'sourceWindowSize must NOT be mutated before the 0.35s throttle gate',
+  );
+  assert.equal(
+    beforeGate.includes('self.sourceScaleFactor ='),
+    false,
+    'sourceScaleFactor must NOT be mutated before the 0.35s throttle gate',
+  );
+  assert.ok(afterGate.includes('self.sourceWindowSize ='), 'sourceWindowSize must update inside the throttle gate');
+  assert.ok(afterGate.includes('self.sourceScaleFactor ='), 'sourceScaleFactor must update inside the throttle gate');
+  assert.ok(afterGate.includes('pendingResizeWork'), 'throttled resize should schedule trailing reconfigure');
+
+  // 2. hidePanel must reset native pause and pass paused: false in BOTH invisible & animated branches
+  const hideStart = swiftSrc.indexOf('private func hidePanel(userInitiated: Bool)');
+  const hideEnd = swiftSrc.indexOf('func userContentController(', hideStart);
+  assert.ok(hideStart > 0 && hideEnd > hideStart);
+  const hideBlock = swiftSrc.slice(hideStart, hideEnd);
+  assert.ok(hideBlock.includes('setNativePaused(false)'), 'hidePanel must call setNativePaused(false)');
+  const pausedSyncMatches = hideBlock.match(/paused:\s*false/g) || [];
+  assert.ok(
+    pausedSyncMatches.length >= 2,
+    `hidePanel must pass paused: false in both invisible and animated completion paths (found ${pausedSyncMatches.length})`,
+  );
+
+  // 3. syncHostActivationVisibility must NOT reset pause during brief host app switches
+  const hostVisStart = swiftSrc.indexOf('private func syncHostActivationVisibility()');
+  const hostVisEnd = swiftSrc.indexOf('func applicationDidFinishLaunching(', hostVisStart);
+  assert.ok(hostVisStart > 0 && hostVisEnd > hostVisStart);
+  const hostVisBlock = swiftSrc.slice(hostVisStart, hostVisEnd);
+  assert.equal(
+    hostVisBlock.includes('setNativePaused(false)'),
+    false,
+    'syncHostActivationVisibility must not reset native pause on brief app-switch',
+  );
+  assert.equal(
+    hostVisBlock.includes('paused: false'),
+    false,
+    'syncHostActivationVisibility must not clear JS paused state on brief app-switch',
+  );
+});
+
+function createPipJsSandbox({ platform = 'darwin', fetchImpl, clipboardWriteImpl = null, nativeHost = null } = {}) {
+  const elements = new Map();
+  const makeClassList = () => {
+    const set = new Set();
+    return {
+      add(...cls) {
+        for (const c of cls) set.add(c);
+      },
+      remove(...cls) {
+        for (const c of cls) set.delete(c);
+      },
+      toggle(c, force) {
+        if (force === undefined) {
+          if (set.has(c)) {
+            set.delete(c);
+            return false;
+          }
+          set.add(c);
+          return true;
+        }
+        if (force) set.add(c);
+        else set.delete(c);
+        return Boolean(force);
+      },
+      contains(c) {
+        return set.has(c);
+      },
+    };
+  };
+  const makeEl = (id) => {
+    const listeners = new Map();
+    const obj = {
+      id,
+      className: '',
+      classList: makeClassList(),
+      dataset: {},
+      textContent: '',
+      innerHTML: '',
+      width: 0,
+      height: 0,
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      dispatch(type, ev = {}) {
+        const event = { stopPropagation() {}, preventDefault() {}, ...ev };
+        for (const fn of listeners.get(type) || []) fn(event);
+      },
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 276, height: 184 }),
+      getContext: () => null,
+      toBlob: (cb) => cb(null),
+      closest: () => null,
+    };
+    elements.set(id, obj);
+    return obj;
+  };
+
+  for (const id of [
+    'pip-shell',
+    'pip-viewport',
+    'pip-canvas',
+    'pip-empty',
+    'pip-empty-text',
+    'pip-dot',
+    'pip-label',
+    'pip-hint',
+    'pip-meta',
+    'pip-zoom-badge',
+    'pip-toast',
+    'pip-unlock-gpu',
+    'pip-pin',
+    'pip-snap',
+    'pip-expand',
+    'pip-expand-glyph',
+    'pip-pause',
+    'pip-pause-glyph',
+    'pip-stop',
+    'pip-stop-glyph',
+    'pip-close',
+    'pip-resize-grip',
+  ]) {
+    makeEl(id);
+  }
+
+  const timers = [];
+  const docEl = { classList: makeClassList(), lang: 'en' };
+  const sandbox = {
+    URL,
+    URLSearchParams,
+    Headers,
+    AbortController,
+    Blob,
+    performance,
+    Date,
+    Math,
+    Number,
+    Boolean,
+    String,
+    Object,
+    Array,
+    Promise,
+    Error,
+    setTimeout(fn, ms) {
+      const handle = { fn, ms, cleared: false };
+      timers.push(handle);
+      return handle;
+    },
+    clearTimeout(handle) {
+      if (handle) handle.cleared = true;
+    },
+    setInterval: () => ({ cleared: false }),
+    clearInterval: () => {},
+    requestAnimationFrame: () => 0,
+    Element: function Element() {},
+    ClipboardItem: function ClipboardItem(items) {
+      this.items = items;
+    },
+    fetch: fetchImpl,
+    navigator: {
+      language: 'en-US',
+      clipboard: clipboardWriteImpl ? { write: clipboardWriteImpl } : {},
+    },
+    location: { href: 'http://127.0.0.1:47321/pip?token=test-tok', search: '?token=test-tok' },
+    history: { replaceState() {} },
+    devicePixelRatio: 2,
+    __AGY_CU_BOOT__: {
+      platform,
+      token: 'test-tok',
+      initialPid: 42,
+      initialWindowId: 99,
+    },
+    document: {
+      documentElement: docEl,
+      getElementById: (id) => elements.get(id) || null,
+      querySelectorAll: () => [],
+    },
+    addEventListener() {},
+    close() {},
+  };
+  if (nativeHost) {
+    sandbox.webkit = { messageHandlers: { pipHost: nativeHost } };
+  }
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+
+  const ctx = vm.createContext(sandbox);
+  for (const rel of ['src/sidecar/ui/shared.js', 'src/sidecar/ui/i18n.js', 'src/sidecar/ui/pip.js']) {
+    vm.runInContext(readFileSync(join(REPO_ROOT, rel), 'utf8'), ctx, { filename: rel });
+  }
+  return { sandbox, elements, timers };
+}
+
+test('pip.js synchronizes paused state across hide/re-show and falls back cleanly for cross-platform clipboard copy', async () => {
+  // Part 1: Pause toggle + __agyPipSync({ hidden: true, paused: false }) + host switch preservation + __agyPipRefresh
+  const nativeMessages = [];
+  const { sandbox: sb1, elements: el1, timers: timers1 } = createPipJsSandbox({
+    platform: 'darwin',
+    nativeHost: { postMessage: (msg) => nativeMessages.push(msg) },
+    fetchImpl: async (url) => {
+      if (String(url).includes('/api/settings')) {
+        return { ok: true, status: 200, json: async () => ({ ok: true, settings: {} }) };
+      }
+      if (String(url).includes('/api/state')) {
+        return { ok: true, status: 200, json: async () => ({ ok: true, pip: {}, windows: [] }) };
+      }
+      return { ok: false, status: 500, json: async () => ({ ok: false }) };
+    },
+  });
+
+  // Pause via user click
+  el1.get('pip-pause').dispatch('click');
+  assert.equal(el1.get('pip-pause').classList.contains('paused'), true);
+  assert.match(el1.get('pip-pause-glyph').innerHTML, /<path d="M4\.6/); // play icon
+  assert.equal(el1.get('pip-dot').className, 'pip-dot paused');
+  assert.equal(el1.get('pip-pause').dataset.tip, 'Resume');
+  assert.deepEqual({ ...nativeMessages[nativeMessages.length - 1] }, { action: 'setPaused', paused: true });
+
+  // Brief host app-switch hide (no paused field) -> must preserve paused state
+  sb1.__agyPipSync({ hidden: true, nativeStream: false });
+  assert.equal(el1.get('pip-pause').classList.contains('paused'), true);
+
+  // Full hidePanel reset (hidden: true, paused: false) -> resets UI cleanly without echoing setPaused or scheduling fetch
+  const msgCountBeforeHide = nativeMessages.length;
+  const timersBeforeHide = timers1.length;
+  sb1.__agyPipSync({ expanded: false, hidden: true, paused: false, nativeStream: false });
+  assert.equal(el1.get('pip-pause').classList.contains('paused'), false);
+  assert.match(el1.get('pip-pause-glyph').innerHTML, /<rect x="4"/); // pause icon
+  assert.equal(el1.get('pip-pause').dataset.tip, 'Pause');
+  assert.equal(nativeMessages.length, msgCountBeforeHide, 'sync from Swift must not echo setPaused back to native host');
+  assert.equal(timers1.length, timersBeforeHide, 'unpausing while hidden must not schedule frame fetch');
+
+  // Re-pause and verify __agyPipRefresh({ paused: false }) also clears paused state
+  el1.get('pip-pause').dispatch('click');
+  assert.equal(el1.get('pip-pause').classList.contains('paused'), true);
+  sb1.__agyPipRefresh({ expanded: false, pinned: false, hidden: false, paused: false, nativeStream: false });
+  assert.equal(el1.get('pip-pause').classList.contains('paused'), false);
+
+  // Part 2: Non-macOS (win32) skips /api/snapshot/copy and copies lossless PNG via /api/frame + browser ClipboardItem
+  const winCalls = [];
+  const winClipboardWrites = [];
+  const { elements: elWin } = createPipJsSandbox({
+    platform: 'win32',
+    clipboardWriteImpl: async (items) => {
+      winClipboardWrites.push(items);
+    },
+    fetchImpl: async (url) => {
+      const s = String(url);
+      winCalls.push(s);
+      if (s.includes('/api/frame')) {
+        return { ok: true, status: 200, blob: async () => new Blob([Uint8Array.from([137, 80, 78, 71])], { type: 'image/png' }) };
+      }
+      if (s.includes('/api/settings')) return { ok: true, status: 200, json: async () => ({ ok: true, settings: {} }) };
+      return { ok: true, status: 200, json: async () => ({ ok: true, pip: {}, windows: [] }) };
+    },
+  });
+
+  elWin.get('pip-snap').dispatch('click');
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(
+    winCalls.some((u) => u.includes('/api/snapshot/copy')),
+    false,
+    'Non-macOS must not hit macOS-only /api/snapshot/copy',
+  );
+  assert.ok(
+    winCalls.some((u) => u.includes('/api/frame?pid=42&window_id=99&dim=1600&format=png&nocache=1')),
+    'Non-macOS must fetch lossless PNG via /api/frame',
+  );
+  assert.equal(winClipboardWrites.length, 1);
+  assert.ok(winClipboardWrites[0][0].items['image/png'] instanceof Blob);
+  assert.equal(elWin.get('pip-toast').textContent, 'Copied PNG to clipboard');
+
+  // Part 3: macOS native /api/snapshot/copy failure falls back cleanly to /api/frame + browser ClipboardItem
+  const macFallbackCalls = [];
+  const macClipboardWrites = [];
+  const { elements: elMacFb } = createPipJsSandbox({
+    platform: 'darwin',
+    clipboardWriteImpl: async (items) => {
+      macClipboardWrites.push(items);
+    },
+    fetchImpl: async (url) => {
+      const s = String(url);
+      macFallbackCalls.push(s);
+      if (s.includes('/api/snapshot/copy')) {
+        return { ok: false, status: 500, json: async () => ({ ok: false, error: 'pbcopy_failed' }) };
+      }
+      if (s.includes('/api/frame')) {
+        return { ok: true, status: 200, blob: async () => new Blob([Uint8Array.from([137, 80, 78, 71])], { type: 'image/png' }) };
+      }
+      if (s.includes('/api/settings')) return { ok: true, status: 200, json: async () => ({ ok: true, settings: {} }) };
+      return { ok: true, status: 200, json: async () => ({ ok: true, pip: {}, windows: [] }) };
+    },
+  });
+
+  elMacFb.get('pip-snap').dispatch('click');
+  await new Promise((r) => setTimeout(r, 25));
+  assert.ok(macFallbackCalls.some((u) => u.includes('/api/snapshot/copy')));
+  assert.ok(macFallbackCalls.some((u) => u.includes('/api/frame?pid=42&window_id=99&dim=1600&format=png&nocache=1')));
+  assert.equal(macClipboardWrites.length, 1);
+  assert.equal(elMacFb.get('pip-toast').textContent, 'Copied PNG to clipboard');
+
+  // Part 4: macOS native /api/snapshot/copy success avoids extra /api/frame request
+  const macNativeCalls = [];
+  const { elements: elMacOk } = createPipJsSandbox({
+    platform: 'darwin',
+    fetchImpl: async (url) => {
+      const s = String(url);
+      macNativeCalls.push(s);
+      if (s.includes('/api/snapshot/copy')) {
+        return { ok: true, status: 200, json: async () => ({ ok: true, copied: true }) };
+      }
+      if (s.includes('/api/settings')) return { ok: true, status: 200, json: async () => ({ ok: true, settings: {} }) };
+      return { ok: true, status: 200, json: async () => ({ ok: true, pip: {}, windows: [] }) };
+    },
+  });
+
+  elMacOk.get('pip-snap').dispatch('click');
+  await new Promise((r) => setTimeout(r, 25));
+  assert.ok(macNativeCalls.some((u) => u.includes('/api/snapshot/copy')));
+  assert.equal(macNativeCalls.some((u) => u.includes('/api/frame')), false);
+  assert.equal(elMacOk.get('pip-toast').textContent, 'Copied PNG to clipboard');
+
+  // Part 5: When both server and browser clipboard fail, displays failure toast cleanly
+  const { elements: elFail } = createPipJsSandbox({
+    platform: 'linux',
+    clipboardWriteImpl: null,
+    fetchImpl: async (url) => {
+      const s = String(url);
+      if (s.includes('/api/frame')) return { ok: false, status: 500 };
+      if (s.includes('/api/settings')) return { ok: true, status: 200, json: async () => ({ ok: true, settings: {} }) };
+      return { ok: true, status: 200, json: async () => ({ ok: true, pip: {}, windows: [] }) };
+    },
+  });
+
+  elFail.get('pip-snap').dispatch('click');
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(elFail.get('pip-toast').textContent, 'Failed to copy PNG');
 });

@@ -96,6 +96,7 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
     private var streamEpoch: Int = 0
     private var lastLowPowerCheckAt: TimeInterval = 0
     private var lastResizeReconfigAt: TimeInterval = 0
+    private var pendingResizeWork: DispatchWorkItem?
     private let outputQueue = DispatchQueue(label: "agy.cu.pip.sck", qos: .userInteractive)
 
     var onStateChange: ((Bool, Int) -> Void)?
@@ -279,6 +280,8 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
         streamEpoch += 1
         stateLock.unlock()
         isStarting = false
+        pendingResizeWork?.cancel()
+        pendingResizeWork = nil
         let prev = stream
         stream = nil
         activeWindowId = 0
@@ -297,6 +300,22 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
 
         if notifyFallback || wasActive {
             onStateChange?(false, 0)
+        }
+    }
+
+    private func reconfigureStreamGeometry(_ stream: SCStream, epoch myEpoch: Int) {
+        let (outW, outH) = computeOutputSize(
+            sourceSize: sourceWindowSize,
+            scaleFactor: sourceScaleFactor,
+            maxEdge: activeMaxEdge
+        )
+        let freshCfg = buildStreamConfiguration(width: outW, height: outH, fps: activeFps)
+        stream.updateConfiguration(freshCfg) { [weak self] updateErr in
+            guard updateErr != nil, let self = self else { return }
+            DispatchQueue.main.async {
+                guard myEpoch == self.readSnapshot().epoch, self.stream === stream else { return }
+                self.stop()
+            }
         }
     }
 
@@ -343,32 +362,59 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
             }
 
             // Live target window resize / display scale tracking: keep SCStream output crisp without distortion.
-            var needsReconfig = false
-            if let liveSize = liveContentSize,
-               (abs(liveSize.width - self.sourceWindowSize.width) > 12 ||
-                abs(liveSize.height - self.sourceWindowSize.height) > 12) {
-                self.sourceWindowSize = liveSize
-                needsReconfig = true
-            }
-            if let sf = liveScale, sf >= 0.5, abs(sf - self.sourceScaleFactor) > 0.1 {
-                self.sourceScaleFactor = sf
-                needsReconfig = true
-            }
+            // Never mutate sourceWindowSize/sourceScaleFactor before passing the throttle gate so continuous drags
+            // always reconfigure to the final dimensions once the throttle window elapses.
+            let sizeChanged: Bool = {
+                guard let liveSize = liveContentSize else { return false }
+                return abs(liveSize.width - self.sourceWindowSize.width) > 12 ||
+                    abs(liveSize.height - self.sourceWindowSize.height) > 12
+            }()
+            let scaleChanged: Bool = {
+                guard let sf = liveScale, sf >= 0.5 else { return false }
+                return abs(sf - self.sourceScaleFactor) > 0.1
+            }()
+            let needsReconfig = sizeChanged || scaleChanged
             if needsReconfig && uptime - self.lastResizeReconfigAt >= 0.35 {
-                self.lastResizeReconfigAt = uptime
-                let (outW, outH) = self.computeOutputSize(
-                    sourceSize: self.sourceWindowSize,
-                    scaleFactor: self.sourceScaleFactor,
-                    maxEdge: self.activeMaxEdge
-                )
-                let freshCfg = self.buildStreamConfiguration(width: outW, height: outH, fps: self.activeFps)
-                stream.updateConfiguration(freshCfg) { [weak self] updateErr in
-                    guard updateErr != nil, let self = self else { return }
-                    DispatchQueue.main.async {
-                        guard myEpoch == self.readSnapshot().epoch, self.stream === stream else { return }
-                        self.stop()
-                    }
+                self.pendingResizeWork?.cancel()
+                self.pendingResizeWork = nil
+                if sizeChanged, let liveSize = liveContentSize {
+                    self.sourceWindowSize = liveSize
                 }
+                if scaleChanged, let sf = liveScale {
+                    self.sourceScaleFactor = sf
+                }
+                self.lastResizeReconfigAt = uptime
+                self.reconfigureStreamGeometry(stream, epoch: myEpoch)
+            } else if needsReconfig {
+                self.pendingResizeWork?.cancel()
+                let pendingSize = sizeChanged ? liveContentSize : nil
+                let pendingScale = scaleChanged ? liveScale : nil
+                let delay = max(0.05, 0.35 - (uptime - self.lastResizeReconfigAt))
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self = self,
+                          myEpoch == self.readSnapshot().epoch,
+                          self.stream === stream else { return }
+                    self.pendingResizeWork = nil
+                    var changed = false
+                    if let sz = pendingSize,
+                       (abs(sz.width - self.sourceWindowSize.width) > 12 ||
+                        abs(sz.height - self.sourceWindowSize.height) > 12) {
+                        self.sourceWindowSize = sz
+                        changed = true
+                    }
+                    if let sf = pendingScale, sf >= 0.5, abs(sf - self.sourceScaleFactor) > 0.1 {
+                        self.sourceScaleFactor = sf
+                        changed = true
+                    }
+                    guard changed else { return }
+                    self.lastResizeReconfigAt = ProcessInfo.processInfo.systemUptime
+                    self.reconfigureStreamGeometry(stream, epoch: myEpoch)
+                }
+                self.pendingResizeWork = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+            } else if self.pendingResizeWork != nil {
+                self.pendingResizeWork?.cancel()
+                self.pendingResizeWork = nil
             }
 
             if self.autoFpsMode && uptime - self.lastLowPowerCheckAt >= 4.0 {
@@ -896,7 +942,12 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
                     isProgrammaticMove = false
                 }
             }
+            let wasLogicallyVisible = logicallyVisible
             logicallyVisible = true
+            if !wasLogicallyVisible {
+                setNativePaused(false)
+            }
+            let pausedSyncArg = !wasLogicallyVisible ? ", paused: false" : ""
             if isHostAppActive() {
                 if !panel.isVisible {
                     panel.alphaValue = 0.0
@@ -909,13 +960,13 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
                     panel.orderFrontRegardless()
                 }
                 syncNativeStream(targetFrame: pendingCompactFrame)
-                notifyJs("window.__agyPipRefresh && window.__agyPipRefresh({ expanded: \(expanded ? "true" : "false"), pinned: \(pinnedOverride ? "true" : "false"), hidden: false, nativeStream: \(nativeStreamActive ? "true" : "false"), nativeFps: \(activeNativeFps) })")
+                notifyJs("window.__agyPipRefresh && window.__agyPipRefresh({ expanded: \(expanded ? "true" : "false"), pinned: \(pinnedOverride ? "true" : "false"), hidden: false\(pausedSyncArg), nativeStream: \(nativeStreamActive ? "true" : "false"), nativeFps: \(activeNativeFps) })")
             } else {
                 stopNativeStream()
                 if panel.isVisible {
                     panel.orderOut(nil)
                 }
-                notifyJs("window.__agyPipSync && window.__agyPipSync({ expanded: \(expanded ? "true" : "false"), pinned: \(pinnedOverride ? "true" : "false"), hidden: true, nativeStream: false })")
+                notifyJs("window.__agyPipSync && window.__agyPipSync({ expanded: \(expanded ? "true" : "false"), pinned: \(pinnedOverride ? "true" : "false"), hidden: true\(pausedSyncArg), nativeStream: false })")
             }
             emit([
                 "event": "shown",
@@ -1028,10 +1079,12 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
 
     private func hidePanel(userInitiated: Bool) {
         logicallyVisible = false
+        setNativePaused(false)
         stopNativeStream()
         if !panel.isVisible {
             expanded = false
             applyVideoTransform(zoom: 1, panX: 0, panY: 0)
+            notifyJs("window.__agyPipSync && window.__agyPipSync({ expanded: false, hidden: true, paused: false, nativeStream: false })")
             emit(["event": userInitiated ? "closed" : "hidden"])
             return
         }
@@ -1043,7 +1096,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             self.panel.orderOut(nil)
             self.expanded = false
             self.applyVideoTransform(zoom: 1, panX: 0, panY: 0)
-            self.notifyJs("window.__agyPipSync && window.__agyPipSync({ expanded: false, hidden: true, nativeStream: false })")
+            self.notifyJs("window.__agyPipSync && window.__agyPipSync({ expanded: false, hidden: true, paused: false, nativeStream: false })")
             self.emit(["event": userInitiated ? "closed" : "hidden"])
         })
     }

@@ -113,6 +113,28 @@
     refreshControlTips();
   }
 
+  function applyPausedState(nextPaused, { notifyNative = true } = {}) {
+    state.paused = Boolean(nextPaused);
+    el.btnPause?.classList.toggle('paused', state.paused);
+    if (el.pauseGlyph) el.pauseGlyph.innerHTML = state.paused ? ICONS.play : ICONS.pause;
+    refreshControlTips();
+    if (notifyNative && NATIVE_HOST) {
+      NATIVE_HOST.postMessage({ action: 'setPaused', paused: state.paused });
+    }
+    if (!state.paused) {
+      if (state.nativeStream || state.selected) {
+        setDot('live');
+      }
+      if (!state.nativeStream && !panelHidden) {
+        scheduleNextFrame(10);
+      }
+    } else {
+      setDot('paused');
+      clearTimeout(frameTimer);
+      if (frameAbort) frameAbort.abort();
+    }
+  }
+
   function syncZoomBadge() {
     if (!el.zoomBadge) return;
     const show = state.expanded && state.zoom > 1.02;
@@ -313,21 +335,56 @@
     showMiniToast(state.pinned ? t('pip.ui.toast_pinned') : t('pip.ui.toast_unpinned'));
   }
 
+  async function exportCanvasPngBlob() {
+    if (state.nativeStream || !state.bitmap || !el.canvas || el.canvas.width < 2 || el.canvas.height < 2) {
+      return null;
+    }
+    return new Promise((resolve) => {
+      try {
+        el.canvas.toBlob((blob) => resolve(blob || null), 'image/png');
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
   async function copySnapshotToClipboard() {
     if (state.snapBusy || !state.selected) return;
     state.snapBusy = true;
     try {
-      const res = await apiFetch('/api/snapshot/copy', {
-        method: 'POST',
-        body: JSON.stringify({
-          pid: state.selected.pid,
-          windowId: state.selected.windowId,
-          dim: state.expandedDim,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data.ok) throw new Error(data.error || 'failed');
-      showMiniToast(t('pip.ui.toast_copied'));
+      if (BOOT.platform === 'darwin') {
+        try {
+          const res = await apiFetch('/api/snapshot/copy', {
+            method: 'POST',
+            body: JSON.stringify({
+              pid: state.selected.pid,
+              windowId: state.selected.windowId,
+              dim: state.expandedDim,
+            }),
+          });
+          const data = await res.json();
+          if (res.ok && data.ok) {
+            showMiniToast(t('pip.ui.toast_copied'));
+            return;
+          }
+        } catch {
+          // Fall back to browser ClipboardItem API below.
+        }
+      }
+
+      let pngBlob = null;
+      const { pid, windowId } = state.selected;
+      try {
+        const res = await apiFetch(
+          `/api/frame?pid=${pid}&window_id=${windowId}&dim=${state.expandedDim}&format=png&nocache=1`,
+        );
+        if (res.ok) pngBlob = await res.blob();
+      } catch {
+        // Fall back to current canvas frame if available.
+      }
+      if (!pngBlob) pngBlob = await exportCanvasPngBlob();
+      const ok = await SHARED.copyPngBlobToBrowserClipboard(pngBlob);
+      showMiniToast(ok ? t('pip.ui.toast_copied') : t('pip.ui.toast_copy_fail'));
     } catch {
       showMiniToast(t('pip.ui.toast_copy_fail'));
     } finally {
@@ -518,7 +575,7 @@
       const etag = res.headers.get('ETag') || '';
       const blob = await res.blob();
       const bmp = await createImageBitmap(blob);
-      if (state.nativeStream) {
+      if (state.nativeStream || state.paused) {
         bmp.close?.();
         return;
       }
@@ -575,20 +632,7 @@
 
     el.btnPause?.addEventListener('click', (ev) => {
       ev.stopPropagation();
-      state.paused = !state.paused;
-      el.btnPause?.classList.toggle('paused', state.paused);
-      if (el.pauseGlyph) el.pauseGlyph.innerHTML = state.paused ? ICONS.play : ICONS.pause;
-      refreshControlTips();
-      if (NATIVE_HOST) {
-        NATIVE_HOST.postMessage({ action: 'setPaused', paused: state.paused });
-      }
-      if (!state.paused) {
-        setDot('live');
-        if (!state.nativeStream) scheduleNextFrame(10);
-      } else {
-        setDot('paused');
-        clearTimeout(frameTimer);
-      }
+      applyPausedState(!state.paused);
     });
 
     el.btnClose?.addEventListener('click', (ev) => {
@@ -830,6 +874,9 @@
         scheduleNextFrame(15);
       }
     }
+    if (typeof opts.paused === 'boolean') {
+      applyPausedState(opts.paused, { notifyNative: false });
+    }
     if (typeof opts.nativeStream === 'boolean') {
       applyNativeStreamMode(opts.nativeStream, Number(opts.nativeFps) || 0);
     }
@@ -847,11 +894,14 @@
       state.pinned = opts.pinned;
       syncPinnedUi();
     }
+    if (typeof opts.paused === 'boolean') {
+      applyPausedState(opts.paused, { notifyNative: false });
+    }
     if (typeof opts.nativeStream === 'boolean') {
       applyNativeStreamMode(opts.nativeStream, Number(opts.nativeFps) || 0);
     }
     syncSettings().then(() => pollState()).then(() => {
-      if (!state.nativeStream) scheduleNextFrame(15);
+      if (!state.nativeStream && !state.paused) scheduleNextFrame(15);
     });
   };
 
