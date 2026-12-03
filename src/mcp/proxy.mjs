@@ -187,7 +187,14 @@ export function createMcpFilterProxy({
   }
 
   function failAllInflight(code, message) {
-    for (const [id] of inflightMeta) {
+    for (const [id, meta] of inflightMeta) {
+      if (meta?.reqActivity && !meta.reqActivity.ended) {
+        emitActivity({
+          ...meta.reqActivity,
+          phase: 'finish',
+          ended: false,
+        });
+      }
       writeClient({ jsonrpc: '2.0', id, error: { code, message } });
     }
     inflightMeta.clear();
@@ -199,6 +206,14 @@ export function createMcpFilterProxy({
     reinitState = null;
     clearTimeout(pending.timer);
     for (const msg of pending.queue) {
+      const reqActivity = reqActivityMap.get(msg);
+      if (reqActivity && !reqActivity.ended) {
+        emitActivity({
+          ...reqActivity,
+          phase: 'finish',
+          ended: false,
+        });
+      }
       if (hasRequestId(msg)) {
         writeClient({ jsonrpc: '2.0', id: msg.id, error: { code, message } });
       }
@@ -279,6 +294,14 @@ export function createMcpFilterProxy({
 
   function startAutomaticReinit(initialMsg) {
     if (!startUpstream()) {
+      const reqActivity = reqActivityMap.get(initialMsg);
+      if (reqActivity && !reqActivity.ended) {
+        emitActivity({
+          ...reqActivity,
+          phase: 'finish',
+          ended: false,
+        });
+      }
       if (hasRequestId(initialMsg)) {
         writeClient({
           jsonrpc: '2.0',
@@ -368,49 +391,49 @@ export function createMcpFilterProxy({
           };
         } else if (
           meta.method === 'tools/call' &&
-          !msg.result.isError &&
           GUI_ACTIVITY_TOOLS.has(meta.toolName)
         ) {
-          const hit = extractResultTarget(msg.result);
-          if (hit) {
-            const session = typeof meta.toolArgs?.session === 'string' ? meta.toolArgs.session : '';
-            const mergedPid = hit.pid || meta.reqActivity?.pid || null;
-            const mergedWid = hit.windowId || meta.reqActivity?.windowId || null;
-            const mergedApp =
-              hit.app ||
-              meta.reqActivity?.app ||
-              String(meta.toolArgs?.app || meta.toolArgs?.name || meta.toolArgs?.bundle_id || '').trim();
-            if (hit.snapshotId && (mergedPid || mergedWid)) {
-              rememberBounded(snapshotTargets, hit.snapshotId, {
-                pid: mergedPid,
-                windowId: mergedWid,
-                app: mergedApp,
-              });
-            }
-            if (session && (mergedPid || mergedWid)) {
-              rememberBounded(sessionTargets, session, {
-                pid: mergedPid,
-                windowId: mergedWid,
-                app: mergedApp,
-              });
-            }
-            const enrichesTarget =
-              (mergedPid && mergedPid !== meta.reqActivity?.pid) ||
-              (mergedWid && mergedWid !== meta.reqActivity?.windowId) ||
-              meta.toolName === 'launch_app' ||
-              meta.toolName === 'get_window_state';
-            if ((mergedPid || mergedWid) && enrichesTarget) {
-              emitActivity({
-                tool: meta.toolName,
-                pid: mergedPid,
-                windowId: mergedWid,
-                app: mergedApp,
-                session,
-                ended: false,
-              });
-            }
+          const session = typeof meta.toolArgs?.session === 'string' ? meta.toolArgs.session : '';
+          const convId = meta.reqActivity?.conversationId || '';
+          const hit = !msg.result.isError ? extractResultTarget(msg.result) : null;
+          const mergedPid = hit?.pid || meta.reqActivity?.pid || null;
+          const mergedWid = hit?.windowId || meta.reqActivity?.windowId || null;
+          const mergedApp =
+            hit?.app ||
+            meta.reqActivity?.app ||
+            String(meta.toolArgs?.app || meta.toolArgs?.name || meta.toolArgs?.bundle_id || '').trim();
+          if (hit?.snapshotId && (mergedPid || mergedWid)) {
+            rememberBounded(snapshotTargets, hit.snapshotId, {
+              pid: mergedPid,
+              windowId: mergedWid,
+              app: mergedApp,
+            });
           }
+          if (session && (mergedPid || mergedWid)) {
+            rememberBounded(sessionTargets, session, {
+              pid: mergedPid,
+              windowId: mergedWid,
+              app: mergedApp,
+            });
+          }
+          // Always pair every `start` with a `finish` so in-flight PiP keep-alive never leaks.
+          emitActivity({
+            tool: meta.toolName,
+            pid: mergedPid,
+            windowId: mergedWid,
+            app: mergedApp,
+            session,
+            conversationId: convId,
+            phase: 'finish',
+            ended: false,
+          });
         }
+      } else if (msg.error && meta.method === 'tools/call' && meta.reqActivity && !meta.reqActivity.ended) {
+        emitActivity({
+          ...meta.reqActivity,
+          phase: 'finish',
+          ended: false,
+        });
       }
     }
 
@@ -466,6 +489,13 @@ export function createMcpFilterProxy({
     }
     if (!writeUpstream(msg) && hasRequestId(msg)) {
       inflightMeta.delete(msg.id);
+      if (reqActivity && !reqActivity.ended) {
+        emitActivity({
+          ...reqActivity,
+          phase: 'finish',
+          ended: false,
+        });
+      }
       writeClient({
         jsonrpc: '2.0',
         id: msg.id,
@@ -516,8 +546,12 @@ export function createMcpFilterProxy({
         }
         return;
       }
+      const metaConvId = String(
+        msg.params?._meta?.conversationId || msg.params?._meta?.conversation_id || '',
+      ).trim();
       const activity = extractActivityFromToolCall(toolName, msg.params?.arguments, {
         resolveSnapshot: (sid) => snapshotTargets.get(sid),
+        conversationId: metaConvId,
       });
       if (activity) {
         if (activity.ended) {

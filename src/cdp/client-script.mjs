@@ -1,7 +1,7 @@
 // Self-contained, namespaced DOM script injected into Antigravity's Hub renderer via CDP (`src/cdp/client-script.mjs`).
 // Zero React/router private-symbol monkey-patching — coexists cleanly with agy-powertools and host upgrades.
 
-const HOST_SCRIPT_REV = 9;
+const HOST_SCRIPT_REV = 10;
 
 // Monochrome Material-Symbols-style 16x16 desktop + pointer icon matching Antigravity's native sidebar aesthetic.
 const COMPACT_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true" style="flex-shrink:0"><path d="M340-140v-60h110v-80H180q-33 0-56.5-23.5T100-360v-380q0-33 23.5-56.5T180-820h600q33 0 56.5 23.5T860-740v380q0 33-23.5 56.5T780-280H510v80h110v60H340ZM180-340h600q8 0 14-6t6-14v-380q0-8-6-14t-14-6H180q-8 0-14 6t-6 14v380q0 8 6 14t14 6Zm210-310 215 112-86 24-28 86-101-222Z"/></svg>`;
@@ -205,6 +205,7 @@ export function buildHostClientScript({
     let mainHostOrigPosition = '';
     let lastPath = location.pathname + location.search;
     let lastHostLang = '';
+    let lastReportedConv = null;
     let mutationRaf = 0;
     let pathTimer = null;
     let domObserver = null;
@@ -275,6 +276,37 @@ export function buildHostClientScript({
         navBtn.title = isZhLang(lang) ? 'AGY Computer Use 设置与诊断' : 'AGY Computer Use Settings & Diagnostics';
       }
       const msg = { type: 'agy-cu-host-lang', lang };
+      const targets = new Set();
+      if (iframeEl && iframeEl.contentWindow) targets.add(iframeEl.contentWindow);
+      document.querySelectorAll('iframe').forEach((f) => {
+        const src = String(f.getAttribute('src') || '');
+        if (src.includes(CFG.pluginId + '--' + CFG.sidecarId) && f.contentWindow) {
+          targets.add(f.contentWindow);
+        }
+      });
+      targets.forEach((win) => {
+        try {
+          win.postMessage(msg, '*');
+        } catch {}
+      });
+    }
+
+    function extractConversationId(pathname) {
+      const p = String(pathname || '');
+      if (!p.startsWith('/c/')) return '';
+      const seg = p.slice(3).split('/')[0] || '';
+      return /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(seg) ? seg : '';
+    }
+
+    function pushHostContextToIframes(force = false) {
+      const convId = extractConversationId(location.pathname);
+      if (!force && convId === lastReportedConv) return;
+      lastReportedConv = convId;
+      const msg = {
+        type: 'agy-cu-host-context',
+        conversationId: convId,
+        path: location.pathname,
+      };
       const targets = new Set();
       if (iframeEl && iframeEl.contentWindow) targets.add(iframeEl.contentWindow);
       document.querySelectorAll('iframe').forEach((f) => {
@@ -460,9 +492,11 @@ export function buildHostClientScript({
       iframeEl.addEventListener('load', () => {
         pushThemeToIframe();
         pushLangToIframe();
+        pushHostContextToIframes(true);
         setTimeout(() => {
           pushThemeToIframe();
           pushLangToIframe();
+          pushHostContextToIframes(true);
         }, 120);
       });
 
@@ -687,9 +721,14 @@ export function buildHostClientScript({
       });
     }
 
+    function onPopState() {
+      pushHostContextToIframes();
+    }
+
     document.addEventListener('click', onDocumentClickCapture, true);
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('message', onWindowMessage);
+    window.addEventListener('popstate', onPopState);
 
     domObserver = new MutationObserver(scheduleSync);
     if (document.body) {
@@ -709,12 +748,14 @@ export function buildHostClientScript({
       if (cur !== lastPath) {
         lastPath = cur;
         if (overlayOpen) closeSettings();
+        pushHostContextToIframes();
       }
       syncHostLanguageIfChanged();
-    }, 350);
+    }, 200);
 
     const mountedNow = ensureNavMounted();
     pushLangToIframe();
+    pushHostContextToIframes(true);
 
     globalThis.__agyComputerUseHost = {
       rev: CFG.rev,
@@ -729,6 +770,7 @@ export function buildHostClientScript({
       closeSettings,
       openAuxPane: openAuxLivePane,
       getContentScreenBounds,
+      getActiveConversationId: () => extractConversationId(location.pathname),
       dispose() {
         if (disposed) return;
         disposed = true;
@@ -739,6 +781,7 @@ export function buildHostClientScript({
         document.removeEventListener('click', onDocumentClickCapture, true);
         window.removeEventListener('keydown', onKeyDown);
         window.removeEventListener('message', onWindowMessage);
+        window.removeEventListener('popstate', onPopState);
         closeSettings({ destroy: true });
         document.querySelectorAll('[data-agy-cu-root]').forEach((n) => n.remove());
         if (globalThis.__agyComputerUseHost?.rev === CFG.rev && globalThis.__agyComputerUseHost?.port === CFG.port) {

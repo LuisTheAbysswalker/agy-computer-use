@@ -12,6 +12,19 @@ import {
 
 const HUB_TITLE_RE = /(?:Antigravity(?:\s*(?:\([^)]+\)|\[[^\]]+\]))?)$/;
 const HUB_PATH_RE = /^\/(?:c\/[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}|powertools|customizations|automations)(?:\/|$)/;
+const CONV_PATH_RE = /^\/c\/([a-zA-Z0-9][a-zA-Z0-9_-]{0,127})(?:\/|$)/;
+
+export function extractConversationIdFromUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return '';
+  try {
+    const parsed = new URL(rawUrl);
+    const m = CONV_PATH_RE.exec(parsed.pathname);
+    return m ? m[1] : '';
+  } catch {
+    const m = CONV_PATH_RE.exec(rawUrl);
+    return m ? m[1] : '';
+  }
+}
 
 export function resolveDevToolsActivePortPath({
   platform = process.platform,
@@ -312,6 +325,51 @@ export function createHostSidebarInjector({
     }
   }
 
+  async function getActiveConversationId({ timeoutMs = 1_000 } = {}) {
+    try {
+      const info = readCdpPort(state.portFilePath);
+      if (!info) return null;
+      const res = await fetchFn(`http://127.0.0.1:${info.port}/json/list`, {
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!res.ok) return null;
+      const targets = await res.json();
+      const hubs = (Array.isArray(targets) ? targets : []).filter(isHubTarget);
+      if (hubs.length === 0) return null;
+
+      // Fast path (~15ms, zero WebSocket): single Antigravity Hub window.
+      if (hubs.length === 1) {
+        return extractConversationIdFromUrl(hubs[0].url);
+      }
+
+      // Multiple Hub windows: check which one currently has focus; fall back to first visible conversation.
+      let fallbackConv = '';
+      for (const hub of hubs) {
+        const conv = extractConversationIdFromUrl(hub.url);
+        if (!fallbackConv && conv) fallbackConv = conv;
+        let client = null;
+        try {
+          client = await connectFn(hub.webSocketDebuggerUrl, { timeoutMs: Math.min(timeoutMs, 800) });
+          const evalRes = await client.send(
+            'Runtime.evaluate',
+            { expression: 'Boolean(document.hasFocus && document.hasFocus())', returnByValue: true },
+            Math.min(timeoutMs, 800),
+          );
+          if (evalRes?.result?.value === true) {
+            return conv;
+          }
+        } catch {
+          // Try next hub window.
+        } finally {
+          client?.close();
+        }
+      }
+      return fallbackConv;
+    } catch {
+      return null;
+    }
+  }
+
   async function openAuxPaneInHost({ timeoutMs = 3_500 } = {}) {
     try {
       const info = readCdpPort(state.portFilePath);
@@ -406,6 +464,7 @@ export function createHostSidebarInjector({
     openSettingsInHost,
     openAuxPaneInHost,
     getHostContentBounds,
+    getActiveConversationId,
     getStatus,
   };
 }

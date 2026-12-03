@@ -133,6 +133,10 @@ export async function createLivePaneServer(options = {}) {
             hostInjector && typeof hostInjector.getHostContentBounds === 'function'
               ? hostInjector.getHostContentBounds()
               : Promise.resolve(null),
+          getActiveConversationId: () =>
+            hostInjector && typeof hostInjector.getActiveConversationId === 'function'
+              ? hostInjector.getActiveConversationId()
+              : Promise.resolve(null),
           openAuxPaneFallback: () =>
             hostInjector && typeof hostInjector.openAuxPaneInHost === 'function'
               ? hostInjector.openAuxPaneInHost()
@@ -143,14 +147,16 @@ export async function createLivePaneServer(options = {}) {
 
   let passivePipTimer = null;
   let passivePipChecking = false;
+  let conversationWatchTimer = null;
+  let conversationChecking = false;
 
   const detectHostLang =
     typeof options.detectHostLanguage === 'function'
       ? options.detectHostLanguage
       : () => detectAntigravityHostLanguage({ env });
 
-  function getPipStatus() {
-    if (pipManager) return pipManager.getStatus();
+  function getPipStatus(query = {}) {
+    if (pipManager) return pipManager.getStatus(query);
     const s = settingsStore.get();
     return {
       supported: process.platform === 'darwin',
@@ -160,16 +166,47 @@ export async function createLivePaneServer(options = {}) {
       autoHideSec: s.pipAutoHideSec,
       visible: false,
       expanded: false,
+      activeConversationId: null,
+      displayedRunKey: '',
       activeTarget: null,
       actionLabel: '',
       actionTool: '',
       actionApp: '',
       actionEnded: false,
+      inflightCount: 0,
       lastActivityAt: 0,
       lastDirectActivityAt: 0,
+      activeRuns: [],
       helperReady: false,
       error: null,
     };
+  }
+
+  async function pollActiveConversation() {
+    if (
+      !pipManager ||
+      !hostInjector ||
+      typeof hostInjector.getActiveConversationId !== 'function' ||
+      conversationChecking ||
+      closingPromise
+    ) {
+      return;
+    }
+    // Zero background overhead when no Computer Use runs are active.
+    if (typeof pipManager.hasActiveRuns === 'function' && !pipManager.hasActiveRuns()) {
+      return;
+    }
+    conversationChecking = true;
+    try {
+      const convId = await hostInjector.getActiveConversationId({ timeoutMs: 800 });
+      if (convId !== null && typeof pipManager.setActiveConversation === 'function') {
+        await pipManager.setActiveConversation(convId);
+      }
+    } catch {
+      // Never crash sidecar on transient CDP polling errors.
+    } finally {
+      conversationChecking = false;
+    }
   }
 
   async function pollPassiveExternalSession() {
@@ -541,10 +578,26 @@ export async function createLivePaneServer(options = {}) {
         app: typeof body.app === 'string' ? body.app : '',
         tool: typeof body.tool === 'string' ? body.tool : '',
         session: typeof body.session === 'string' ? body.session : '',
+        conversationId: typeof body.conversationId === 'string' ? body.conversationId : '',
+        phase: typeof body.phase === 'string' ? body.phase : 'instant',
         ended: Boolean(body.ended),
         source: body.source === 'passive' ? 'passive' : 'mcp',
       });
       sendJson(res, 200, { ok: true, ...result, pip: getPipStatus() });
+      return;
+    }
+
+    if (pathname === '/api/host/context') {
+      const body = await readJsonBody(req);
+      const convId =
+        body.conversationId === null || body.conversationId === undefined
+          ? ''
+          : String(body.conversationId).trim().slice(0, 128);
+      const resCtx =
+        pipManager && typeof pipManager.setActiveConversation === 'function'
+          ? await pipManager.setActiveConversation(convId)
+          : { changed: false, conversationId: convId };
+      sendJson(res, 200, { ok: true, ...resCtx, pip: getPipStatus() });
       return;
     }
 
@@ -823,6 +876,7 @@ export async function createLivePaneServer(options = {}) {
 
         if (method === 'GET' && pathname === '/api/state') {
           const force = url.searchParams.get('force') === '1';
+          const conversationId = String(url.searchParams.get('conversationId') || '').trim();
           const snapshot = await discovery.getSnapshot({ force });
           reconcileOwnedDisplays(snapshot.displays, snapshot.displaysKnown);
           sendJson(res, 200, {
@@ -830,7 +884,7 @@ export async function createLivePaneServer(options = {}) {
             ...snapshot,
             ownedDisplayIds: [...ownedDisplayIds],
             captureStats: capture.getStats(),
-            pip: getPipStatus(),
+            pip: getPipStatus({ conversationId: conversationId || null }),
             language: settingsStore.get().language,
             hostLanguage: detectHostLang(),
           });
@@ -935,6 +989,10 @@ export async function createLivePaneServer(options = {}) {
       passivePipTimer = setInterval(pollPassiveExternalSession, 5_000);
       passivePipTimer.unref?.();
     }
+    if (pipManager && hostInjector && options.enableConversationWatcher !== false) {
+      conversationWatchTimer = setInterval(pollActiveConversation, 650);
+      conversationWatchTimer.unref?.();
+    }
     hostInjector?.start();
   }
 
@@ -944,6 +1002,10 @@ export async function createLivePaneServer(options = {}) {
       if (passivePipTimer) {
         clearInterval(passivePipTimer);
         passivePipTimer = null;
+      }
+      if (conversationWatchTimer) {
+        clearInterval(conversationWatchTimer);
+        conversationWatchTimer = null;
       }
       pipManager?.destroy();
       if (options.enableRuntimeFile === true) {

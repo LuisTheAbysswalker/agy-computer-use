@@ -6,6 +6,7 @@
 
 const BOOT = window.__AGY_CU_BOOT__ || {};
 const IS_VIEWER = BOOT.mode === 'viewer';
+const FRAME_CONVERSATION_ID = new URLSearchParams(window.location.search).get('conversationId') || '';
 
 function readAndScrubToken() {
   const url = new URL(window.location.href);
@@ -569,7 +570,11 @@ function closeLightbox() {
 
 async function pollState({ force = false } = {}) {
   try {
-    const res = await apiFetch(`/api/state${force ? '?force=1' : ''}`);
+    const qs = new URLSearchParams();
+    if (force) qs.set('force', '1');
+    if (FRAME_CONVERSATION_ID) qs.set('conversationId', FRAME_CONVERSATION_ID);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    const res = await apiFetch(`/api/state${suffix}`);
     const data = await res.json();
     if (!res.ok || !data.ok) {
       renderOnboardingPanel(data.code === 'BINARY_MISSING' ? 'binary_missing' : 'error', data.error);
@@ -1148,6 +1153,16 @@ function wireEvents() {
     lbZoomIn: el.lbZoomIn,
     lbZoomOut: el.lbZoomOut,
     lbZoomReset: el.lbZoomReset,
+  });
+
+  window.addEventListener('message', (ev) => {
+    if (!ev.data || typeof ev.data !== 'object') return;
+    if (ev.data.type === 'agy-cu-host-context' && typeof ev.data.conversationId === 'string') {
+      void apiFetch('/api/host/context', {
+        method: 'POST',
+        body: JSON.stringify({ conversationId: ev.data.conversationId }),
+      }).catch(() => {});
+    }
   });
 
   window.addEventListener('keydown', (ev) => {

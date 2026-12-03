@@ -87,11 +87,21 @@ function readTargetFields(obj) {
   };
 }
 
-export function extractActivityFromToolCall(toolName, args = {}, { resolveSnapshot = null } = {}) {
+export function extractActivityFromToolCall(
+  toolName,
+  args = {},
+  { resolveSnapshot = null, conversationId = '' } = {},
+) {
+  const cleanConvId = String(
+    conversationId || args?._conversation_id || args?.conversation_id || '',
+  ).trim();
+
   if (toolName === 'end_session') {
     return {
       tool: 'end_session',
       session: typeof args?.session === 'string' ? args.session : '',
+      conversationId: cleanConvId,
+      phase: 'end',
       ended: true,
     };
   }
@@ -146,6 +156,8 @@ export function extractActivityFromToolCall(toolName, args = {}, { resolveSnapsh
     windowId,
     app,
     session,
+    conversationId: cleanConvId,
+    phase: 'start',
     ended: false,
   };
 }

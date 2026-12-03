@@ -1,4 +1,4 @@
-// Cross-platform Always-on-Top Floating PiP Controller & Auto-Popup Lifecycle (`src/pip/manager.mjs`).
+// Cross-platform Always-on-Top Floating PiP Controller, Multi-Session Isolation & In-Flight Lifecycle (`src/pip/manager.mjs`).
 
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -12,10 +12,33 @@ import { resolvePluginDataDir } from '../shared/settings.mjs';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SWIFT_SOURCE_PATH = join(__dirname, 'macos-pip.swift');
 
+const MAX_TRACKED_RUNS = 24;
+const INFLIGHT_STALE_MS = 120_000;
+const MIN_MID_TASK_GRACE_SEC = 30;
+const DIRECT_ACTIVITY_PROTECT_MS = 60_000;
+
 const PIP_SIZE_PRESETS = Object.freeze({
   compact: { maxW: 320, maxH: 220, portraitW: 230, portraitH: 310 },
   medium: { maxW: 380, maxH: 255, portraitW: 260, portraitH: 350 },
   large: { maxW: 460, maxH: 310, portraitW: 300, portraitH: 405 },
+});
+
+const APP_NAME_ALIASES = Object.freeze({
+  calculator: ['calculator', '计算器'],
+  notes: ['notes', '备忘录'],
+  finder: ['finder', '访达'],
+  terminal: ['terminal', '终端'],
+  textedit: ['textedit', '文本编辑'],
+  calendar: ['calendar', '日历'],
+  reminders: ['reminders', '提醒事项'],
+  messages: ['messages', '信息'],
+  music: ['music', '音乐'],
+  photos: ['photos', '照片'],
+  preview: ['preview', '预览'],
+  safari: ['safari'],
+  systempreferences: ['system settings', 'system preferences', '系统设置', '系统偏好设置'],
+  systemsettings: ['system settings', 'system preferences', '系统设置', '系统偏好设置'],
+  activitymonitor: ['activity monitor', '活动监视器'],
 });
 
 export function computePipDimensions(sizePreset = 'medium', targetBounds = null) {
@@ -79,29 +102,10 @@ export function ensureMacPipBinary({
   }
 }
 
-const APP_NAME_ALIASES = Object.freeze({
-  calculator: ['calculator', '计算器'],
-  notes: ['notes', '备忘录'],
-  finder: ['finder', '访达'],
-  terminal: ['terminal', '终端'],
-  textedit: ['textedit', '文本编辑'],
-  calendar: ['calendar', '日历'],
-  reminders: ['reminders', '提醒事项'],
-  messages: ['messages', '信息'],
-  music: ['music', '音乐'],
-  photos: ['photos', '照片'],
-  preview: ['preview', '预览'],
-  safari: ['safari'],
-  systempreferences: ['system settings', 'system preferences', '系统设置', '系统偏好设置'],
-  systemsettings: ['system settings', 'system preferences', '系统设置', '系统偏好设置'],
-  activitymonitor: ['activity monitor', '活动监视器'],
-});
-
 function buildAppMatchTokens(rawApp) {
   const clean = String(rawApp || '').trim().toLowerCase();
   if (!clean) return [];
   const tokens = new Set([clean]);
-  // Handle macOS bundle IDs like `com.apple.calculator` or `.app` paths like `/System/Applications/Calculator.app`
   const fromPath = clean.replace(/\/+$/, '').split('/').pop().replace(/\.app$/i, '');
   if (fromPath) tokens.add(fromPath);
   if (clean.includes('.')) {
@@ -152,6 +156,7 @@ export function createPipManager({
   settingsStore,
   discovery = null,
   getAnchorBounds = null,
+  getActiveConversationId = null,
   openAuxPaneFallback = null,
   platform = process.platform,
   dataDir = resolvePluginDataDir(),
@@ -165,18 +170,15 @@ export function createPipManager({
   let compileError = '';
   let visible = false;
   let expanded = false;
-  let activeTarget = null; // { pid, windowId, appName }
-  let actionLabel = '';
-  let actionTool = '';
-  let actionApp = '';
-  let actionEnded = false;
-  let activeRunKey = '';
-  let dismissedRunKey = '';
-  let auxFallbackRunKey = '';
+  let destroyed = false;
+
+  // Per-session isolated run table so concurrent Antigravity conversations never clobber each other.
+  const runs = new Map(); // runKey -> RunState
+  let displayedRunKey = '';
+  // null = host conversation context unknown (unit tests / no CDP); '' = non-conversation page; '<id>' = active chat.
+  let activeConversationId = null;
   let lastActivityAt = 0;
   let lastDirectActivityAt = 0;
-  let autoHideTimer = null;
-  let destroyed = false;
 
   function buildPipUrl(target = null, { includeTarget = false } = {}) {
     const srv = getServerInfo();
@@ -185,6 +187,80 @@ export function createPipManager({
     if (includeTarget && target?.pid) qs.set('pid', String(target.pid));
     if (includeTarget && target?.windowId) qs.set('window_id', String(target.windowId));
     return `${srv.origin}/pip?${qs.toString()}`;
+  }
+
+  function clearRunTimer(run) {
+    if (run && run.expireTimer) {
+      clearTimeout(run.expireTimer);
+      run.expireTimer = null;
+    }
+  }
+
+  function removeRun(runKey) {
+    const run = runs.get(runKey);
+    if (!run) return;
+    clearRunTimer(run);
+    runs.delete(runKey);
+    if (displayedRunKey === runKey) {
+      displayedRunKey = '';
+    }
+  }
+
+  function trimRunCapacity() {
+    while (runs.size > MAX_TRACKED_RUNS) {
+      let oldestKey = '';
+      let oldestScore = Infinity;
+      for (const [key, r] of runs) {
+        if (key === displayedRunKey) continue;
+        // Prefer evicting ended or dismissed runs before active ones.
+        const score = (r.actionEnded || r.dismissed ? 0 : 1e15) + r.lastActivityAt;
+        if (score < oldestScore) {
+          oldestScore = score;
+          oldestKey = key;
+        }
+      }
+      if (!oldestKey) break;
+      removeRun(oldestKey);
+    }
+  }
+
+  function isRunInflight(run, now = Date.now()) {
+    return Boolean(run && run.inflightCount > 0 && now - run.lastInflightStartAt < INFLIGHT_STALE_MS);
+  }
+
+  function isRunEligibleForConversation(run, convId) {
+    if (!run || run.dismissed) return false;
+    if (convId === null || convId === undefined) return true;
+    if (!run.conversationId) return true; // Global/unbound run (e.g. manual without conversation or no CDP).
+    return run.conversationId === convId;
+  }
+
+  function selectBestRun(convId = activeConversationId, { includeAutoDisabled = false } = {}) {
+    const s = settingsStore.get();
+    const now = Date.now();
+    let best = null;
+    for (const run of runs.values()) {
+      if (!isRunEligibleForConversation(run, convId)) continue;
+      if (!includeAutoDisabled && !run.manual && !s.autoPip) continue;
+      if (!best) {
+        best = run;
+        continue;
+      }
+      const runInflight = isRunInflight(run, now);
+      const bestInflight = isRunInflight(best, now);
+      if (runInflight !== bestInflight) {
+        if (runInflight) best = run;
+        continue;
+      }
+      if (run.actionEnded !== best.actionEnded) {
+        if (!run.actionEnded) best = run;
+        continue;
+      }
+      if (run.lastActivityAt > best.lastActivityAt) {
+        best = run;
+      }
+    }
+    return best;
   }
 
   function ensureHelperProcess() {
@@ -212,8 +288,16 @@ export function createPipManager({
           if (ev.event === 'closed') {
             visible = false;
             expanded = false;
-            dismissedRunKey = activeRunKey || 'manual';
-            clearAutoHide();
+            const cur = runs.get(displayedRunKey);
+            if (cur) {
+              if (cur.manual) {
+                removeRun(cur.runKey);
+              } else {
+                cur.dismissed = true;
+                clearRunTimer(cur);
+              }
+            }
+            displayedRunKey = '';
           } else if (ev.event === 'hidden') {
             visible = false;
             expanded = false;
@@ -257,29 +341,83 @@ export function createPipManager({
     }
   }
 
-  function clearAutoHide() {
-    if (autoHideTimer) {
-      clearTimeout(autoHideTimer);
-      autoHideTimer = null;
+  function hideHelperOnly() {
+    if (proc && visible) {
+      sendHelper({ cmd: 'hide' });
     }
+    visible = false;
+    expanded = false;
+    displayedRunKey = '';
   }
 
-  function scheduleAutoHide(overrideSec = null) {
-    clearAutoHide();
+  function scheduleRunExpiry(run, overrideSec = null) {
+    if (!run || destroyed) return;
+    clearRunTimer(run);
+    if (run.manual) return;
+
+    const now = Date.now();
+    // Never auto-hide while a tool call (e.g. a long `run_steps` batch) is still executing!
+    if (isRunInflight(run, now)) {
+      const remainingMs = Math.max(5_000, INFLIGHT_STALE_MS - (now - run.lastInflightStartAt));
+      run.expireTimer = setTimeout(() => {
+        run.expireTimer = null;
+        if (!runs.has(run.runKey)) return;
+        run.inflightCount = 0;
+        scheduleRunExpiry(run);
+      }, remainingMs);
+      run.expireTimer.unref?.();
+      return;
+    }
+
     const s = settingsStore.get();
-    const delaySec = overrideSec !== null ? overrideSec : Number(s.pipAutoHideSec || 0);
-    if (delaySec <= 0 || expanded) return;
-    autoHideTimer = setTimeout(() => {
-      autoHideTimer = null;
-      if (visible && !expanded) {
-        actionLabel = '';
-        actionTool = '';
-        actionApp = '';
-        actionEnded = false;
-        hide({ userDismissed: false });
+    const baseSec = Number(s.pipAutoHideSec || 0);
+    if (baseSec <= 0 && overrideSec === null) return;
+
+    let waitSec;
+    if (overrideSec !== null) {
+      waitSec = Math.max(1, overrideSec);
+    } else if (run.actionEnded) {
+      waitSec = Math.min(5, Math.max(2, baseSec));
+    } else if (run.source === 'passive') {
+      waitSec = Math.max(12, baseSec);
+    } else {
+      // Mid-task grace period between consecutive tool calls so LLM thinking never causes hide/re-pop flicker.
+      waitSec = Math.max(MIN_MID_TASK_GRACE_SEC, baseSec * 3);
+    }
+
+    run.expireTimer = setTimeout(() => {
+      run.expireTimer = null;
+      if (!runs.has(run.runKey)) return;
+      if (displayedRunKey === run.runKey && expanded) {
+        // User is actively zoomed into this preview; postpone expiration cleanly.
+        scheduleRunExpiry(run, waitSec);
+        return;
       }
-    }, delaySec * 1000);
-    autoHideTimer.unref?.();
+      if (isRunInflight(run)) {
+        scheduleRunExpiry(run);
+        return;
+      }
+      const wasDisplayed = displayedRunKey === run.runKey;
+      removeRun(run.runKey);
+      if (wasDisplayed) {
+        void reconcileDisplay();
+      }
+    }, waitSec * 1000);
+    run.expireTimer.unref?.();
+  }
+
+  async function resolveLiveConversationId() {
+    if (typeof getActiveConversationId !== 'function') return null;
+    try {
+      const convId = await getActiveConversationId();
+      if (typeof convId === 'string') {
+        activeConversationId = convId;
+        return convId;
+      }
+      return null;
+    } catch {
+      return null;
+    }
   }
 
   async function resolveTargetFromDiscovery({ pid = null, windowId = null, app = '', forceRefresh = false } = {}) {
@@ -373,41 +511,24 @@ export function createPipManager({
     }
   }
 
-  async function show({ pid = null, windowId = null, appName = '', manual = false } = {}) {
-    if (destroyed) return { shown: false, reason: 'destroyed' };
+  async function displayRun(run, { manual = false, resolvedBounds = null } = {}) {
+    if (destroyed || !run) return { shown: false, reason: 'destroyed' };
     const s = settingsStore.get();
-
-    let resolvedBounds = null;
-    if (pid || windowId || appName) {
-      const resolved = await resolveTargetFromDiscovery({ pid, windowId, app: appName });
-      if (resolved) {
-        const targetChanged =
-          !activeTarget ||
-          activeTarget.pid !== resolved.pid ||
-          activeTarget.windowId !== resolved.windowId;
-        activeTarget = {
-          pid: resolved.pid,
-          windowId: resolved.windowId,
-          appName: resolved.appName || appName || activeTarget?.appName || '',
-        };
-        resolvedBounds = resolved.bounds;
-        if (targetChanged) discovery?.invalidate?.();
-      }
-    }
-    if (manual) {
-      dismissedRunKey = '';
-      auxFallbackRunKey = '';
-      clearAutoHide();
-    }
-
-    const url = buildPipUrl(activeTarget, { includeTarget: false });
+    const url = buildPipUrl(run.activeTarget, { includeTarget: false });
     if (!url) return { shown: false, reason: 'server_not_ready' };
+
+    displayedRunKey = run.runKey;
 
     if (platform === 'darwin' && ensureHelperProcess()) {
       const [bounds, anchorRect] = await Promise.all([
-        resolvedBounds ? Promise.resolve(resolvedBounds) : resolveTargetBounds(activeTarget),
+        resolvedBounds
+          ? Promise.resolve(resolvedBounds)
+          : run.lastBounds
+            ? Promise.resolve(run.lastBounds)
+            : resolveTargetBounds(run.activeTarget),
         resolveAnchorBounds(),
       ]);
+      if (bounds) run.lastBounds = bounds;
       const dims = computePipDimensions(s.pipSize, bounds);
       sendHelper({
         cmd: 'show',
@@ -418,56 +539,173 @@ export function createPipManager({
         anchorRect,
       });
       visible = true;
-      return { shown: true, mode: 'native-nspanel', dims, anchorRect };
+      return { shown: true, mode: 'native-nspanel', dims, anchorRect, runKey: run.runKey };
     }
 
     // Fallback Priority 1 (both auto & manual): open Antigravity's Right Split Console via CDP.
     // On auto-popup, trigger at most once per task run so manually collapsing the right pane is respected.
     if (typeof openAuxPaneFallback === 'function') {
-      const runKey = activeRunKey || 'auto';
-      const shouldTryAux = manual || auxFallbackRunKey !== runKey;
+      const shouldTryAux = manual || !run.auxFallbackOpened;
       if (shouldTryAux) {
-        if (!manual) auxFallbackRunKey = runKey;
+        if (!manual) run.auxFallbackOpened = true;
         try {
           const auxRes = await openAuxPaneFallback();
           if (auxRes && auxRes.opened) {
-            return { shown: true, mode: 'aux-pane-fallback', via: auxRes.via || 'cdp' };
+            return { shown: true, mode: 'aux-pane-fallback', via: auxRes.via || 'cdp', runKey: run.runKey };
           }
         } catch {
           // Continue to standalone browser fallback if manual.
         }
       } else {
-        return { shown: false, reason: 'aux_fallback_already_opened' };
+        return { shown: false, reason: 'aux_fallback_already_opened', runKey: run.runKey };
       }
     }
 
     // Fallback Priority 2 (manual only when CDP / right pane is unavailable): open standalone HD window.
     if (manual && typeof fallbackLauncher === 'function') {
-      const fallbackUrl = buildPipUrl(activeTarget, { includeTarget: true });
+      const fallbackUrl = buildPipUrl(run.activeTarget, { includeTarget: true });
       const dims = computePipDimensions(s.pipSize, null);
       const res = fallbackLauncher(fallbackUrl, { width: dims.width, height: dims.height });
-      return { shown: true, mode: res.mode || 'fallback-popout', dims };
+      return { shown: true, mode: res.mode || 'fallback-popout', dims, runKey: run.runKey };
     }
 
-    return { shown: false, reason: compileError || 'unsupported_platform' };
+    return { shown: false, reason: compileError || 'unsupported_platform', runKey: run.runKey };
+  }
+
+  async function reconcileDisplay() {
+    if (destroyed) return { visible: false };
+    const nextRun = selectBestRun(activeConversationId);
+    if (!nextRun) {
+      if (visible) {
+        hideHelperOnly();
+      } else {
+        displayedRunKey = '';
+      }
+      return { visible: false, displayedRunKey: '' };
+    }
+    // If already showing the exact same run and visible, no need to re-animate unless switching runs.
+    if (visible && displayedRunKey === nextRun.runKey) {
+      return { visible: true, displayedRunKey };
+    }
+    const res = await displayRun(nextRun, { manual: nextRun.manual });
+    return { visible: Boolean(res.shown && res.mode === 'native-nspanel'), displayedRunKey, ...res };
+  }
+
+  async function setActiveConversation(nextConvId) {
+    const normalized =
+      nextConvId === null || nextConvId === undefined ? null : String(nextConvId).trim();
+    if (normalized === activeConversationId) {
+      return { changed: false, conversationId: activeConversationId, displayedRunKey };
+    }
+    activeConversationId = normalized;
+    const rec = await reconcileDisplay();
+    return {
+      changed: true,
+      conversationId: activeConversationId,
+      displayedRunKey,
+      visible: Boolean(rec.visible),
+    };
+  }
+
+  async function show({
+    pid = null,
+    windowId = null,
+    appName = '',
+    manual = false,
+    conversationId = '',
+  } = {}) {
+    if (destroyed) return { shown: false, reason: 'destroyed' };
+
+    if (!manual) {
+      const cur = runs.get(displayedRunKey) || selectBestRun(activeConversationId);
+      if (!cur) return { shown: false, reason: 'no_active_run' };
+      return displayRun(cur, { manual: false });
+    }
+
+    const explicitConv = String(conversationId || '').trim();
+    const liveConv = explicitConv || (await resolveLiveConversationId());
+    const boundConvId = typeof liveConv === 'string' ? liveConv : activeConversationId || '';
+    const manualKey = boundConvId ? `manual:${boundConvId}` : 'manual:global';
+
+    let run = runs.get(manualKey);
+    const existingTarget = run?.activeTarget || runs.get(displayedRunKey)?.activeTarget || null;
+    let resolvedBounds = null;
+    let target = existingTarget;
+
+    if (pid || windowId || appName) {
+      const resolved = await resolveTargetFromDiscovery({ pid, windowId, app: appName });
+      if (resolved) {
+        const changed =
+          !target || target.pid !== resolved.pid || target.windowId !== resolved.windowId;
+        target = {
+          pid: resolved.pid,
+          windowId: resolved.windowId,
+          appName: resolved.appName || appName || target?.appName || '',
+        };
+        resolvedBounds = resolved.bounds;
+        if (changed) discovery?.invalidate?.();
+      }
+    }
+
+    if (!run) {
+      run = {
+        runKey: manualKey,
+        session: '',
+        conversationId: boundConvId,
+        activeTarget: target,
+        actionLabel: '',
+        actionTool: '',
+        actionApp: target?.appName || '',
+        actionEnded: false,
+        inflightCount: 0,
+        lastInflightStartAt: 0,
+        lastActivityAt: Date.now(),
+        lastDirectActivityAt: lastDirectActivityAt,
+        source: 'manual',
+        dismissed: false,
+        auxFallbackOpened: false,
+        expireTimer: null,
+        manual: true,
+      };
+      runs.set(manualKey, run);
+      trimRunCapacity();
+    } else {
+      run.activeTarget = target;
+      run.actionApp = target?.appName || run.actionApp;
+      run.dismissed = false;
+      run.auxFallbackOpened = false;
+      run.lastActivityAt = Date.now();
+      clearRunTimer(run);
+    }
+
+    return displayRun(run, { manual: true, resolvedBounds });
   }
 
   function hide({ userDismissed = false } = {}) {
-    clearAutoHide();
-    if (userDismissed) {
-      dismissedRunKey = activeRunKey || 'manual';
+    const cur = runs.get(displayedRunKey);
+    if (cur) {
+      if (userDismissed) {
+        if (cur.manual) {
+          removeRun(cur.runKey);
+        } else {
+          cur.dismissed = true;
+          clearRunTimer(cur);
+        }
+      } else if (cur.manual) {
+        removeRun(cur.runKey);
+      }
     }
     if (proc) {
       sendHelper({ cmd: 'hide' });
     }
     visible = false;
     expanded = false;
+    displayedRunKey = '';
     return { hidden: true };
   }
 
   function setExpanded(next) {
     expanded = Boolean(next);
-    if (expanded) clearAutoHide();
     if (proc) {
       sendHelper({ cmd: 'expand', expanded });
     }
@@ -475,7 +713,8 @@ export function createPipManager({
   }
 
   /**
-   * Called automatically by the MCP proxy (or session observer) whenever an Agent invokes a GUI tool.
+   * Called automatically by the MCP proxy (or passive observer) whenever an Agent invokes a GUI tool.
+   * Supports concurrent sessions bound to distinct Antigravity conversations + in-flight `start`/`finish` pairing.
    */
   async function reportActivity({
     pid = null,
@@ -483,6 +722,8 @@ export function createPipManager({
     app = '',
     tool = '',
     session = '',
+    conversationId = '',
+    phase = 'instant',
     ended = false,
     source = 'mcp',
   } = {}) {
@@ -490,8 +731,8 @@ export function createPipManager({
     const now = Date.now();
     const isPassive = source === 'passive';
 
-    // Never let generic passive daemon-session polling clobber a recent direct MCP target.
-    if (isPassive && lastDirectActivityAt > 0 && now - lastDirectActivityAt < 60_000) {
+    // Never let generic passive daemon-session polling clobber recent direct MCP activity.
+    if (isPassive && lastDirectActivityAt > 0 && now - lastDirectActivityAt < DIRECT_ACTIVITY_PROTECT_MS) {
       return { autoPopped: false, reason: 'direct_activity_recent' };
     }
 
@@ -500,26 +741,110 @@ export function createPipManager({
       lastDirectActivityAt = now;
     }
 
-    if (ended) {
-      actionLabel = '任务已完成';
-      actionTool = 'end_session';
-      actionApp = '';
-      actionEnded = true;
-      if (visible) scheduleAutoHide(Math.min(5, Math.max(2, Number(settingsStore.get().pipAutoHideSec || 5))));
-      return { autoPopped: false, ended: true };
-    }
+    const cleanSession = String(session || '').trim();
+    const explicitConvId = String(conversationId || '').trim();
 
-    // Derive a run key so manual dismiss suppresses re-popping during the same task,
-    // while a brand-new session or gap > 30s cleanly re-enables auto-popup.
-    const nextRunKey = session ? `sess:${session}` : `auto:${Math.floor(now / 30_000)}`;
-    if (nextRunKey !== activeRunKey) {
-      activeRunKey = nextRunKey;
-      if (dismissedRunKey && dismissedRunKey !== nextRunKey) {
-        dismissedRunKey = '';
+    // Determine stable per-run key.
+    let runKey = '';
+    if (cleanSession) {
+      runKey = `sess:${cleanSession}`;
+    } else if (explicitConvId) {
+      runKey = `conv:${explicitConvId}`;
+    } else {
+      const liveConv = activeConversationId !== null ? activeConversationId : await resolveLiveConversationId();
+      if (liveConv) {
+        runKey = `conv:${liveConv}`;
+      } else {
+        // Reuse existing non-ended auto run within 60s window if present.
+        const recentAuto = [...runs.values()].find(
+          (r) => r.runKey.startsWith('auto:') && !r.actionEnded && now - r.lastActivityAt < 60_000,
+        );
+        runKey = recentAuto ? recentAuto.runKey : `auto:${Math.floor(now / 60_000)}`;
       }
     }
 
-    actionEnded = false;
+    let run = runs.get(runKey);
+    const isEnd = Boolean(ended || phase === 'end' || tool === 'end_session');
+
+    if (isEnd) {
+      if (!run) {
+        // If `end_session` arrived without matching key, close the currently displayed non-manual run if any.
+        const fallback = runs.get(displayedRunKey);
+        if (fallback && !fallback.manual) {
+          run = fallback;
+        }
+      }
+      if (run) {
+        run.actionEnded = true;
+        run.inflightCount = 0;
+        run.actionTool = 'end_session';
+        run.actionApp = '';
+        run.actionLabel = '任务已完成';
+        run.lastActivityAt = now;
+        scheduleRunExpiry(run);
+        if (visible && displayedRunKey === run.runKey && platform === 'darwin' && proc) {
+          // Refresh PiP badge immediately to show completion while preserving portrait/landscape dimensions.
+          const url = buildPipUrl(run.activeTarget, { includeTarget: false });
+          const s = settingsStore.get();
+          const dims = computePipDimensions(s.pipSize, run.lastBounds || null);
+          sendHelper({
+            cmd: 'show',
+            url,
+            corner: s.pipCorner,
+            width: dims.width,
+            height: dims.height,
+          });
+        }
+      }
+      return { autoPopped: false, ended: true, runKey: run?.runKey || runKey };
+    }
+
+    if (!run) {
+      // Bind brand-new run to the conversation currently viewed in Antigravity (unless explicit).
+      const liveConv = explicitConvId || (await resolveLiveConversationId());
+      const boundConvId = typeof liveConv === 'string' ? liveConv : activeConversationId || '';
+      run = {
+        runKey,
+        session: cleanSession,
+        conversationId: boundConvId,
+        activeTarget: null,
+        actionLabel: '',
+        actionTool: '',
+        actionApp: '',
+        actionEnded: false,
+        inflightCount: 0,
+        lastInflightStartAt: 0,
+        lastActivityAt: now,
+        lastDirectActivityAt: isPassive ? 0 : now,
+        source: isPassive ? 'passive' : 'mcp',
+        dismissed: false,
+        auxFallbackOpened: false,
+        expireTimer: null,
+        manual: false,
+      };
+      runs.set(runKey, run);
+      trimRunCapacity();
+    } else {
+      // Preserve existing conversation binding so switching tabs mid-run never leaks into another chat!
+      if (!run.conversationId && explicitConvId) {
+        run.conversationId = explicitConvId;
+      }
+      run.lastActivityAt = now;
+      if (!isPassive) {
+        run.lastDirectActivityAt = now;
+        run.source = 'mcp';
+      }
+    }
+
+    run.actionEnded = false;
+    if (phase === 'start') {
+      run.inflightCount += 1;
+      run.lastInflightStartAt = now;
+    } else if (phase === 'finish') {
+      run.inflightCount = Math.max(0, run.inflightCount - 1);
+    }
+
+    let resolvedBounds = null;
     if (pid || windowId || app) {
       const resolved = await resolveTargetFromDiscovery({
         pid,
@@ -529,40 +854,79 @@ export function createPipManager({
       });
       if (resolved) {
         const changed =
-          !activeTarget ||
-          activeTarget.pid !== resolved.pid ||
-          activeTarget.windowId !== resolved.windowId;
-        activeTarget = {
+          !run.activeTarget ||
+          run.activeTarget.pid !== resolved.pid ||
+          run.activeTarget.windowId !== resolved.windowId;
+        run.activeTarget = {
           pid: resolved.pid,
           windowId: resolved.windowId,
-          appName: resolved.appName || app || activeTarget?.appName || '',
+          appName: resolved.appName || app || run.activeTarget?.appName || '',
         };
+        resolvedBounds = resolved.bounds;
+        if (resolved.bounds) run.lastBounds = resolved.bounds;
         if (changed) discovery?.invalidate?.();
       }
     }
 
     if (tool) {
-      actionTool = tool;
-      actionApp = activeTarget?.appName || app || '';
-      actionLabel = formatActionLabel(tool, actionApp);
+      run.actionTool = tool;
+      run.actionApp = run.activeTarget?.appName || app || '';
+      run.actionLabel = formatActionLabel(tool, run.actionApp);
     }
 
-    const s = settingsStore.get();
-    if (!s.autoPip) return { autoPopped: false, reason: 'auto_pip_disabled' };
-    if (dismissedRunKey === activeRunKey) return { autoPopped: false, reason: 'dismissed_for_run' };
+    scheduleRunExpiry(run);
 
-    const res = await show({
-      pid: activeTarget?.pid || null,
-      windowId: activeTarget?.windowId || null,
-      appName: activeTarget?.appName || app,
-      manual: false,
-    });
-    scheduleAutoHide();
-    return { autoPopped: Boolean(res.shown), ...res };
+    const s = settingsStore.get();
+    if (!s.autoPip) return { autoPopped: false, reason: 'auto_pip_disabled', runKey: run.runKey };
+    if (run.dismissed) return { autoPopped: false, reason: 'dismissed_for_run', runKey: run.runKey };
+
+    // Conversation isolation: if the user switched to another conversation, track in background without popping!
+    if (!isRunEligibleForConversation(run, activeConversationId)) {
+      return {
+        autoPopped: false,
+        reason: 'background_conversation',
+        runKey: run.runKey,
+        conversationId: run.conversationId,
+      };
+    }
+
+    const res = await displayRun(run, { manual: false, resolvedBounds });
+    return {
+      autoPopped: Boolean(res.shown),
+      conversationId: run.conversationId,
+      ...res,
+    };
   }
 
-  function getStatus() {
+  function hasActiveRuns() {
+    return runs.size > 0;
+  }
+
+  function getStatus({ conversationId = null } = {}) {
     const s = settingsStore.get();
+    const queryConv =
+      conversationId !== null && conversationId !== undefined && String(conversationId).trim() !== ''
+        ? String(conversationId).trim()
+        : activeConversationId;
+
+    const scopedRun =
+      (conversationId
+        ? selectBestRun(queryConv, { includeAutoDisabled: true })
+        : runs.get(displayedRunKey) || selectBestRun(queryConv, { includeAutoDisabled: true })) ||
+      null;
+
+    const activeRuns = [...runs.values()].map((r) => ({
+      runKey: r.runKey,
+      session: r.session,
+      conversationId: r.conversationId,
+      appName: r.activeTarget?.appName || r.actionApp || '',
+      pid: r.activeTarget?.pid || null,
+      windowId: r.activeTarget?.windowId || null,
+      inflightCount: isRunInflight(r) ? r.inflightCount : 0,
+      ended: r.actionEnded,
+      dismissed: r.dismissed,
+    }));
+
     return {
       supported: platform === 'darwin',
       autoPip: s.autoPip,
@@ -571,13 +935,17 @@ export function createPipManager({
       autoHideSec: s.pipAutoHideSec,
       visible,
       expanded,
-      activeTarget,
-      actionLabel,
-      actionTool,
-      actionApp,
-      actionEnded,
+      activeConversationId,
+      displayedRunKey,
+      activeTarget: scopedRun?.activeTarget || null,
+      actionLabel: scopedRun?.actionLabel || '',
+      actionTool: scopedRun?.actionTool || '',
+      actionApp: scopedRun?.actionApp || '',
+      actionEnded: Boolean(scopedRun?.actionEnded),
+      inflightCount: scopedRun && isRunInflight(scopedRun) ? scopedRun.inflightCount : 0,
       lastActivityAt,
       lastDirectActivityAt,
+      activeRuns,
       helperReady: Boolean(helperBin && proc && !proc.killed),
       error: compileError || null,
     };
@@ -585,7 +953,11 @@ export function createPipManager({
 
   function destroy() {
     destroyed = true;
-    clearAutoHide();
+    for (const run of runs.values()) {
+      clearRunTimer(run);
+    }
+    runs.clear();
+    displayedRunKey = '';
     if (proc) {
       sendHelper({ cmd: 'quit' });
       const child = proc;
@@ -601,6 +973,8 @@ export function createPipManager({
     hide,
     setExpanded,
     reportActivity,
+    setActiveConversation,
+    hasActiveRuns,
     getStatus,
     destroy,
   };

@@ -5,7 +5,17 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
-import { createHostSidebarInjector, isHubTarget, readCdpPort } from '../src/cdp/injector.mjs';
+import {
+  buildContentBoundsProbeScript,
+  buildHostClientScript,
+  buildOpenAuxPaneScript,
+} from '../src/cdp/client-script.mjs';
+import {
+  createHostSidebarInjector,
+  extractConversationIdFromUrl,
+  isHubTarget,
+  readCdpPort,
+} from '../src/cdp/injector.mjs';
 import { createMcpFilterProxy } from '../src/mcp/proxy.mjs';
 import {
   DEFAULT_SETTINGS,
@@ -334,6 +344,11 @@ test('CDP host injector reads DevToolsActivePort, mounts hub targets, opens sett
 
   assert.deepEqual(readCdpPort(portFile), { port: 50011, browserPath: '/devtools/browser/fake' });
   assert.equal(
+    extractConversationIdFromUrl('https://127.0.0.1:50015/c/b98f560e-72ad-4040-93d0-1fc5a41fe9ef?project=foo'),
+    'b98f560e-72ad-4040-93d0-1fc5a41fe9ef',
+  );
+  assert.equal(extractConversationIdFromUrl('https://127.0.0.1:50015/customizations'), '');
+  assert.equal(
     isHubTarget({
       type: 'page',
       title: 'My Task - Antigravity',
@@ -406,6 +421,9 @@ test('CDP host injector reads DevToolsActivePort, mounts hub targets, opens sett
     const openAuxRes = await injector.openAuxPaneInHost();
     assert.deepEqual(openAuxRes, { opened: true, via: 'plugins_submenu' });
 
+    const activeConv = await injector.getActiveConversationId();
+    assert.equal(activeConv, '123');
+
     await injector.setEnabled(false);
     assert.equal(injector.getStatus().mounted, false);
     assert.ok(evals.some((e) => e.expression.includes('dispose?.()')));
@@ -422,6 +440,11 @@ test('CDP host injector reads DevToolsActivePort, mounts hub targets, opens sett
     assert.match(mountScript, /aria-expanded/);
     assert.match(mountScript, /new-tab-card-extensions/);
     assert.match(mountScript, /plugins-submenu-item/);
+
+    // Guard against template-literal escape regressions across all generated CDP scripts.
+    assert.doesNotThrow(() => new Function(buildHostClientScript({ port: 54267, token: 'secret', version: '0.1.0' })));
+    assert.doesNotThrow(() => new Function(buildOpenAuxPaneScript()));
+    assert.doesNotThrow(() => new Function(buildContentBoundsProbeScript()));
   } finally {
     await injector.stop();
     rmSync(dir, { recursive: true, force: true });

@@ -80,11 +80,13 @@ test('runtime-bridge writes, reads, PID-guards cleanup, and extracts tool activi
     assert.equal(extractActivityFromToolCall('list_apps', {}), null);
     assert.deepEqual(
       extractActivityFromToolCall('click', { pid: 123, window_id: 456, session: 's1' }),
-      { tool: 'click', pid: 123, windowId: 456, app: '', session: 's1', ended: false },
+      { tool: 'click', pid: 123, windowId: 456, app: '', session: 's1', conversationId: '', phase: 'start', ended: false },
     );
     assert.deepEqual(extractActivityFromToolCall('end_session', { session: 's1' }), {
       tool: 'end_session',
       session: 's1',
+      conversationId: '',
+      phase: 'end',
       ended: true,
     });
 
@@ -385,6 +387,8 @@ test('MCP proxy resolves element_token via snapshot cache, nested run_steps, and
     windowId: 86787,
     app: '计算器',
     session: 'calc-3',
+    conversationId: '',
+    phase: 'start',
     ended: false,
   });
 
@@ -545,6 +549,111 @@ test('createPipManager falls back to Right Aux Pane on non-macOS or helper failu
     assert.equal(rManual.mode, 'windows-default');
     assert.equal(auxCalls, 3);
     assert.equal(popoutCalls, 1);
+
+    mgr.destroy();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('createPipManager isolates concurrent conversations, hides on chat switch, and never flickers while tools are in flight', async () => {
+  const dir = makeTempDir();
+  try {
+    const settingsStore = createSettingsStore({ filePath: join(dir, 'settings.json') });
+    settingsStore.update({ pipAutoHideSec: 5 });
+
+    const windows = [
+      { pid: 20473, windowId: 86787, appName: '计算器', title: '计算器', bounds: { x: 371, y: 372, width: 230, height: 408 } },
+      { pid: 1299, windowId: 59, appName: '备忘录', title: '备忘录', bounds: { x: 164, y: 230, width: 1000, height: 660 } },
+    ];
+    let currentConv = 'conv-A';
+    const { proc, sent } = createFakePipChild();
+
+    const mgr = createPipManager({
+      getServerInfo: () => ({ origin: 'http://127.0.0.1:55555', port: 55555, adminToken: 'adm' }),
+      settingsStore,
+      discovery: { getSnapshot: async () => ({ windows }), invalidate() {} },
+      getActiveConversationId: async () => currentConv,
+      platform: 'darwin',
+      ensureBinary: () => ({ available: true, binaryPath: '/fake/agy-pip-helper' }),
+      spawnFn: () => proc,
+    });
+
+    // 1. Conv A starts a long-running in-flight run_steps on Calculator
+    const aStart = await mgr.reportActivity({
+      tool: 'run_steps',
+      pid: 20473,
+      windowId: 86787,
+      app: '计算器',
+      session: 'calc-A',
+      phase: 'start',
+    });
+    assert.equal(aStart.autoPopped, true);
+    assert.equal(aStart.conversationId, 'conv-A');
+    assert.equal(mgr.getStatus().visible, true);
+    assert.equal(mgr.getStatus().inflightCount, 1);
+    assert.equal(mgr.getStatus().activeTarget.pid, 20473);
+    assert.ok(sent[sent.length - 1].height > sent[sent.length - 1].width, 'Calculator PiP should be portrait');
+
+    // 2. User switches to Conv B (no active run) -> Conv A PiP hides immediately without dismissing Conv A!
+    currentConv = 'conv-B';
+    const swB = await mgr.setActiveConversation('conv-B');
+    assert.equal(swB.changed, true);
+    assert.equal(mgr.getStatus().visible, false);
+    assert.equal(mgr.getStatus().activeTarget, null);
+    assert.equal(sent[sent.length - 1].cmd, 'hide');
+
+    // 3. Conv A finishes its step & fires another click while user is STILL on Conv B -> must NOT pop over Conv B!
+    const aFinish = await mgr.reportActivity({
+      tool: 'run_steps',
+      pid: 20473,
+      windowId: 86787,
+      app: '计算器',
+      session: 'calc-A',
+      phase: 'finish',
+    });
+    assert.equal(aFinish.autoPopped, false);
+    assert.equal(aFinish.reason, 'background_conversation');
+    assert.equal(mgr.getStatus().visible, false);
+
+    // 4. Conv B starts its own concurrent task on Notes -> pops landscape PiP for Conv B only!
+    const bStart = await mgr.reportActivity({
+      tool: 'type_text',
+      pid: 1299,
+      windowId: 59,
+      app: '备忘录',
+      session: 'notes-B',
+      phase: 'start',
+    });
+    assert.equal(bStart.autoPopped, true);
+    assert.equal(bStart.conversationId, 'conv-B');
+    assert.equal(mgr.getStatus().visible, true);
+    assert.equal(mgr.getStatus().activeTarget.pid, 1299);
+    assert.equal(mgr.getStatus().activeRuns.length, 2);
+    assert.ok(sent[sent.length - 1].width > sent[sent.length - 1].height, 'Notes PiP should be landscape');
+
+    // 5. Conv A calls end_session in the background -> must NOT interrupt Conv B's active PiP!
+    await mgr.reportActivity({ tool: 'end_session', session: 'calc-A', phase: 'end', ended: true });
+    assert.equal(mgr.getStatus().visible, true);
+    assert.equal(mgr.getStatus().activeTarget.pid, 1299);
+    assert.equal(mgr.getStatus().actionEnded, false);
+
+    // 6. Switch back to Conv A -> sees Conv A's finished Calculator PiP in portrait dimensions;
+    //    dismiss Conv A -> switch back to Conv B -> Conv B is still active and unaffected!
+    currentConv = 'conv-A';
+    await mgr.setActiveConversation('conv-A');
+    assert.equal(mgr.getStatus().visible, true);
+    assert.equal(mgr.getStatus().activeTarget.pid, 20473);
+    assert.equal(mgr.getStatus().actionEnded, true);
+    assert.ok(sent[sent.length - 1].height > sent[sent.length - 1].width, 'ended Calculator PiP retains portrait dims');
+
+    mgr.hide({ userDismissed: true });
+    assert.equal(mgr.getStatus().visible, false);
+
+    currentConv = 'conv-B';
+    await mgr.setActiveConversation('conv-B');
+    assert.equal(mgr.getStatus().visible, true);
+    assert.equal(mgr.getStatus().activeTarget.pid, 1299);
 
     mgr.destroy();
   } finally {

@@ -517,6 +517,11 @@
       if (!ev.data || typeof ev.data !== 'object') return;
       if (ev.data.type === 'agy-cu-open-aux-result' && ev.data.opened === false) {
         showToast(t('toast.aux_unavailable'));
+      } else if (ev.data.type === 'agy-cu-host-context' && typeof ev.data.conversationId === 'string') {
+        void apiFetch('/api/host/context', {
+          method: 'POST',
+          body: JSON.stringify({ conversationId: ev.data.conversationId }),
+        }).catch(() => {});
       }
     });
 
