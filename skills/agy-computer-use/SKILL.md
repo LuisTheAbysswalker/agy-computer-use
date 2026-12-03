@@ -1,25 +1,30 @@
 ---
 name: agy-computer-use
-description: Open the AGY Computer Use live preview Sidecar panel in Antigravity's right Aux Pane so the user can watch background Computer Use / virtual-display automation in real time, zoom/pan in-pane, or pop out a standalone HD monitor. Use whenever the user asks to open the live computer-use preview, watch an agent run desktop tasks, or troubleshoot Cua Driver preview status.
+description: Operate native desktop applications in the background (or inside a macOS virtual display) via AGY Computer Use's lean desktop MCP server, and open the Codex-style live preview Sidecar panel in Antigravity's right Aux Pane. Use whenever the user asks to control a native GUI app, open the live computer-use preview, watch an agent automate desktop apps, or check Computer Use permissions.
 ---
 
-# AGY Computer Use · 实时围观侧栏 (`agy-computer-use`)
+# AGY Computer Use (`agy-computer-use`)
 
-`agy-computer-use` adds a Codex-style live desktop & virtual-display monitor Sidecar to Google Antigravity's right Auxiliary Pane, powered by `cua-driver` (`display_only: true` zero-interference frame capture).
+`agy-computer-use` bundles two tightly integrated capabilities powered by the local `cua-driver` runtime:
+
+1. **Lean Desktop MCP (`agy-computer-use_desktop`)**: Curated 33-tool desktop profile (strips 30 browser-conflicting, deprecated, and vanity cursor tools to cut 38% schema tokens; `AGY_CU_TOOL_PROFILE=minimal` cuts 71%; `full` passes all tools through).
+2. **Codex-Style Live Preview Sidecar**: Real-time zero-interference monitor in Antigravity's right Aux Pane with in-pane zoom/pan and standalone HD pop-out.
 
 ## Opening the Live Preview Panel
 
-Whenever the user wants to watch a background Computer Use task or inspect a virtual display (`agent_display`), surface the one-click Sidecar pill so they can open or toggle the right Aux Pane immediately:
+Surface the one-click Sidecar pill whenever the user wants to watch a background or virtual-display task live:
 
 - [AGY Computer Use](sidecar://agy-computer-use/live_pane/)
 
-To manage or toggle the plugin on Antigravity's Customizations page, link to:
+To enable, disable, or inspect the plugin on Antigravity's Customizations page:
 
 - [AGY Computer Use](customization://agy-computer-use)
 
-## Recommended Background + Virtual Display Workflow
+## Core Background GUI Automation Discipline
 
-1. Surface `[AGY Computer Use](sidecar://agy-computer-use/live_pane/)` when running a multi-step GUI task so the user can watch live in the sidebar (click to zoom/pan in-pane, or pop out an HD window).
-2. Prefer `cua-driver`'s background route (`launch_app`, `get_window_state`, `run_steps` with `delivery_mode: "background"`, `invoke_menu`) and, on macOS when zero visual disruption is desired, create a virtual display via `agent_display({action: "create"})` and place the target window inside it via `set_window_frame`.
-3. The live preview panel captures frames with `display_only: true, include_accessibility_tree: false`, so it never invalidates your active `element_token` snapshots.
-4. Always clean up virtual displays (`agent_display({action: "remove"})`) and call `end_session` when the task completes.
+1. **Never steal focus**: Always use `launch_app` (never `open -a` or `osascript ... activate`) and keep `delivery_mode: "background"`. Escalate to `"foreground"` only with explicit user permission.
+2. **Target narrowly & act by `element_token`**: Start with `list_windows` and targeted `get_window_state({pid, window_id, query, include_screenshot: false})`. Address controls by `<snapshot_id>:<row>` (never invented indices). Use pixel coordinates only when a surface is absent from the AX tree.
+3. **Batch known steps**: Execute sequential actions in one `run_steps({steps, observe: {}})` call instead of one tool call per click. Use `invoke_menu` for native application menu paths (`["File", "Close"]` / `["文件", "关闭"]`).
+4. **Virtual display isolation (macOS)**: When zero visual disruption is desired, create a virtual screen with `agent_display({action: "create", width: 1280, height: 800, session})` and move the target window into its bounds via `set_window_frame`. Always remove it and call `end_session` when done.
+5. **Zero-interference live preview**: The `live_pane` Sidecar captures frames using `display_only: true, include_accessibility_tree: false`, so watching live never invalidates active `element_token` snapshots.
+6. **Verify at checkpoints**: Confirm postconditions from fresh `get_window_state` / `verify_state` readback — `effect: "unverifiable"` is not proof of success. If macOS permissions are off, guide the user to run `~/.local/bin/cua-driver permissions grant`.

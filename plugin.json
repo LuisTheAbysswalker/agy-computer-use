@@ -1,7 +1,7 @@
 {
   "name": "agy-computer-use",
   "displayName": "AGY Computer Use",
-  "description": "Codex-style live desktop & virtual-display preview Sidecar for Google Antigravity — watch background Computer Use agents in real time, zoom/pan in-pane, or pop out an HD monitor.",
+  "description": "All-in-one Computer Use plugin for Google Antigravity — lean desktop MCP proxy (cuts 38%–71% schema bloat & strips browser conflicts) + Codex-style live desktop & virtual-display preview Sidecar powered by cua-driver.",
   "version": "0.1.0",
   "logo": "assets/logo.png",
   "author": {
@@ -9,7 +9,7 @@
   },
   "suggestedPrompts": [
     "Open the AGY Computer Use live preview pane",
-    "Use Cua Driver to run a background task inside a virtual display and monitor it live",
-    "Check Cua Driver daemon health, active sessions, and macOS permissions"
+    "Run Calculator in the background inside a virtual display and compute 17 × 23",
+    "Check Computer Use daemon health, active sessions, and macOS permissions"
   ]
 }
