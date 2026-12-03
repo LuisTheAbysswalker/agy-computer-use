@@ -31,9 +31,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
   toolProfile: 'desktop',
   extraTools: Object.freeze([]),
   disableTools: Object.freeze([]),
-  // Floating Always-on-Top PiP (Codex-style, ON by default)
+  // Floating Always-on-Top PiP (Codex-style, ON by default, top-left corner)
   autoPip: true,
-  pipCorner: 'top-right',
+  pipCorner: 'top-left',
   pipSize: 'medium',
   pipAutoHideSec: 8,
   // Live Preview Performance

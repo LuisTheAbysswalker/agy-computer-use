@@ -281,7 +281,7 @@
       $('pip-hero-badge').textContent = autoPip ? 'ON' : 'OFF';
       $('pip-hero-badge').classList.toggle('off', !autoPip);
     }
-    if ($('set-pip-corner')) $('set-pip-corner').value = s.pipCorner || 'top-right';
+    if ($('set-pip-corner')) $('set-pip-corner').value = s.pipCorner || 'top-left';
     if ($('set-pip-size')) $('set-pip-size').value = s.pipSize || 'medium';
     if ($('set-pip-autohide')) {
       const val = String(s.pipAutoHideSec ?? 8);
@@ -402,7 +402,7 @@
       } else if (pip.error) {
         pipDetail.textContent = t('pip.status.error', { err: pip.error });
       } else {
-        const cornerKey = `pip.corner.${pip.corner || 'top-right'}`;
+        const cornerKey = `pip.corner.${pip.corner || 'top-left'}`;
         pipDetail.textContent = t('pip.status.detail', {
           state: pip.visible ? t('pip.status.visible') : t('pip.status.standby'),
           corner: t(cornerKey),
@@ -477,6 +477,15 @@
   }
 
   function wireEvents() {
+    // Subtle sticky header divider when scrolled (matching Powertools)
+    const scrollEl = $('main-scroll');
+    const headerWrap = $('page-header-wrap');
+    if (scrollEl && headerWrap) {
+      scrollEl.addEventListener('scroll', () => {
+        headerWrap.dataset.scrolled = scrollEl.scrollTop > 4 ? '1' : '0';
+      }, { passive: true });
+    }
+
     if (IS_EMBEDDED_HOST) {
       $('btn-back-top')?.classList.remove('hidden');
       $('btn-close-header')?.classList.remove('hidden');

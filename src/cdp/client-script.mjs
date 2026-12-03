@@ -1,7 +1,7 @@
 // Self-contained, namespaced DOM script injected into Antigravity's Hub renderer via CDP (`src/cdp/client-script.mjs`).
 // Zero React/router private-symbol monkey-patching — coexists cleanly with agy-powertools and host upgrades.
 
-const HOST_SCRIPT_REV = 6;
+const HOST_SCRIPT_REV = 7;
 
 // Monochrome Material-Symbols-style 16x16 desktop + pointer icon matching Antigravity's native sidebar aesthetic.
 const COMPACT_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true" style="flex-shrink:0"><path d="M340-140v-60h110v-80H180q-33 0-56.5-23.5T100-360v-380q0-33 23.5-56.5T180-820h600q33 0 56.5 23.5T860-740v380q0 33-23.5 56.5T780-280H510v80h110v60H340ZM180-340h600q8 0 14-6t6-14v-380q0-8-6-14t-14-6H180q-8 0-14 6t-6 14v380q0 8 6 14t14 6Zm210-310 215 112-86 24-28 86-101-222Z"/></svg>`;
@@ -28,6 +28,7 @@ export function buildHostClientScript({ port, token, version, pluginId = 'agy-co
 
     const NAV_ATTR = 'sidebar-nav';
     const OVERLAY_ATTR = 'settings-overlay';
+    const STYLE_ATTR = 'sidebar-style';
     const THEME_VARS = [
       '--background', '--foreground', '--card', '--card-foreground',
       '--popover', '--popover-foreground', '--primary', '--primary-foreground',
@@ -211,10 +212,23 @@ export function buildHostClientScript({ port, token, version, pluginId = 'agy-co
       }
     }
 
+    function ensureSidebarOrderStyle() {
+      if (document.querySelector('style[data-agy-cu-root="' + STYLE_ATTR + '"]')) return;
+      const style = document.createElement('style');
+      style.dataset.agyCuRoot = STYLE_ATTR;
+      // Place Computer Use visually right below Powertools and above Powertools' running-group without mutating DOM order.
+      style.textContent =
+        'div:has(> [data-agy-cu-root="' +
+        NAV_ATTR +
+        '"]) > [data-agy-powertools-root="sidebar-running-group"] { order: 10 !important; }';
+      (document.head || document.documentElement).appendChild(style);
+    }
+
     function ensureNavMounted() {
       if (disposed) return false;
       const anchor = findSidebarAnchor();
       if (!anchor) return false;
+      ensureSidebarOrderStyle();
 
       // Once mounted inside the sidebar container, never detach/re-insert on mutation ticks so clicks are never cancelled.
       if (navWrap && navWrap.isConnected && navWrap.parentElement === anchor.container) {

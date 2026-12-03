@@ -15,7 +15,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     private var currentUrl: String = ""
     private var expanded: Bool = false
     private var compactSize: NSSize = NSSize(width: 360, height: 240)
-    private var lastCorner: String = "top-right"
+    private var lastCorner: String = "top-left"
     private var savedCompactOrigin: NSPoint? = nil
     private var userHasDragged: Bool = false
     private var isProgrammaticMove: Bool = false

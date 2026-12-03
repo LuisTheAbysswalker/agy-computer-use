@@ -9,111 +9,98 @@
     <!--__SIDECAR_BOOT__-->
   </head>
   <body>
-    <div class="settings-shell">
-      <aside class="settings-nav">
-        <!-- Prominent top-left Back to Chat pill when embedded inside Antigravity -->
-        <button
-          type="button"
-          id="btn-back-top"
-          class="back-pill hidden"
-          data-i18n-title="settings.nav.close_title"
-        >
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
-            <path d="M9.8 3.5L5.3 8l4.5 4.5" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
-          <span data-i18n="common.back_to_chat">返回对话</span>
-        </button>
+    <div class="cu-page">
+      <!-- Powertools-inspired single-column centered sticky header (ZERO double sidebar!) -->
+      <header id="page-header-wrap" class="cu-header-wrap">
+        <div class="cu-header">
+          <div class="cu-header-top">
+            <div class="cu-title-group">
+              <button
+                type="button"
+                id="btn-back-top"
+                class="cu-back-btn hidden"
+                data-i18n-title="settings.nav.close_title"
+              >
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
+                  <path d="M9.8 3.5L5.3 8l4.5 4.5" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+                <span data-i18n="common.back_to_chat">返回对话</span>
+              </button>
+              <div class="cu-brand">
+                <img class="cu-brand-logo" src="/assets/logo.svg" alt="AGY Computer Use" />
+                <h1 class="cu-brand-title">Computer Use</h1>
+                <span id="nav-version" class="cu-version-pill">v0.1.0</span>
+              </div>
+            </div>
 
-        <div class="nav-brand">
-          <img class="nav-logo" src="/assets/logo.svg" alt="AGY Computer Use" />
-          <div class="nav-brand-text">
-            <div class="nav-title">AGY Computer Use</div>
-            <div id="nav-version" class="nav-sub">v0.1.0</div>
+            <div class="cu-header-actions">
+              <span id="save-badge" class="save-badge hidden" data-i18n="common.save_badge">已保存</span>
+              <button type="button" id="btn-nav-pip" class="btn-primary" data-i18n="settings.nav.pop_pip">
+                弹出悬浮 PiP
+              </button>
+              <button type="button" id="btn-open-aux" class="btn-secondary" data-i18n="settings.nav.open_aux">
+                打开右侧小窗
+              </button>
+              <button
+                type="button"
+                id="btn-refresh-diag"
+                class="btn-icon"
+                data-i18n-title="common.refresh"
+                aria-label="Refresh"
+              >
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                  <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6M13.5 2.5v2.9h-2.9" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                id="btn-close-header"
+                class="btn-close-pill hidden"
+                data-i18n-title="settings.nav.close_title"
+              >
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
+                  <path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6" stroke-linecap="round" />
+                </svg>
+                <span data-i18n="common.close">关闭</span>
+                <kbd class="kbd-cap">Esc</kbd>
+              </button>
+            </div>
           </div>
-        </div>
 
-        <nav class="nav-list" role="tablist" aria-label="Settings sections">
-          <button type="button" class="nav-item active" data-tab="overview" role="tab" aria-selected="true">
-            <svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6">
-              <rect x="3" y="3" width="5.8" height="5.8" rx="1.5" />
-              <rect x="11.2" y="3" width="5.8" height="5.8" rx="1.5" />
-              <rect x="3" y="11.2" width="5.8" height="5.8" rx="1.5" />
-              <rect x="11.2" y="11.2" width="5.8" height="5.8" rx="1.5" />
-            </svg>
-            <span data-i18n="settings.nav.overview">概览与诊断</span>
-          </button>
-          <button type="button" class="nav-item" data-tab="preview" role="tab" aria-selected="false">
-            <svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6">
-              <rect x="2.4" y="3.6" width="15.2" height="12.8" rx="2.4" />
-              <rect x="9.6" y="9.2" width="5.8" height="4.8" rx="1.1" fill="currentColor" fill-opacity="0.22" />
-            </svg>
-            <span data-i18n="settings.nav.preview">悬浮 PiP 与画质</span>
-          </button>
-          <button type="button" class="nav-item" data-tab="mcp" role="tab" aria-selected="false">
-            <svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6">
-              <path d="M3.5 5.5h4.5m3 0h5.5M3.5 10h9.5m3 0h.5M3.5 14.5h2.5m3 0h7.5" stroke-linecap="round" />
-              <circle cx="9.5" cy="5.5" r="1.6" />
-              <circle cx="14.5" cy="10" r="1.6" />
-              <circle cx="7.5" cy="14.5" r="1.6" />
-            </svg>
-            <span data-i18n="settings.nav.mcp">MCP 工具精简</span>
-          </button>
-          <button type="button" class="nav-item" data-tab="host" role="tab" aria-selected="false">
-            <svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6">
-              <rect x="2.6" y="3.5" width="14.8" height="10.2" rx="2" />
-              <path d="M7.2 16.5h5.6M10 13.7v2.8" stroke-linecap="round" />
-            </svg>
-            <span data-i18n="settings.nav.host">虚拟屏与宿主</span>
-          </button>
-        </nav>
+          <div class="cu-header-nav">
+            <nav class="cu-tabs" role="tablist" aria-label="Settings sections">
+              <button type="button" class="nav-item active" data-tab="overview" role="tab" aria-selected="true">
+                <span data-i18n="settings.nav.overview">概览与诊断</span>
+              </button>
+              <button type="button" class="nav-item" data-tab="preview" role="tab" aria-selected="false">
+                <span data-i18n="settings.nav.preview">悬浮 PiP 与画质</span>
+              </button>
+              <button type="button" class="nav-item" data-tab="mcp" role="tab" aria-selected="false">
+                <span data-i18n="settings.nav.mcp">MCP 工具精简</span>
+              </button>
+              <button type="button" class="nav-item" data-tab="host" role="tab" aria-selected="false">
+                <span data-i18n="settings.nav.host">虚拟屏与宿主</span>
+              </button>
+            </nav>
 
-        <div class="nav-footer">
-          <button type="button" id="btn-nav-pip" class="btn-primary btn-full" data-i18n="settings.nav.pop_pip">
-            弹出悬浮 PiP
-          </button>
-          <button type="button" id="btn-open-aux" class="btn-secondary btn-full" data-i18n="settings.nav.open_aux">
-            打开右侧小窗
-          </button>
-        </div>
-      </aside>
-
-      <main class="settings-main">
-        <header class="main-header">
-          <div class="header-title-wrap">
-            <h1 id="section-title" class="section-title" data-i18n="settings.tab.overview.title">概览与诊断</h1>
-            <p id="section-desc" class="section-desc" data-i18n="settings.tab.overview.desc">
-              查看本地驱动运行状态、系统权限与实时截帧性能。
-            </p>
-          </div>
-          <div class="header-actions">
-            <span id="save-badge" class="save-badge hidden" data-i18n="common.save_badge">已保存</span>
             <div class="lang-switch" id="header-lang-switch" role="group" aria-label="Language">
               <button type="button" class="lang-pill" data-lang="auto" data-i18n="common.lang_auto">跟随系统</button>
               <button type="button" class="lang-pill" data-lang="zh-CN" data-i18n="common.lang_zh">中文</button>
               <button type="button" class="lang-pill" data-lang="en" data-i18n="common.lang_en">EN</button>
             </div>
-            <button type="button" id="btn-refresh-diag" class="btn-icon-label" data-i18n-title="common.refresh">
-              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
-                <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6M13.5 2.5v2.9h-2.9" stroke-linecap="round" stroke-linejoin="round" />
-              </svg>
-              <span data-i18n="common.refresh">刷新状态</span>
-            </button>
-            <button
-              type="button"
-              id="btn-close-header"
-              class="btn-close-pill hidden"
-              data-i18n-title="settings.nav.close_title"
-            >
-              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
-                <path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6" stroke-linecap="round" />
-              </svg>
-              <span data-i18n="common.close">关闭</span>
-              <kbd class="kbd-cap">Esc</kbd>
-            </button>
           </div>
-        </header>
+        </div>
+      </header>
 
-        <div class="main-scroll">
+      <main id="main-scroll" class="cu-scroll">
+        <div class="cu-body">
+          <div class="cu-section-intro">
+            <h2 id="section-title" class="section-title" data-i18n="settings.tab.overview.title">概览与诊断</h2>
+            <p id="section-desc" class="section-desc" data-i18n="settings.tab.overview.desc">
+              查看本地驱动运行状态、系统权限与实时截帧性能。
+            </p>
+          </div>
+
           <!-- TAB 1: Overview & Diagnostics -->
           <section id="tab-overview" class="tab-panel">
             <div class="kpi-grid">
@@ -278,10 +265,10 @@
                   </div>
                 </div>
                 <select id="set-pip-corner" class="select-field">
-                  <option value="top-right" data-i18n="pip.corner.top-right">右上角（推荐）</option>
-                  <option value="bottom-right" data-i18n="pip.corner.bottom-right">右下角</option>
-                  <option value="top-left" data-i18n="pip.corner.top-left">左上角</option>
+                  <option value="top-left" data-i18n="pip.corner.top-left">左上角（推荐）</option>
+                  <option value="top-right" data-i18n="pip.corner.top-right">右上角</option>
                   <option value="bottom-left" data-i18n="pip.corner.bottom-left">左下角</option>
+                  <option value="bottom-right" data-i18n="pip.corner.bottom-right">右下角</option>
                 </select>
               </div>
               <div class="row-item">
