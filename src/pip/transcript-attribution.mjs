@@ -1,0 +1,360 @@
+// Deterministic caller conversation attribution via local Antigravity conversation transcripts (`src/pip/transcript-attribution.mjs`).
+//
+// When a conversation invokes an `agy-computer-use` MCP tool without passing an explicit `conversation_id`
+// (for example, a long-running chat opened before the schema hint or a model that omits optional args),
+// Antigravity still records the exact `PLANNER_RESPONSE` tool call in:
+//   `<appDataDir>/brain/<conversation-id>/.system_generated/logs/transcript.jsonl`
+// Reading only the small tail of the few most recently modified transcripts takes <1ms and attributes
+// the tool call to its exact calling conversation instead of guessing from whichever tab is focused.
+
+import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { buildAppMatchTokens } from './app-match.mjs';
+
+const CONV_DIR_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{7,127}$/;
+const DEFAULT_MAX_AGE_MS = 120_000;
+const DEFAULT_MAX_FILES = 8;
+const DEFAULT_TAIL_BYTES = 64 * 1024;
+const SESSION_MATCH_WINDOW_MS = 180_000;
+const TARGET_MATCH_WINDOW_MS = 90_000;
+const TOOL_ONLY_WINDOW_MS = 15_000;
+
+export function resolveBrainDir({ home = homedir(), env = process.env } = {}) {
+  if (env.AGY_CU_BRAIN_DIR && env.AGY_CU_BRAIN_DIR.trim()) {
+    return env.AGY_CU_BRAIN_DIR.trim();
+  }
+  const appDataDir =
+    (env.ANTIGRAVITY_APP_DATA_DIR && env.ANTIGRAVITY_APP_DATA_DIR.trim()) ||
+    join(home, '.gemini', 'antigravity');
+  return join(appDataDir, 'brain');
+}
+
+function unwrapJsonValue(raw) {
+  if (typeof raw !== 'string') return raw;
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+    (trimmed.startsWith('[') && trimmed.endsWith(']'))
+  ) {
+    try {
+      return JSON.parse(trimmed);
+    } catch {
+      return raw;
+    }
+  }
+  return raw;
+}
+
+function unwrapJsonString(raw) {
+  const val = unwrapJsonValue(raw);
+  return typeof val === 'string' ? val.trim() : '';
+}
+
+function unwrapJsonObject(raw) {
+  const val = unwrapJsonValue(raw);
+  if (val && typeof val === 'object' && !Array.isArray(val)) {
+    return val;
+  }
+  return null;
+}
+
+function readTailLines(filePath, fileSize, tailBytes) {
+  const bytesToRead = Math.min(fileSize, Math.max(1024, tailBytes));
+  const start = Math.max(0, fileSize - bytesToRead);
+  const buf = Buffer.allocUnsafe(bytesToRead);
+  let fd;
+  try {
+    fd = openSync(filePath, 'r');
+    const bytesRead = readSync(fd, buf, 0, bytesToRead, start);
+    const text = buf.subarray(0, bytesRead).toString('utf8');
+    const lines = text.split('\n');
+    // If we started mid-file, discard the truncated first fragment.
+    return start > 0 ? lines.slice(1) : lines;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore close errors.
+      }
+    }
+  }
+}
+
+function extractMcpToolCalls(entry) {
+  if (!entry || entry.type !== 'PLANNER_RESPONSE' || !Array.isArray(entry.tool_calls)) {
+    return [];
+  }
+  const calls = [];
+  for (const tc of entry.tool_calls) {
+    if (!tc || typeof tc !== 'object') continue;
+    if (tc.name === 'call_mcp_tool' && tc.args && typeof tc.args === 'object') {
+      const serverName = unwrapJsonString(tc.args.ServerName || tc.args.server_name);
+      if (!serverName || !serverName.toLowerCase().includes('agy-computer-use')) continue;
+      const toolName = unwrapJsonString(tc.args.ToolName || tc.args.tool_name);
+      if (!toolName) continue;
+      const toolArgs = unwrapJsonObject(tc.args.Arguments || tc.args.arguments) || {};
+      calls.push({ toolName, toolArgs });
+      continue;
+    }
+    if (typeof tc.name === 'string' && tc.name.toLowerCase().includes('agy-computer-use')) {
+      const m = tc.name.match(/agy-computer-use[_a-z0-9-]*?[_/]([a-z][a-z0-9_]+)$/i);
+      if (!m) continue;
+      const rawArgs = tc.args && typeof tc.args === 'object' ? tc.args : {};
+      const toolArgs = {};
+      for (const [k, v] of Object.entries(rawArgs)) {
+        toolArgs[k] = unwrapJsonValue(v);
+      }
+      calls.push({ toolName: m[1], toolArgs });
+    }
+  }
+  return calls;
+}
+
+function extractArgIdentifiers(toolArgs) {
+  const session = typeof toolArgs?.session === 'string' ? toolArgs.session.trim() : '';
+  let pid = Number(toolArgs?.pid);
+  let windowId = Number(toolArgs?.window_id ?? toolArgs?.windowId);
+  let app = String(
+    toolArgs?.bundle_id || toolArgs?.app || toolArgs?.name || toolArgs?.app_name || '',
+  ).trim();
+
+  pid = Number.isInteger(pid) && pid > 0 ? pid : null;
+  windowId = Number.isInteger(windowId) && windowId > 0 ? windowId : null;
+
+  // For batched `run_steps`, inspect nested observe/step targets if top-level omitted them.
+  if ((!pid || !windowId || !app) && Array.isArray(toolArgs?.steps)) {
+    for (const step of toolArgs.steps) {
+      const src = step?.args || step?.arguments || step;
+      if (!src || typeof src !== 'object') continue;
+      if (!pid) {
+        const p = Number(src.pid);
+        if (Number.isInteger(p) && p > 0) pid = p;
+      }
+      if (!windowId) {
+        const w = Number(src.window_id ?? src.windowId);
+        if (Number.isInteger(w) && w > 0) windowId = w;
+      }
+      if (!app) {
+        const a = String(src.bundle_id || src.app || src.name || src.app_name || '').trim();
+        if (a) app = a;
+      }
+    }
+  }
+  if ((!pid || !windowId) && toolArgs?.observe && typeof toolArgs.observe === 'object') {
+    if (!pid) {
+      const p = Number(toolArgs.observe.pid);
+      if (Number.isInteger(p) && p > 0) pid = p;
+    }
+    if (!windowId) {
+      const w = Number(toolArgs.observe.window_id ?? toolArgs.observe.windowId);
+      if (Number.isInteger(w) && w > 0) windowId = w;
+    }
+  }
+
+  return { session, pid, windowId, app };
+}
+
+function appsCompatible(appA, appB) {
+  const tokensA = buildAppMatchTokens(appA);
+  const tokensB = buildAppMatchTokens(appB);
+  if (tokensA.length === 0 || tokensB.length === 0) return false;
+  const setB = new Set(tokensB);
+  for (const tok of tokensA) {
+    if (setB.has(tok)) return true;
+  }
+  for (const a of tokensA) {
+    if (a.length < 3) continue;
+    for (const b of tokensB) {
+      if (b.length < 3) continue;
+      if (a.includes(b) || b.includes(a)) return true;
+    }
+  }
+  return false;
+}
+
+function scoreToolCallMatch(call, query, ageMs) {
+  const sameTool = !query.tool || call.toolName === query.tool;
+  const arg = extractArgIdentifiers(call.toolArgs);
+
+  // Hard disqualifiers prevent false attribution across sibling conversations.
+  if (query.session && arg.session && query.session !== arg.session) return -1;
+  if (query.pid && arg.pid && query.pid !== arg.pid) return -1;
+  if (query.windowId && arg.windowId && query.windowId !== arg.windowId) return -1;
+  if (query.app && arg.app && !appsCompatible(query.app, arg.app)) return -1;
+
+  let score = 0;
+
+  // Exact session match is the strongest signal and works even if the newest step hasn't flushed yet
+  // (earlier steps from the same session are already on disk in that conversation's transcript).
+  if (query.session && arg.session && query.session === arg.session) {
+    if (ageMs > SESSION_MATCH_WINDOW_MS) return -1;
+    score += sameTool ? 1200 : 900;
+  } else if (!sameTool) {
+    // Without an exact session match, require the exact tool name.
+    return -1;
+  }
+
+  if (query.pid && arg.pid && query.pid === arg.pid) {
+    if (ageMs > TARGET_MATCH_WINDOW_MS) return -1;
+    score += query.windowId && arg.windowId && query.windowId === arg.windowId ? 300 : 200;
+  } else if (query.windowId && arg.windowId && query.windowId === arg.windowId) {
+    if (ageMs > TARGET_MATCH_WINDOW_MS) return -1;
+    score += 180;
+  }
+
+  if (query.app && arg.app && appsCompatible(query.app, arg.app)) {
+    if (ageMs > TARGET_MATCH_WINDOW_MS) return -1;
+    score += 150;
+  }
+
+  const hasIdentifyingQuery = Boolean(query.session || query.pid || query.windowId || query.app);
+  if (score === 0) {
+    // Tool-only fallback ONLY when the query itself carried zero identifiers and the call is very recent.
+    if (!hasIdentifyingQuery && sameTool && ageMs <= TOOL_ONLY_WINDOW_MS) {
+      return 50;
+    }
+    return -1;
+  }
+
+  return score;
+}
+
+/**
+ * Resolve the exact Antigravity `<conversation-id>` that initiated an `agy-computer-use` MCP tool call
+ * by inspecting the tails of recently modified local `transcript.jsonl` files.
+ *
+ * Returns `''` if no unambiguous match is found (fail-safe; never throws).
+ */
+export function resolveCallerConversationFromTranscripts({
+  tool = '',
+  session = '',
+  pid = null,
+  windowId = null,
+  app = '',
+  brainDir = null,
+  env = process.env,
+  home = homedir(),
+  now = Date.now(),
+  maxAgeMs = DEFAULT_MAX_AGE_MS,
+  maxFiles = DEFAULT_MAX_FILES,
+  tailBytes = DEFAULT_TAIL_BYTES,
+} = {}) {
+  const dir = brainDir || resolveBrainDir({ env, home });
+  if (!dir || !existsSync(dir)) return '';
+
+  const numPid = Number(pid);
+  const numWid = Number(windowId);
+  const query = {
+    tool: String(tool || '').trim(),
+    session: String(session || '').trim(),
+    pid: Number.isInteger(numPid) && numPid > 0 ? numPid : null,
+    windowId: Number.isInteger(numWid) && numWid > 0 ? numWid : null,
+    app: String(app || '').trim(),
+  };
+
+  if (!query.tool && !query.session && !query.pid && !query.windowId && !query.app) {
+    return '';
+  }
+
+  let candidates = [];
+  try {
+    const entries = readdirSync(dir, { withFileTypes: true });
+    for (const ent of entries) {
+      if (!ent.isDirectory() || !CONV_DIR_RE.test(ent.name)) continue;
+      const transcriptPath = join(dir, ent.name, '.system_generated', 'logs', 'transcript.jsonl');
+      try {
+        const st = statSync(transcriptPath);
+        if (!st.isFile() || st.size <= 0) continue;
+        const mtimeAgeMs = Math.max(0, now - st.mtimeMs);
+        if (mtimeAgeMs > maxAgeMs) continue;
+        candidates.push({
+          conversationId: ent.name,
+          transcriptPath,
+          size: st.size,
+          mtimeMs: st.mtimeMs,
+        });
+      } catch {
+        // Missing or unreadable transcript file; skip.
+      }
+    }
+  } catch {
+    return '';
+  }
+
+  if (candidates.length === 0) return '';
+
+  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  candidates = candidates.slice(0, Math.max(1, maxFiles));
+
+  const perConversationBest = [];
+
+  for (const cand of candidates) {
+    let lines;
+    try {
+      lines = readTailLines(cand.transcriptPath, cand.size, tailBytes);
+    } catch {
+      continue;
+    }
+
+    let bestForConv = null;
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      const line = lines[i];
+      if (!line || !line.includes('PLANNER_RESPONSE') || !line.includes('agy-computer-use')) {
+        continue;
+      }
+      let entry;
+      try {
+        entry = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      const calls = extractMcpToolCalls(entry);
+      if (calls.length === 0) continue;
+
+      const parsedTs = Date.parse(entry.created_at || '');
+      const eventTs = Number.isFinite(parsedTs) ? parsedTs : cand.mtimeMs;
+      const ageMs = Math.max(0, now - eventTs);
+
+      for (let j = calls.length - 1; j >= 0; j -= 1) {
+        const score = scoreToolCallMatch(calls[j], query, ageMs);
+        if (score <= 0) continue;
+        if (
+          !bestForConv ||
+          score > bestForConv.score ||
+          (score === bestForConv.score && eventTs > bestForConv.eventTs)
+        ) {
+          bestForConv = {
+            conversationId: cand.conversationId,
+            score,
+            eventTs,
+          };
+        }
+      }
+    }
+
+    if (bestForConv) {
+      perConversationBest.push(bestForConv);
+    }
+  }
+
+  if (perConversationBest.length === 0) return '';
+
+  perConversationBest.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    return b.eventTs - a.eventTs;
+  });
+
+  const top = perConversationBest[0];
+  const second = perConversationBest[1];
+
+  // Fail closed on low-confidence tool-only ties across two active chats.
+  if (second && second.score === top.score && top.score < 150 && Math.abs(top.eventTs - second.eventTs) < 2_000) {
+    return '';
+  }
+
+  return top.conversationId;
+}

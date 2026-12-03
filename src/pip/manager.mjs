@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { NdjsonLineFramer } from '../shared/ndjson.mjs';
 import { terminateChildProcess } from '../shared/process.mjs';
 import { resolvePluginDataDir } from '../shared/settings.mjs';
+import { buildAppMatchTokens } from './app-match.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SWIFT_SOURCE_PATH = join(__dirname, 'macos-pip.swift');
@@ -16,6 +17,8 @@ const MAX_TRACKED_RUNS = 24;
 const INFLIGHT_STALE_MS = 120_000;
 const MIN_MID_TASK_GRACE_SEC = 30;
 const DIRECT_ACTIVITY_PROTECT_MS = 60_000;
+const CONV_SYNC_FRESHNESS_MS = 250;
+const DEFAULT_TRANSCRIPT_RETRY_DELAY_MS = 80;
 
 const PIP_SIZE_PRESETS = Object.freeze({
   compact: { maxW: 320, maxH: 220, portraitW: 230, portraitH: 310 },
@@ -23,22 +26,11 @@ const PIP_SIZE_PRESETS = Object.freeze({
   large: { maxW: 460, maxH: 310, portraitW: 300, portraitH: 405 },
 });
 
-const APP_NAME_ALIASES = Object.freeze({
-  calculator: ['calculator', '计算器'],
-  notes: ['notes', '备忘录'],
-  finder: ['finder', '访达'],
-  terminal: ['terminal', '终端'],
-  textedit: ['textedit', '文本编辑'],
-  calendar: ['calendar', '日历'],
-  reminders: ['reminders', '提醒事项'],
-  messages: ['messages', '信息'],
-  music: ['music', '音乐'],
-  photos: ['photos', '照片'],
-  preview: ['preview', '预览'],
-  safari: ['safari'],
-  systempreferences: ['system settings', 'system preferences', '系统设置', '系统偏好设置'],
-  systemsettings: ['system settings', 'system preferences', '系统设置', '系统偏好设置'],
-  activitymonitor: ['activity monitor', '活动监视器'],
+const BOUND_RANK = Object.freeze({
+  none: 0,
+  heuristic: 1,
+  transcript: 2,
+  explicit: 3,
 });
 
 export function computePipDimensions(sizePreset = 'medium', targetBounds = null) {
@@ -102,26 +94,6 @@ export function ensureMacPipBinary({
   }
 }
 
-function buildAppMatchTokens(rawApp) {
-  const clean = String(rawApp || '').trim().toLowerCase();
-  if (!clean) return [];
-  const tokens = new Set([clean]);
-  const fromPath = clean.replace(/\/+$/, '').split('/').pop().replace(/\.app$/i, '');
-  if (fromPath) tokens.add(fromPath);
-  if (clean.includes('.')) {
-    const tail = clean.split('.').pop();
-    if (tail && tail.length >= 2) tokens.add(tail);
-  }
-  for (const tok of [...tokens]) {
-    const key = tok.replace(/[\s_-]+/g, '');
-    const aliases = APP_NAME_ALIASES[key];
-    if (aliases) {
-      for (const a of aliases) tokens.add(a);
-    }
-  }
-  return [...tokens];
-}
-
 export function matchWindowByTarget(windows, { pid = null, windowId = null, app = '' } = {}) {
   const list = Array.isArray(windows) ? windows : [];
   const numPid = Number(pid);
@@ -157,6 +129,8 @@ export function createPipManager({
   discovery = null,
   getAnchorBounds = null,
   getActiveConversationId = null,
+  resolveCallerConversation = null,
+  transcriptRetryDelayMs = DEFAULT_TRANSCRIPT_RETRY_DELAY_MS,
   openAuxPaneFallback = null,
   platform = process.platform,
   dataDir = resolvePluginDataDir(),
@@ -174,11 +148,37 @@ export function createPipManager({
 
   // Per-session isolated run table so concurrent Antigravity conversations never clobber each other.
   const runs = new Map(); // runKey -> RunState
+  const sessionLocks = new Map(); // lockKey -> Promise chain
   let displayedRunKey = '';
+  // Monotonic display epoch invalidates stale in-flight `displayRun()` awaits after hide/chat switch.
+  let displayEpoch = 0;
+  // Monotonic activity sequence breaks same-millisecond timestamp ties deterministically.
+  let activitySeq = 0;
   // null = host conversation context unknown (unit tests / no CDP); '' = non-conversation page; '<id>' = active chat.
   let activeConversationId = null;
+  let lastConversationSyncAt = 0;
   let lastActivityAt = 0;
   let lastDirectActivityAt = 0;
+
+  async function withSessionLock(lockKey, fn) {
+    if (!lockKey) return fn();
+    const prev = sessionLocks.get(lockKey) || Promise.resolve();
+    let release;
+    const gate = new Promise((res) => {
+      release = res;
+    });
+    const tail = prev.then(() => gate);
+    sessionLocks.set(lockKey, tail);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (sessionLocks.get(lockKey) === tail) {
+        sessionLocks.delete(lockKey);
+      }
+    }
+  }
 
   function buildPipUrl(target = null, { includeTarget = false } = {}) {
     const srv = getServerInfo();
@@ -256,7 +256,11 @@ export function createPipManager({
         if (!run.actionEnded) best = run;
         continue;
       }
-      if (run.lastActivityAt > best.lastActivityAt) {
+      if (run.lastActivityAt !== best.lastActivityAt) {
+        if (run.lastActivityAt > best.lastActivityAt) best = run;
+        continue;
+      }
+      if ((run.lastActivitySeq || 0) > (best.lastActivitySeq || 0)) {
         best = run;
       }
     }
@@ -342,6 +346,7 @@ export function createPipManager({
   }
 
   function hideHelperOnly() {
+    displayEpoch += 1;
     if (proc && visible) {
       sendHelper({ cmd: 'hide' });
     }
@@ -406,17 +411,39 @@ export function createPipManager({
     run.expireTimer.unref?.();
   }
 
-  async function resolveLiveConversationId() {
+  async function resolveLiveConversationId({ reconcileOnChange = true } = {}) {
     if (typeof getActiveConversationId !== 'function') return null;
     try {
       const convId = await getActiveConversationId();
       if (typeof convId === 'string') {
+        const changed = convId !== activeConversationId;
         activeConversationId = convId;
+        lastConversationSyncAt = Date.now();
+        if (changed && reconcileOnChange && (visible || runs.size > 0)) {
+          displayEpoch += 1;
+          await reconcileDisplay();
+        }
         return convId;
       }
       return null;
     } catch {
       return null;
+    }
+  }
+
+  async function lookupTranscriptConversation(query, { allowRetry = false } = {}) {
+    if (typeof resolveCallerConversation !== 'function') return '';
+    try {
+      const first = String((await resolveCallerConversation(query)) || '').trim();
+      if (first) return first;
+      if (allowRetry && transcriptRetryDelayMs > 0 && !destroyed) {
+        await new Promise((r) => setTimeout(r, transcriptRetryDelayMs));
+        if (destroyed) return '';
+        return String((await resolveCallerConversation(query)) || '').trim();
+      }
+      return '';
+    } catch {
+      return '';
     }
   }
 
@@ -517,6 +544,7 @@ export function createPipManager({
     const url = buildPipUrl(run.activeTarget, { includeTarget: false });
     if (!url) return { shown: false, reason: 'server_not_ready' };
 
+    const myEpoch = ++displayEpoch;
     displayedRunKey = run.runKey;
 
     if (platform === 'darwin' && ensureHelperProcess()) {
@@ -528,6 +556,15 @@ export function createPipManager({
             : resolveTargetBounds(run.activeTarget),
         resolveAnchorBounds(),
       ]);
+      if (
+        destroyed ||
+        myEpoch !== displayEpoch ||
+        runs.get(run.runKey) !== run ||
+        run.dismissed ||
+        (!manual && !isRunEligibleForConversation(run, activeConversationId))
+      ) {
+        return { shown: false, reason: 'superseded', runKey: run.runKey };
+      }
       if (bounds) run.lastBounds = bounds;
       const dims = computePipDimensions(s.pipSize, bounds);
       sendHelper({
@@ -579,6 +616,7 @@ export function createPipManager({
       if (visible) {
         hideHelperOnly();
       } else {
+        displayEpoch += 1;
         displayedRunKey = '';
       }
       return { visible: false, displayedRunKey: '' };
@@ -594,10 +632,12 @@ export function createPipManager({
   async function setActiveConversation(nextConvId) {
     const normalized =
       nextConvId === null || nextConvId === undefined ? null : String(nextConvId).trim();
+    lastConversationSyncAt = Date.now();
     if (normalized === activeConversationId) {
       return { changed: false, conversationId: activeConversationId, displayedRunKey };
     }
     activeConversationId = normalized;
+    displayEpoch += 1;
     const rec = await reconcileDisplay();
     return {
       changed: true,
@@ -623,7 +663,7 @@ export function createPipManager({
     }
 
     const explicitConv = String(conversationId || '').trim();
-    const liveConv = explicitConv || (await resolveLiveConversationId());
+    const liveConv = explicitConv || (await resolveLiveConversationId({ reconcileOnChange: false }));
     const boundConvId = typeof liveConv === 'string' ? liveConv : activeConversationId || '';
     const manualKey = boundConvId ? `manual:${boundConvId}` : 'manual:global';
 
@@ -660,6 +700,7 @@ export function createPipManager({
         inflightCount: 0,
         lastInflightStartAt: 0,
         lastActivityAt: Date.now(),
+        lastActivitySeq: ++activitySeq,
         lastDirectActivityAt: lastDirectActivityAt,
         source: 'manual',
         dismissed: false,
@@ -675,6 +716,7 @@ export function createPipManager({
       run.dismissed = false;
       run.auxFallbackOpened = false;
       run.lastActivityAt = Date.now();
+      run.lastActivitySeq = ++activitySeq;
       clearRunTimer(run);
     }
 
@@ -682,6 +724,7 @@ export function createPipManager({
   }
 
   function hide({ userDismissed = false } = {}) {
+    displayEpoch += 1;
     const cur = runs.get(displayedRunKey);
     if (cur) {
       if (userDismissed) {
@@ -712,6 +755,32 @@ export function createPipManager({
     return { expanded };
   }
 
+  function findRunForSession(cleanSession, confirmedConvId = '') {
+    if (!cleanSession) return null;
+    if (confirmedConvId) {
+      const exact = runs.get(`sess:${confirmedConvId}:${cleanSession}`);
+      if (exact) return exact;
+      const legacy = runs.get(`sess:${cleanSession}`);
+      if (
+        legacy &&
+        (!legacy.conversationId ||
+          legacy.conversationId === confirmedConvId ||
+          BOUND_RANK[legacy.conversationBoundBy || 'none'] < BOUND_RANK.transcript)
+      ) {
+        return legacy;
+      }
+      return null;
+    }
+    const direct = runs.get(`sess:${cleanSession}`);
+    if (direct) return direct;
+    const matches = [...runs.values()].filter((r) => r.session === cleanSession && !r.manual);
+    if (matches.length === 1) return matches[0];
+    if (matches.length > 1 && activeConversationId) {
+      return matches.find((r) => r.conversationId === activeConversationId) || matches[0];
+    }
+    return null;
+  }
+
   /**
    * Called automatically by the MCP proxy (or passive observer) whenever an Agent invokes a GUI tool.
    * Supports concurrent sessions bound to distinct Antigravity conversations + in-flight `start`/`finish` pairing.
@@ -728,181 +797,260 @@ export function createPipManager({
     source = 'mcp',
   } = {}) {
     if (destroyed) return { autoPopped: false };
-    const now = Date.now();
-    const isPassive = source === 'passive';
-
-    // Never let generic passive daemon-session polling clobber recent direct MCP activity.
-    if (isPassive && lastDirectActivityAt > 0 && now - lastDirectActivityAt < DIRECT_ACTIVITY_PROTECT_MS) {
-      return { autoPopped: false, reason: 'direct_activity_recent' };
-    }
-
-    lastActivityAt = now;
-    if (!isPassive) {
-      lastDirectActivityAt = now;
-    }
-
     const cleanSession = String(session || '').trim();
     const explicitConvId = String(conversationId || '').trim();
+    const lockKey = cleanSession
+      ? `sess:${cleanSession}`
+      : explicitConvId
+        ? `conv:${explicitConvId}`
+        : '__nosession__';
 
-    // Determine stable per-run key.
-    let runKey = '';
-    if (cleanSession) {
-      runKey = `sess:${cleanSession}`;
-    } else if (explicitConvId) {
-      runKey = `conv:${explicitConvId}`;
-    } else {
-      const liveConv = activeConversationId !== null ? activeConversationId : await resolveLiveConversationId();
-      if (liveConv) {
-        runKey = `conv:${liveConv}`;
-      } else {
-        // Reuse existing non-ended auto run within 60s window if present.
-        const recentAuto = [...runs.values()].find(
-          (r) => r.runKey.startsWith('auto:') && !r.actionEnded && now - r.lastActivityAt < 60_000,
-        );
-        runKey = recentAuto ? recentAuto.runKey : `auto:${Math.floor(now / 60_000)}`;
-      }
-    }
+    return withSessionLock(lockKey, async () => {
+      if (destroyed) return { autoPopped: false };
+      const now = Date.now();
+      const isPassive = source === 'passive';
 
-    let run = runs.get(runKey);
-    const isEnd = Boolean(ended || phase === 'end' || tool === 'end_session');
+      // Never let generic passive daemon-session polling clobber recent direct MCP activity.
+      if (isPassive && lastDirectActivityAt > 0 && now - lastDirectActivityAt < DIRECT_ACTIVITY_PROTECT_MS) {
+        return { autoPopped: false, reason: 'direct_activity_recent' };
+      }
 
-    if (isEnd) {
-      if (!run) {
-        // If `end_session` arrived without matching key, close the currently displayed non-manual run if any.
-        const fallback = runs.get(displayedRunKey);
-        if (fallback && !fallback.manual) {
-          run = fallback;
-        }
-      }
-      if (run) {
-        run.actionEnded = true;
-        run.inflightCount = 0;
-        run.actionTool = 'end_session';
-        run.actionApp = '';
-        run.actionLabel = '任务已完成';
-        run.lastActivityAt = now;
-        scheduleRunExpiry(run);
-        if (visible && displayedRunKey === run.runKey && platform === 'darwin' && proc) {
-          // Refresh PiP badge immediately to show completion while preserving portrait/landscape dimensions.
-          const url = buildPipUrl(run.activeTarget, { includeTarget: false });
-          const s = settingsStore.get();
-          const dims = computePipDimensions(s.pipSize, run.lastBounds || null);
-          sendHelper({
-            cmd: 'show',
-            url,
-            corner: s.pipCorner,
-            width: dims.width,
-            height: dims.height,
-          });
-        }
-      }
-      return { autoPopped: false, ended: true, runKey: run?.runKey || runKey };
-    }
-
-    if (!run) {
-      // Bind brand-new run strictly to explicit conversationId if provided; otherwise fall back to current active tab.
-      const liveConv = explicitConvId || (await resolveLiveConversationId());
-      const boundConvId = typeof liveConv === 'string' ? liveConv : activeConversationId || '';
-      run = {
-        runKey,
-        session: cleanSession,
-        conversationId: boundConvId,
-        conversationBoundBy: explicitConvId ? 'explicit' : boundConvId ? 'heuristic' : 'none',
-        activeTarget: null,
-        lastBounds: null,
-        actionLabel: '',
-        actionTool: '',
-        actionApp: '',
-        actionEnded: false,
-        inflightCount: 0,
-        lastInflightStartAt: 0,
-        lastActivityAt: now,
-        lastDirectActivityAt: isPassive ? 0 : now,
-        source: isPassive ? 'passive' : 'mcp',
-        dismissed: false,
-        auxFallbackOpened: false,
-        expireTimer: null,
-        manual: false,
-      };
-      runs.set(runKey, run);
-      trimRunCapacity();
-    } else {
-      // Explicit conversationId always wins over an earlier heuristic guess; otherwise preserve existing binding.
-      if (explicitConvId && (run.conversationBoundBy !== 'explicit' || !run.conversationId)) {
-        const prevConv = run.conversationId;
-        run.conversationId = explicitConvId;
-        run.conversationBoundBy = 'explicit';
-        if (prevConv && prevConv !== explicitConvId && displayedRunKey === run.runKey && !isRunEligibleForConversation(run, activeConversationId)) {
-          await reconcileDisplay();
-        }
-      }
-      run.lastActivityAt = now;
+      lastActivityAt = now;
       if (!isPassive) {
-        run.lastDirectActivityAt = now;
-        run.source = 'mcp';
+        lastDirectActivityAt = now;
       }
-    }
 
-    run.actionEnded = false;
-    if (phase === 'start') {
-      run.inflightCount += 1;
-      run.lastInflightStartAt = now;
-    } else if (phase === 'finish') {
-      run.inflightCount = Math.max(0, run.inflightCount - 1);
-    }
+      const isEnd = Boolean(ended || phase === 'end' || tool === 'end_session');
 
-    let resolvedBounds = null;
-    if (pid || windowId || app) {
-      const resolved = await resolveTargetFromDiscovery({
-        pid,
-        windowId,
-        app,
-        forceRefresh: tool === 'launch_app',
-      });
-      if (resolved) {
-        const changed =
-          !run.activeTarget ||
-          run.activeTarget.pid !== resolved.pid ||
-          run.activeTarget.windowId !== resolved.windowId;
-        run.activeTarget = {
-          pid: resolved.pid,
-          windowId: resolved.windowId,
-          appName: resolved.appName || app || run.activeTarget?.appName || '',
+      // Attribution priority:
+      // 1. Explicit conversation_id (tool arg / _meta / UUID session prefix / proxy cache)
+      // 2. Local Antigravity transcript tail attribution (deterministic even when old chats omit conversation_id)
+      // 3. Heuristic active tab fallback (only if neither 1 nor 2 succeeded)
+      let strongConvId = explicitConvId;
+      let strongBoundBy = explicitConvId ? 'explicit' : 'none';
+
+      if (!strongConvId && !isPassive && typeof resolveCallerConversation === 'function') {
+        const preExisting = cleanSession ? findRunForSession(cleanSession, '') : null;
+        const allowRetry =
+          !isEnd &&
+          (!preExisting || BOUND_RANK[preExisting.conversationBoundBy || 'none'] < BOUND_RANK.transcript);
+        const transcriptConv = await lookupTranscriptConversation(
+          { tool, session: cleanSession, pid, windowId, app },
+          { allowRetry },
+        );
+        if (destroyed) return { autoPopped: false };
+        if (transcriptConv) {
+          strongConvId = transcriptConv;
+          strongBoundBy = 'transcript';
+        }
+      }
+
+      // Resolve stable per-run key & lookup any existing RunState.
+      let runKey = '';
+      let run = null;
+      if (cleanSession) {
+        run = findRunForSession(cleanSession, strongConvId);
+        runKey = run ? run.runKey : strongConvId ? `sess:${strongConvId}:${cleanSession}` : `sess:${cleanSession}`;
+      } else if (strongConvId) {
+        runKey = `conv:${strongConvId}`;
+        run = runs.get(runKey) || null;
+      } else {
+        const liveConv = activeConversationId !== null ? activeConversationId : await resolveLiveConversationId();
+        if (liveConv) {
+          runKey = `conv:${liveConv}`;
+          run = runs.get(runKey) || null;
+        } else {
+          // Reuse existing non-ended auto run within 60s window if present.
+          const recentAuto = [...runs.values()].find(
+            (r) => r.runKey.startsWith('auto:') && !r.actionEnded && now - r.lastActivityAt < 60_000,
+          );
+          runKey = recentAuto ? recentAuto.runKey : `auto:${Math.floor(now / 60_000)}`;
+          run = runs.get(runKey) || null;
+        }
+      }
+
+      if (isEnd) {
+        if (!run) {
+          // If `end_session` arrived without matching key, close the currently displayed non-manual run if any.
+          const fallback = runs.get(displayedRunKey);
+          if (fallback && !fallback.manual && (!strongConvId || fallback.conversationId === strongConvId)) {
+            run = fallback;
+          }
+        }
+        if (run) {
+          run.actionEnded = true;
+          run.inflightCount = 0;
+          run.actionTool = 'end_session';
+          run.actionApp = '';
+          run.actionLabel = '任务已完成';
+          run.lastActivityAt = now;
+          scheduleRunExpiry(run);
+          if (visible && displayedRunKey === run.runKey && platform === 'darwin' && proc) {
+            // Refresh PiP badge immediately to show completion while preserving portrait/landscape dimensions.
+            const url = buildPipUrl(run.activeTarget, { includeTarget: false });
+            const s = settingsStore.get();
+            const dims = computePipDimensions(s.pipSize, run.lastBounds || null);
+            sendHelper({
+              cmd: 'show',
+              url,
+              corner: s.pipCorner,
+              width: dims.width,
+              height: dims.height,
+            });
+          }
+        }
+        return { autoPopped: false, ended: true, runKey: run?.runKey || runKey };
+      }
+
+      if (!run) {
+        // Bind brand-new run to strong attribution (explicit/transcript) if available; else fall back to active tab.
+        let boundConvId = strongConvId;
+        let boundBy = strongBoundBy;
+        if (!boundConvId) {
+          const liveConv = await resolveLiveConversationId();
+          boundConvId = typeof liveConv === 'string' ? liveConv : activeConversationId || '';
+          boundBy = boundConvId ? 'heuristic' : 'none';
+        }
+        run = {
+          runKey,
+          session: cleanSession,
+          conversationId: boundConvId,
+          conversationBoundBy: boundBy,
+          activeTarget: null,
+          lastBounds: null,
+          actionLabel: '',
+          actionTool: '',
+          actionApp: '',
+          actionEnded: false,
+          inflightCount: 0,
+          lastInflightStartAt: 0,
+          lastActivityAt: now,
+          lastActivitySeq: ++activitySeq,
+          lastDirectActivityAt: isPassive ? 0 : now,
+          source: isPassive ? 'passive' : 'mcp',
+          dismissed: false,
+          auxFallbackOpened: false,
+          expireTimer: null,
+          manual: false,
         };
-        resolvedBounds = resolved.bounds;
-        if (resolved.bounds) run.lastBounds = resolved.bounds;
-        if (changed) discovery?.invalidate?.();
+        runs.set(runKey, run);
+        trimRunCapacity();
+      } else {
+        // Stronger attribution (`explicit` > `transcript` > `heuristic`) always overrides weaker earlier guesses.
+        const currentRank = BOUND_RANK[run.conversationBoundBy || 'none'] || 0;
+        const nextRank = BOUND_RANK[strongBoundBy] || 0;
+        if (strongConvId && (nextRank > currentRank || !run.conversationId)) {
+          const prevConv = run.conversationId;
+          run.conversationId = strongConvId;
+          run.conversationBoundBy = strongBoundBy;
+          if (cleanSession) {
+            const scopedKey = `sess:${strongConvId}:${cleanSession}`;
+            if (run.runKey !== scopedKey && !runs.has(scopedKey)) {
+              runs.delete(run.runKey);
+              if (displayedRunKey === run.runKey) displayedRunKey = scopedKey;
+              run.runKey = scopedKey;
+              runs.set(scopedKey, run);
+            }
+          }
+          if (
+            prevConv &&
+            prevConv !== strongConvId &&
+            displayedRunKey === run.runKey &&
+            !isRunEligibleForConversation(run, activeConversationId)
+          ) {
+            await reconcileDisplay();
+          }
+        }
+        run.lastActivityAt = now;
+        run.lastActivitySeq = ++activitySeq;
+        if (!isPassive) {
+          run.lastDirectActivityAt = now;
+          run.source = 'mcp';
+        }
       }
-    }
 
-    if (tool) {
-      run.actionTool = tool;
-      run.actionApp = run.activeTarget?.appName || app || '';
-      run.actionLabel = formatActionLabel(tool, run.actionApp);
-    }
+      run.actionEnded = false;
+      if (phase === 'start') {
+        run.inflightCount += 1;
+        run.lastInflightStartAt = now;
+      } else if (phase === 'finish') {
+        run.inflightCount = Math.max(0, run.inflightCount - 1);
+      }
 
-    scheduleRunExpiry(run);
+      let resolvedBounds = null;
+      if (pid || windowId || app) {
+        const resolved = await resolveTargetFromDiscovery({
+          pid,
+          windowId,
+          app,
+          forceRefresh: tool === 'launch_app',
+        });
+        if (resolved) {
+          const changed =
+            !run.activeTarget ||
+            run.activeTarget.pid !== resolved.pid ||
+            run.activeTarget.windowId !== resolved.windowId;
+          run.activeTarget = {
+            pid: resolved.pid,
+            windowId: resolved.windowId,
+            appName: resolved.appName || app || run.activeTarget?.appName || '',
+          };
+          resolvedBounds = resolved.bounds;
+          if (resolved.bounds) run.lastBounds = resolved.bounds;
+          if (changed) discovery?.invalidate?.();
+        }
+      }
 
-    const s = settingsStore.get();
-    if (!s.autoPip) return { autoPopped: false, reason: 'auto_pip_disabled', runKey: run.runKey };
-    if (run.dismissed) return { autoPopped: false, reason: 'dismissed_for_run', runKey: run.runKey };
+      if (tool) {
+        run.actionTool = tool;
+        run.actionApp = run.activeTarget?.appName || app || '';
+        run.actionLabel = formatActionLabel(tool, run.actionApp);
+      }
 
-    // Conversation isolation: if the user switched to another conversation, track in background without popping!
-    if (!isRunEligibleForConversation(run, activeConversationId)) {
+      scheduleRunExpiry(run);
+
+      const s = settingsStore.get();
+      if (!s.autoPip) return { autoPopped: false, reason: 'auto_pip_disabled', runKey: run.runKey };
+      if (run.dismissed) return { autoPopped: false, reason: 'dismissed_for_run', runKey: run.runKey };
+
+      // Keep active conversation fresh before gating display so fast tab switches never suffer poll-interval flashes.
+      if (typeof getActiveConversationId === 'function' && Date.now() - lastConversationSyncAt > CONV_SYNC_FRESHNESS_MS) {
+        await resolveLiveConversationId();
+      }
+
+      // Conversation isolation: if the user switched to another conversation, track in background without popping!
+      if (!isRunEligibleForConversation(run, activeConversationId)) {
+        return {
+          autoPopped: false,
+          reason: 'background_conversation',
+          runKey: run.runKey,
+          conversationId: run.conversationId,
+          boundBy: run.conversationBoundBy,
+        };
+      }
+
+      // If another run inside the SAME conversation currently has higher priority (e.g. actively in-flight),
+      // keep that run displayed instead of ping-ponging back to a just-finished sibling run.
+      const best = selectBestRun(activeConversationId);
+      if (best && best.runKey !== run.runKey) {
+        await reconcileDisplay();
+        return {
+          autoPopped: false,
+          reason: 'superseded_by_active_run',
+          runKey: run.runKey,
+          conversationId: run.conversationId,
+          boundBy: run.conversationBoundBy,
+        };
+      }
+
+      const res = await displayRun(run, { manual: false, resolvedBounds });
       return {
-        autoPopped: false,
-        reason: 'background_conversation',
-        runKey: run.runKey,
+        autoPopped: Boolean(res.shown),
         conversationId: run.conversationId,
+        boundBy: run.conversationBoundBy,
+        ...res,
       };
-    }
-
-    const res = await displayRun(run, { manual: false, resolvedBounds });
-    return {
-      autoPopped: Boolean(res.shown),
-      conversationId: run.conversationId,
-      ...res,
-    };
+    });
   }
 
   function hasActiveRuns() {
@@ -926,6 +1074,7 @@ export function createPipManager({
       runKey: r.runKey,
       session: r.session,
       conversationId: r.conversationId,
+      conversationBoundBy: r.conversationBoundBy || 'none',
       appName: r.activeTarget?.appName || r.actionApp || '',
       pid: r.activeTarget?.pid || null,
       windowId: r.activeTarget?.windowId || null,

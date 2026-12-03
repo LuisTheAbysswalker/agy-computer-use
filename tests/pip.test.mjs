@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { PassThrough } from 'node:stream';
 import { createMcpFilterProxy } from '../src/mcp/proxy.mjs';
 import { computePipDimensions, createPipManager, matchWindowByTarget } from '../src/pip/manager.mjs';
@@ -15,8 +16,12 @@ import {
   readRuntimeEndpoint,
   writeRuntimeEndpoint,
 } from '../src/pip/runtime-bridge.mjs';
+import { resolveCallerConversationFromTranscripts } from '../src/pip/transcript-attribution.mjs';
+import { PLUGIN_VERSION } from '../src/shared/constants.mjs';
 import { createSettingsStore } from '../src/shared/settings.mjs';
 import { createLivePaneServer } from '../src/sidecar/server.mjs';
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 function makeTempDir() {
   return mkdtempSync(join(tmpdir(), 'agy-cu-pip-test-'));
@@ -793,6 +798,397 @@ test('MCP proxy injects/strips conversation_id cleanly and prevents background c
     await mgr.setActiveConversation('conv-video-B');
     assert.equal(mgr.getStatus().visible, true);
     assert.equal(mgr.getStatus().activeTarget.windowId, 80577);
+
+    mgr.destroy();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('plugin version stays in strict lockstep across package.json, plugin.json, and runtime constants', () => {
+  const pkg = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8'));
+  const manifest = JSON.parse(readFileSync(join(REPO_ROOT, 'plugin.json'), 'utf8'));
+  assert.match(pkg.version, /^\d+\.\d+\.\d+$/);
+  assert.equal(manifest.version, pkg.version, 'plugin.json version must match package.json');
+  assert.equal(PLUGIN_VERSION, pkg.version, 'PLUGIN_VERSION constant must match package.json');
+});
+
+function writeTranscriptLines(brainDir, convId, lines, mtimeDate = new Date()) {
+  const logDir = join(brainDir, convId, '.system_generated', 'logs');
+  mkdirSync(logDir, { recursive: true });
+  const filePath = join(logDir, 'transcript.jsonl');
+  writeFileSync(filePath, `${lines.join('\n')}\n`, 'utf8');
+  utimesSync(filePath, mtimeDate, mtimeDate);
+  return filePath;
+}
+
+test('resolveCallerConversationFromTranscripts deterministically attributes callers even from large files and prose noise', () => {
+  const dir = makeTempDir();
+  try {
+    const brainDir = join(dir, 'brain');
+    const now = Date.now();
+    const convCalc = '7d66ab18-da0d-45f8-a7a4-7561191bea65';
+    const convVideo = 'b98f560e-72ad-4040-93d0-1fc5a41fe9ef';
+
+    // Pad convCalc with >64KB of older unrelated lines to prove tail-only reading works accurately.
+    const padLines = Array.from({ length: 120 }, (_, i) =>
+      JSON.stringify({
+        step_index: i + 1,
+        type: 'GENERIC',
+        created_at: new Date(now - 60_000).toISOString(),
+        content: 'x'.repeat(600),
+      }),
+    );
+    writeTranscriptLines(
+      brainDir,
+      convCalc,
+      [
+        ...padLines,
+        JSON.stringify({
+          step_index: 165,
+          type: 'PLANNER_RESPONSE',
+          created_at: new Date(now - 4_000).toISOString(),
+          tool_calls: [
+            {
+              name: 'call_mcp_tool',
+              args: {
+                ServerName: '"agy-computer-use_desktop"',
+                ToolName: '"launch_app"',
+                Arguments: JSON.stringify({ bundle_id: 'com.apple.calculator', session: 'calc-8' }),
+              },
+            },
+          ],
+        }),
+        JSON.stringify({
+          step_index: 168,
+          type: 'PLANNER_RESPONSE',
+          created_at: new Date(now - 2_000).toISOString(),
+          tool_calls: [
+            {
+              name: 'call_mcp_tool',
+              args: {
+                ServerName: '"agy-computer-use_desktop"',
+                ToolName: '"get_window_state"',
+                Arguments: JSON.stringify({ pid: 86188, window_id: 87453, session: 'calc-8' }),
+              },
+            },
+          ],
+        }),
+      ],
+      new Date(now - 2_000),
+    );
+
+    // convVideo is NEWER AND explicitly mentions "agy-computer-use_desktop" and "calc-8" in prose content!
+    writeTranscriptLines(
+      brainDir,
+      convVideo,
+      [
+        JSON.stringify({
+          step_index: 1430,
+          type: 'PLANNER_RESPONSE',
+          created_at: new Date(now - 1_000).toISOString(),
+          content: 'Debugging agy-computer-use_desktop session calc-8 while playing Chrome video.',
+          tool_calls: [
+            {
+              name: 'call_mcp_tool',
+              args: {
+                ServerName: '"agy-computer-use_desktop"',
+                ToolName: '"click"',
+                Arguments: JSON.stringify({
+                  pid: 1294,
+                  window_id: 80577,
+                  session: 'chrome-video-2m',
+                  conversation_id: convVideo,
+                }),
+              },
+            },
+          ],
+        }),
+      ],
+      new Date(now - 500),
+    );
+
+    // 1. Exact session match beats newer transcript with prose noise
+    assert.equal(
+      resolveCallerConversationFromTranscripts({
+        tool: 'launch_app',
+        app: 'com.apple.calculator',
+        session: 'calc-8',
+        brainDir,
+        now,
+      }),
+      convCalc,
+    );
+
+    // 2. Follow-up tool not yet flushed still attributes via same-session history in transcript
+    assert.equal(
+      resolveCallerConversationFromTranscripts({
+        tool: 'verify_state',
+        pid: 86188,
+        windowId: 87453,
+        session: 'calc-8',
+        brainDir,
+        now,
+      }),
+      convCalc,
+    );
+
+    // 3. Localized app match without session still resolves com.apple.calculator -> convCalc
+    assert.equal(
+      resolveCallerConversationFromTranscripts({
+        tool: 'launch_app',
+        app: '计算器',
+        brainDir,
+        now,
+      }),
+      convCalc,
+    );
+
+    // 4. Chrome video click resolves to convVideo
+    assert.equal(
+      resolveCallerConversationFromTranscripts({
+        tool: 'click',
+        pid: 1294,
+        windowId: 80577,
+        session: 'chrome-video-2m',
+        brainDir,
+        now,
+      }),
+      convVideo,
+    );
+
+    // 5. Tool-only tie across two conversations with zero identifiers fails closed ('')
+    writeTranscriptLines(
+      brainDir,
+      convCalc,
+      [
+        JSON.stringify({
+          step_index: 200,
+          type: 'PLANNER_RESPONSE',
+          created_at: new Date(now - 500).toISOString(),
+          tool_calls: [
+            {
+              name: 'call_mcp_tool',
+              args: { ServerName: '"agy-computer-use_desktop"', ToolName: '"get_desktop_state"', Arguments: '{}' },
+            },
+          ],
+        }),
+      ],
+      new Date(now - 500),
+    );
+    writeTranscriptLines(
+      brainDir,
+      convVideo,
+      [
+        JSON.stringify({
+          step_index: 1500,
+          type: 'PLANNER_RESPONSE',
+          created_at: new Date(now - 400).toISOString(),
+          tool_calls: [
+            {
+              name: 'call_mcp_tool',
+              args: { ServerName: '"agy-computer-use_desktop"', ToolName: '"get_desktop_state"', Arguments: '{}' },
+            },
+          ],
+        }),
+      ],
+      new Date(now - 400),
+    );
+    assert.equal(
+      resolveCallerConversationFromTranscripts({ tool: 'get_desktop_state', brainDir, now }),
+      '',
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('createPipManager eliminates Calculator<->Video ping-pong even when old chat omits conversation_id, and handles late transcript flush + tab switch race', async () => {
+  const dir = makeTempDir();
+  try {
+    const brainDir = join(dir, 'brain');
+    const settingsStore = createSettingsStore({ filePath: join(dir, 'settings.json') });
+    const convCalc = '7d66ab18-da0d-45f8-a7a4-7561191bea65';
+    const convVideo = 'b98f560e-72ad-4040-93d0-1fc5a41fe9ef';
+    const windows = [
+      { pid: 86188, windowId: 87453, appName: '计算器', title: '计算器', bounds: { x: 100, y: 100, width: 230, height: 320 } },
+      { pid: 1294, windowId: 80577, appName: 'Google Chrome', title: 'YouTube', bounds: { x: 0, y: 0, width: 1280, height: 800 } },
+    ];
+    let activeConv = convVideo; // User already switched to Video chat!
+    let anchorDelayMs = 0;
+
+    writeTranscriptLines(brainDir, convCalc, [
+      JSON.stringify({
+        step_index: 165,
+        type: 'PLANNER_RESPONSE',
+        created_at: new Date().toISOString(),
+        tool_calls: [
+          {
+            name: 'call_mcp_tool',
+            args: {
+              ServerName: '"agy-computer-use_desktop"',
+              ToolName: '"launch_app"',
+              Arguments: JSON.stringify({ bundle_id: 'com.apple.calculator', session: 'calc-8' }),
+            },
+          },
+        ],
+      }),
+    ]);
+
+    const { proc, sent } = createFakePipChild();
+    const mgr = createPipManager({
+      getServerInfo: () => ({ origin: 'http://127.0.0.1:55555', port: 55555, adminToken: 'adm' }),
+      settingsStore,
+      discovery: { getSnapshot: async () => ({ windows }), invalidate() {} },
+      getActiveConversationId: async () => activeConv,
+      resolveCallerConversation: (q) => resolveCallerConversationFromTranscripts({ ...q, brainDir }),
+      transcriptRetryDelayMs: 0,
+      getAnchorBounds: async () => {
+        if (anchorDelayMs > 0) await new Promise((r) => setTimeout(r, anchorDelayMs));
+        return { x: 257, y: 73, width: 1471, height: 963 };
+      },
+      platform: 'darwin',
+      ensureBinary: () => ({ available: true, binaryPath: '/fake/agy-pip-helper' }),
+      spawnFn: () => proc,
+    });
+    await mgr.setActiveConversation(convVideo);
+
+    // 1. Old Calc chat sends launch_app WITHOUT conversation_id while user is already in convVideo!
+    const calcStart = await mgr.reportActivity({
+      tool: 'launch_app',
+      app: 'com.apple.calculator',
+      session: 'calc-8',
+      phase: 'start',
+    });
+    assert.equal(calcStart.autoPopped, false, 'Calc from background chat must NEVER pop in Video chat');
+    assert.equal(calcStart.reason, 'background_conversation');
+    assert.equal(calcStart.conversationId, convCalc);
+    assert.equal(calcStart.boundBy, 'transcript');
+    assert.equal(mgr.getStatus().visible, false);
+
+    // 2. Video chat launches Chrome -> pops Chrome PiP cleanly in convVideo
+    const vidStart = await mgr.reportActivity({
+      tool: 'launch_app',
+      pid: 1294,
+      windowId: 80577,
+      app: 'Google Chrome',
+      session: 'chrome-video-2m',
+      conversationId: convVideo,
+      phase: 'start',
+    });
+    assert.equal(vidStart.autoPopped, true);
+    assert.equal(mgr.getStatus().activeTarget.pid, 1294);
+
+    // 3. Old Calc chat sends run_steps WITHOUT conversation_id -> must NOT hijack Video PiP!
+    const calcStep = await mgr.reportActivity({
+      tool: 'run_steps',
+      pid: 86188,
+      windowId: 87453,
+      app: '计算器',
+      session: 'calc-8',
+      phase: 'start',
+    });
+    assert.equal(calcStep.autoPopped, false);
+    assert.equal(calcStep.reason, 'background_conversation');
+    assert.equal(mgr.getStatus().activeTarget.pid, 1294, 'Video chat PiP must remain strictly on Chrome');
+
+    // 4. Switch to Conv 1 (Calc) -> Calculator PiP immediately appears in portrait dimensions!
+    activeConv = convCalc;
+    await mgr.setActiveConversation(convCalc);
+    assert.equal(mgr.getStatus().visible, true);
+    assert.equal(mgr.getStatus().activeTarget.pid, 86188);
+    assert.ok(sent[sent.length - 1].height > sent[sent.length - 1].width);
+
+    // 5. Switch back to Conv 2 (Video) -> Chrome Video PiP immediately reappears in landscape dimensions!
+    activeConv = convVideo;
+    await mgr.setActiveConversation(convVideo);
+    assert.equal(mgr.getStatus().visible, true);
+    assert.equal(mgr.getStatus().activeTarget.pid, 1294);
+    assert.ok(sent[sent.length - 1].width > sent[sent.length - 1].height);
+
+    // 6. Late-flush recovery: a brand-new session `calc-late` starts BEFORE transcript flushes (falls back to heuristic),
+    //    then transcript flushes before `finish` -> immediately re-attributes to convCalc and restores convVideo!
+    await mgr.reportActivity({
+      tool: 'launch_app',
+      pid: 86188,
+      windowId: 87453,
+      app: '计算器',
+      session: 'calc-late',
+      phase: 'start',
+    });
+    writeTranscriptLines(brainDir, convCalc, [
+      JSON.stringify({
+        step_index: 210,
+        type: 'PLANNER_RESPONSE',
+        created_at: new Date().toISOString(),
+        tool_calls: [
+          {
+            name: 'call_mcp_tool',
+            args: {
+              ServerName: '"agy-computer-use_desktop"',
+              ToolName: '"launch_app"',
+              Arguments: JSON.stringify({ bundle_id: 'com.apple.calculator', session: 'calc-late' }),
+            },
+          },
+        ],
+      }),
+    ]);
+    const lateFinish = await mgr.reportActivity({
+      tool: 'launch_app',
+      pid: 86188,
+      windowId: 87453,
+      app: '计算器',
+      session: 'calc-late',
+      phase: 'finish',
+    });
+    assert.equal(lateFinish.conversationId, convCalc);
+    assert.equal(lateFinish.boundBy, 'transcript');
+    assert.equal(lateFinish.reason, 'background_conversation');
+    assert.equal(mgr.getStatus().activeTarget.pid, 1294, 'After re-attribution, Video chat restores Chrome PiP');
+
+    // 7. Stale displayRun epoch guard: slow anchor probe while user switches chats mid-await must NOT pop over new chat!
+    activeConv = convCalc;
+    await mgr.setActiveConversation(convCalc);
+    anchorDelayMs = 60;
+    const sentBeforeRace = sent.length;
+    const slowCalcPop = mgr.reportActivity({
+      tool: 'click',
+      pid: 86188,
+      windowId: 87453,
+      app: '计算器',
+      session: 'calc-8',
+      phase: 'start',
+    });
+    // Switch away to an empty conversation BEFORE the 60ms anchor probe finishes!
+    await new Promise((r) => setTimeout(r, 15));
+    activeConv = 'conv-empty-C';
+    await mgr.setActiveConversation('conv-empty-C');
+    const slowRes = await slowCalcPop;
+    assert.equal(slowRes.autoPopped, false);
+    assert.equal(slowRes.reason, 'superseded');
+    assert.equal(mgr.getStatus().visible, false);
+    const cmdsAfterRace = sent.slice(sentBeforeRace).map((m) => m.cmd);
+    assert.equal(cmdsAfterRace[cmdsAfterRace.length - 1], 'hide', 'Stale displayRun must never emit show after hide');
+
+    // 8. Freshness check inside reportActivity must immediately reconcile & hide old chat PiP when user switched chats
+    //    before the 650ms poller fires (so a later setActiveConversation with the same ID doesn't leave old PiP stuck).
+    anchorDelayMs = 0;
+    activeConv = convCalc;
+    await mgr.setActiveConversation(convCalc);
+    assert.equal(mgr.getStatus().visible, true);
+    // Wait >250ms freshness window, then switch user's real tab to conv-empty-D WITHOUT calling setActiveConversation yet!
+    await new Promise((r) => setTimeout(r, 270));
+    activeConv = 'conv-empty-D';
+    const afterSilentSwitch = await mgr.reportActivity({
+      tool: 'click',
+      pid: 86188,
+      windowId: 87453,
+      app: '计算器',
+      session: 'calc-8',
+      phase: 'finish',
+    });
+    assert.equal(afterSilentSwitch.reason, 'background_conversation');
+    assert.equal(mgr.getStatus().visible, false, 'Old chat PiP must be hidden immediately when live conv check detects switch');
 
     mgr.destroy();
   } finally {

@@ -10,6 +10,7 @@ import { DiscoveryService } from '../cua/discovery.mjs';
 import { DESKTOP_CORE_TOOLS, MINIMAL_TOOLS, createToolPolicy } from '../mcp/profiles.mjs';
 import { createPipManager } from '../pip/manager.mjs';
 import { clearRuntimeEndpoint, writeRuntimeEndpoint } from '../pip/runtime-bridge.mjs';
+import { resolveCallerConversationFromTranscripts } from '../pip/transcript-attribution.mjs';
 import {
   DEFAULT_COMPACT_DIMENSION,
   DEFAULT_JPEG_QUALITY,
@@ -137,6 +138,10 @@ export async function createLivePaneServer(options = {}) {
             hostInjector && typeof hostInjector.getActiveConversationId === 'function'
               ? hostInjector.getActiveConversationId()
               : Promise.resolve(null),
+          resolveCallerConversation:
+            options.resolveCallerConversation !== undefined
+              ? options.resolveCallerConversation
+              : (query) => resolveCallerConversationFromTranscripts({ ...query, env }),
           openAuxPaneFallback: () =>
             hostInjector && typeof hostInjector.openAuxPaneInHost === 'function'
               ? hostInjector.openAuxPaneInHost()
