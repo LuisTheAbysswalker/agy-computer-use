@@ -181,7 +181,6 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
         cfg.showsCursor = false
         cfg.pixelFormat = kCVPixelFormatType_32BGRA
         cfg.scalesToFit = true
-        cfg.backgroundColor = NSColor(calibratedRed: 0.047, green: 0.055, blue: 0.078, alpha: 1.0).cgColor
         if let sr = sourceRect, sr.width > 16, sr.height > 16 {
             cfg.sourceRect = sr
         }
@@ -1027,6 +1026,10 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
                 self.nativeCursorComposited = active && cursorComposited
                 if fps > 0 { self.activeNativeFps = fps }
                 self.videoHostView.isHidden = !active
+                if active {
+                    self.videoHostView.needsLayout = true
+                    self.videoHostView.layoutSubtreeIfNeeded()
+                }
                 self.notifyJs("window.__agyPipSync && window.__agyPipSync({ nativeStream: \(active ? "true" : "false"), nativeFps: \(fps), nativeCursorComposited: \(self.nativeCursorComposited ? "true" : "false") })")
                 self.emit([
                     "event": "streamMode",
