@@ -15,11 +15,12 @@ import {
   GUI_ACTIVITY_TOOLS,
   extractActivityFromToolCall,
   extractCursorHintFromToolArgs,
+  parseElementsFromTreeMarkdown,
 } from '../pip/runtime-bridge.mjs';
 import { createToolPolicy } from './profiles.mjs';
 
 const PREVIEW_HINT =
-  `\nLive Preview & Multi-Chat Isolation: an always-on-top floating PiP window opens automatically when auto-PiP is enabled (or falls back to [${SIDECAR_URI}](${SIDECAR_URI})). IMPORTANT: Always pass \`conversation_id\` (your exact Conversation ID from <user_information>) and a short unique \`session\` label on Computer Use tool calls (launch_app, get_window_state, run_steps, click, end_session, etc.) so the PiP binds strictly to THIS conversation and never cross-talks if the user switches chats.`;
+  `\nLive Preview & Fast Execution: an always-on-top floating PiP window opens automatically when auto-PiP is enabled (or falls back to [${SIDECAR_URI}](${SIDECAR_URI})). Always pass \`conversation_id\` (from <user_information>) and a short unique \`session\` label on Computer Use calls for strict multi-chat PiP isolation. For fastest execution: pass \`include_screenshot: false\` on \`get_window_state\`, batch multi-step clicks in one \`run_steps\` call with \`delay_ms: 0\` and \`post_action_wait: "none"\` on intermediate steps (keeping default wait only on the final step or \`observe: { include_screenshot: false }\`), and disambiguate button targets with \`role: "AXButton"\` when clicking by \`name\`.`;
 
 const CONVERSATION_ID_PROP_SCHEMA = Object.freeze({
   type: 'string',
@@ -166,7 +167,7 @@ export function createMcpFilterProxy({
   }
 
   function probeAgentCursorState({ toolName, toolArgs, pid, windowId, app, session, conversationId }) {
-    if (closed || !upstream || !upstreamHandshaked || typeof onToolActivity !== 'function') return;
+    if (closed || !upstream || typeof onToolActivity !== 'function') return;
     if (!CURSOR_ACTION_TOOLS.has(toolName)) return;
     if (settingsStore && settingsStore.get().pipVirtualCursor === false) return;
     if (internalCursorProbes.size >= 8) return;
@@ -178,7 +179,7 @@ export function createMcpFilterProxy({
       (toolName === 'right_click' ? 'right' : typeof toolArgs?.button === 'string' ? toolArgs.button : 'left');
     const timer = setTimeout(() => {
       internalCursorProbes.delete(probeId);
-    }, 1_500);
+    }, 2_500);
     timer.unref?.();
 
     internalCursorProbes.set(probeId, {
@@ -212,9 +213,10 @@ export function createMcpFilterProxy({
   const inflightMeta = new Map();
   // Associate parsed request activity with JSON-RPC message objects without mutating wire payloads.
   const reqActivityMap = new WeakMap();
-  // Bounded caches mapping `snapshot_id` (for element_token calls) and `session` -> target window identity.
+  // Bounded caches mapping `snapshot_id` (for element_token calls), element role/name maps, and `session` -> target window identity.
   const MAX_TRACKED_TARGETS = 64;
   const snapshotTargets = new Map();
+  const snapshotElements = new Map();
   const sessionTargets = new Map();
 
   function rememberBounded(map, key, value) {
@@ -277,12 +279,26 @@ export function createMcpFilterProxy({
         '',
     ).trim();
     const snapshotId = String(
-      sc.snapshot_id ?? sc.snapshotId ?? sc.observe?.snapshot_id ?? sc.observe?.snapshotId ?? '',
+      sc.snapshot_id ??
+        sc.snapshotId ??
+        sc.observe?.snapshot_id ??
+        sc.observe?.snapshotId ??
+        sc.observation?.snapshot_id ??
+        sc.observation?.snapshotId ??
+        '',
     ).trim();
+    const treeMd =
+      (typeof sc.tree_markdown === 'string' && sc.tree_markdown) ||
+      (typeof sc.observation?.tree_markdown === 'string' && sc.observation.tree_markdown) ||
+      (typeof sc.observe?.tree_markdown === 'string' && sc.observe.tree_markdown) ||
+      (Array.isArray(result?.content)
+        ? result.content.find((c) => c?.type === 'text' && typeof c.text === 'string' && c.text.includes('element_token for row'))?.text || ''
+        : '');
+    const elementsMap = snapshotId && treeMd ? parseElementsFromTreeMarkdown(treeMd) : null;
     if (!pid && !windowId && !snapshotId) {
       return null;
     }
-    return { pid, windowId, app, snapshotId };
+    return { pid, windowId, app, snapshotId, elementsMap };
   }
 
   function logErr(text) {
@@ -588,6 +604,9 @@ export function createMcpFilterProxy({
               conversationId: convId,
             });
           }
+          if (hit?.snapshotId && hit?.elementsMap) {
+            rememberBounded(snapshotElements, hit.snapshotId, hit.elementsMap);
+          }
           if (session && (mergedPid || mergedWid || convId)) {
             const prevSess = sessionTargets.get(session) || {};
             rememberBounded(sessionTargets, session, {
@@ -745,6 +764,7 @@ export function createMcpFilterProxy({
       ).trim();
       const activity = extractActivityFromToolCall(toolName, msg.params?.arguments, {
         resolveSnapshot: (sid) => snapshotTargets.get(sid),
+        resolveElement: (sid, rowIdx) => snapshotElements.get(sid)?.get(rowIdx) || null,
         conversationId: metaConvId,
       });
       if (activity) {

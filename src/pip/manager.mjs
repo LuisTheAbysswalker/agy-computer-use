@@ -22,7 +22,11 @@ const INFLIGHT_STALE_MS = 120_000;
 const MIN_MID_TASK_GRACE_SEC = 30;
 const DIRECT_ACTIVITY_PROTECT_MS = 60_000;
 const CONV_SYNC_FRESHNESS_MS = 250;
+const ANCHOR_CACHE_TTL_MS = 4_000;
 const DEFAULT_TRANSCRIPT_RETRY_DELAY_MS = 80;
+const MIN_PIP_EDGE = 96;
+const DEFAULT_STEP_CADENCE_MS = 510;
+const FAST_STEP_CADENCE_MS = 345;
 
 const PIP_SIZE_PRESETS = Object.freeze({
   compact: { maxW: 224, maxH: 150, portraitW: 168, portraitH: 224 },
@@ -42,16 +46,14 @@ export function computePipDimensions(sizePreset = 'medium', targetBounds = null)
   const bw = Number(targetBounds?.width || 0);
   const bh = Number(targetBounds?.height || 0);
   if (bw > 40 && bh > 40) {
-    const aspect = bw / bh;
-    if (aspect < 0.85) {
-      // Portrait window (e.g. macOS Calculator): tall sleek card like Codex PiP
-      const h = spec.portraitH;
-      const w = Math.max(164, Math.min(spec.maxW, Math.round(h * Math.max(0.56, aspect))));
-      return { width: w, height: h };
-    }
-    const w = spec.maxW;
-    const h = Math.max(136, Math.min(spec.maxH + 24, Math.round(w / Math.min(1.9, aspect))));
-    return { width: w, height: h };
+    const isPortrait = bw < bh;
+    const boxW = isPortrait ? spec.portraitW : spec.maxW;
+    const boxH = isPortrait ? spec.portraitH : spec.maxH;
+    // Exact proportional contain-fit within preset max bounds: never exceed boxW/boxH and keep true bw:bh aspect ratio.
+    const scale = Math.min(boxW / bw, boxH / bh);
+    const width = Math.max(MIN_PIP_EDGE, Math.min(boxW, Math.round(bw * scale)));
+    const height = Math.max(MIN_PIP_EDGE, Math.min(boxH, Math.round(bh * scale)));
+    return { width, height };
   }
   return { width: spec.maxW, height: spec.maxH };
 }
@@ -187,7 +189,9 @@ export function createPipManager({
   getServerInfo,
   settingsStore,
   discovery = null,
+  resolveWindowElements = null,
   getAnchorBounds = null,
+  anchorCacheTtlMs = ANCHOR_CACHE_TTL_MS,
   getActiveConversationId = null,
   resolveCallerConversation = null,
   transcriptRetryDelayMs = DEFAULT_TRANSCRIPT_RETRY_DELAY_MS,
@@ -301,6 +305,177 @@ export function createPipManager({
     });
   }
 
+  function cancelCursorSequence(run) {
+    if (!run) return;
+    run.cursorSeqEpoch = (run.cursorSeqEpoch || 0) + 1;
+    if (Array.isArray(run.cursorSeqTimers) && run.cursorSeqTimers.length > 0) {
+      for (const timer of run.cursorSeqTimers) {
+        clearTimeout(timer);
+      }
+      run.cursorSeqTimers.length = 0;
+    }
+  }
+
+  function matchStepToElement(step, elements) {
+    if (!step || !Array.isArray(elements) || elements.length === 0) return null;
+    const wantRole = String(step.role || '').trim().toLowerCase();
+    const wantName = String(step.name || '').trim().toLowerCase();
+    const nth = Number.isInteger(step.nth) && step.nth >= 0 ? step.nth : 0;
+
+    const nameMatches = (el) => {
+      if (!wantName) return false;
+      return (
+        String(el.label || '').trim().toLowerCase() === wantName ||
+        String(el.title || '').trim().toLowerCase() === wantName ||
+        String(el.description || '').trim().toLowerCase() === wantName
+      );
+    };
+    const roleMatches = (el) => {
+      if (!wantRole) return true;
+      return String(el.role || '').trim().toLowerCase() === wantRole;
+    };
+
+    if (wantName && wantRole) {
+      const exact = elements.filter((el) => roleMatches(el) && nameMatches(el));
+      if (exact.length > 0) return exact[Math.min(nth, exact.length - 1)];
+    }
+    if (wantName) {
+      const byName = elements.filter((el) => nameMatches(el));
+      if (byName.length > 0) {
+        const preferred = byName.filter((el) => /^(axbutton|axtextfield|axlink|axcheckbox|axradiobutton|axpopupbutton|axmenuitem)$/i.test(el.role || ''));
+        const pool = preferred.length > 0 ? preferred : byName;
+        return pool[Math.min(nth, pool.length - 1)];
+      }
+    }
+    if (Number.isInteger(step.elementIndex) && step.elementIndex >= 0) {
+      const byIdx = elements.find((el) => el.index === step.elementIndex && roleMatches(el)) ||
+        elements.find((el) => el.index === step.elementIndex);
+      if (byIdx) return byIdx;
+    }
+    return null;
+  }
+
+  function startCursorSequence(run, steps) {
+    if (destroyed || !run || !Array.isArray(steps) || steps.length === 0) return;
+    if (settingsStore.get().pipVirtualCursor === false) return;
+    cancelCursorSequence(run);
+    const myEpoch = run.cursorSeqEpoch;
+    const startedAt = Date.now();
+    const needsElementLookup = steps.some(
+      (st) => st && (st.x === null || st.x === undefined || st.y === null || st.y === undefined),
+    );
+
+    void (async () => {
+      let elements = null;
+      if (needsElementLookup && typeof resolveWindowElements === 'function' && run.activeTarget?.pid && run.activeTarget?.windowId) {
+        try {
+          elements = await resolveWindowElements({
+            pid: run.activeTarget.pid,
+            windowId: run.activeTarget.windowId,
+          });
+        } catch {
+          elements = null;
+        }
+      }
+      if (
+        destroyed ||
+        run.cursorSeqEpoch !== myEpoch ||
+        runs.get(run.runKey) !== run ||
+        settingsStore.get().pipVirtualCursor === false
+      ) {
+        return;
+      }
+
+      const bounds = run.lastBounds || (await resolveTargetBounds(run.activeTarget));
+      if (
+        !bounds ||
+        destroyed ||
+        run.cursorSeqEpoch !== myEpoch ||
+        runs.get(run.runKey) !== run ||
+        settingsStore.get().pipVirtualCursor === false
+      ) {
+        return;
+      }
+      run.lastBounds = bounds;
+
+      const resolvedWaypoints = [];
+      let cumulativeOffsetMs = 0;
+      for (let i = 0; i < steps.length; i += 1) {
+        const st = steps[i];
+        if (!st || typeof st !== 'object') continue;
+        let rawCursor = null;
+        if (
+          st.x !== null &&
+          st.x !== undefined &&
+          st.y !== null &&
+          st.y !== undefined &&
+          Number.isFinite(Number(st.x)) &&
+          Number.isFinite(Number(st.y))
+        ) {
+          rawCursor = {
+            coordSpace: st.coordSpace === 'screen' ? 'screen' : 'window',
+            x: Number(st.x),
+            y: Number(st.y),
+            fromX: st.fromX ?? null,
+            fromY: st.fromY ?? null,
+            action: st.action || 'click',
+            button: st.button || 'left',
+          };
+        } else if (elements) {
+          const hit = matchStepToElement(st, elements);
+          if (hit) {
+            rawCursor = {
+              coordSpace: 'screen',
+              x: hit.cx,
+              y: hit.cy,
+              fromX: null,
+              fromY: null,
+              action: st.action || 'click',
+              button: st.button || 'left',
+            };
+          }
+        }
+        if (rawCursor) {
+          resolvedWaypoints.push({ rawCursor, offsetMs: cumulativeOffsetMs });
+        }
+        const baseStepMs = st.postActionWait === 'none' ? FAST_STEP_CADENCE_MS : DEFAULT_STEP_CADENCE_MS;
+        cumulativeOffsetMs += baseStepMs + (Number(st.delayMs) || 0);
+      }
+
+      if (resolvedWaypoints.length === 0) return;
+
+      const resolveElapsedMs = Math.max(0, Date.now() - startedAt);
+      const emitWaypoint = (wp) => {
+        if (
+          destroyed ||
+          run.cursorSeqEpoch !== myEpoch ||
+          runs.get(run.runKey) !== run ||
+          settingsStore.get().pipVirtualCursor === false ||
+          !isRunInflight(run)
+        ) {
+          return;
+        }
+        const normalized = normalizeCursorToWindow(wp.rawCursor, run.lastBounds || bounds);
+        if (!normalized) return;
+        run.lastCursor = normalized;
+        pushCursorToHelper(run);
+      };
+
+      run.cursorSeqTimers = run.cursorSeqTimers || [];
+      for (let i = 0; i < resolvedWaypoints.length; i += 1) {
+        const wp = resolvedWaypoints[i];
+        const delay = i === 0 ? 0 : Math.max(40, wp.offsetMs - resolveElapsedMs);
+        if (delay === 0) {
+          emitWaypoint(wp);
+        } else {
+          const timer = setTimeout(() => emitWaypoint(wp), delay);
+          timer.unref?.();
+          run.cursorSeqTimers.push(timer);
+        }
+      }
+    })();
+  }
+
   function recordActivityLog({
     runKey = '',
     tool = '',
@@ -403,6 +578,8 @@ export function createPipManager({
   let lastConversationSyncAt = 0;
   let lastActivityAt = 0;
   let lastDirectActivityAt = 0;
+  let cachedAnchorRect = null;
+  let cachedAnchorAt = 0;
 
   async function withSessionLock(lockKey, fn) {
     if (!lockKey) return fn();
@@ -444,6 +621,7 @@ export function createPipManager({
     const run = runs.get(runKey);
     if (!run) return;
     clearRunTimer(run);
+    cancelCursorSequence(run);
     runs.delete(runKey);
     if (displayedRunKey === runKey) {
       displayedRunKey = '';
@@ -774,8 +952,12 @@ export function createPipManager({
     }
   }
 
-  async function resolveAnchorBounds() {
+  async function resolveAnchorBounds({ force = false } = {}) {
     if (typeof getAnchorBounds !== 'function') return null;
+    const now = Date.now();
+    if (!force && anchorCacheTtlMs > 0 && cachedAnchorRect && now - cachedAnchorAt < anchorCacheTtlMs) {
+      return cachedAnchorRect;
+    }
     try {
       const rect = await getAnchorBounds();
       if (
@@ -788,13 +970,18 @@ export function createPipManager({
         rect.width >= 260 &&
         rect.height >= 180
       ) {
-        return {
+        const normalized = {
           x: Math.round(rect.x),
           y: Math.round(rect.y),
           width: Math.round(rect.width),
           height: Math.round(rect.height),
         };
+        cachedAnchorRect = normalized;
+        cachedAnchorAt = Date.now();
+        return normalized;
       }
+      cachedAnchorRect = null;
+      cachedAnchorAt = 0;
       return null;
     } catch {
       return null;
@@ -830,7 +1017,7 @@ export function createPipManager({
           : run.lastBounds
             ? Promise.resolve(run.lastBounds)
             : resolveTargetBounds(run.activeTarget),
-        resolveAnchorBounds(),
+        resolveAnchorBounds({ force: manual }),
       ]);
       if (
         destroyed ||
@@ -844,7 +1031,7 @@ export function createPipManager({
       if (bounds) run.lastBounds = bounds;
       const dims = computePipDimensions(s.pipSize, bounds);
       const isAutoFps = s.defaultFps === 'auto' || Number(s.defaultFps) === 0;
-      sendHelper({
+      const showPayload = {
         cmd: 'show',
         url,
         windowId: run.activeTarget?.windowId || 0,
@@ -859,7 +1046,12 @@ export function createPipManager({
         width: dims.width,
         height: dims.height,
         anchorRect,
-      });
+      };
+      if (bounds && Number(bounds.width) > 40 && Number(bounds.height) > 40) {
+        showPayload.sourceWidth = Math.round(bounds.width);
+        showPayload.sourceHeight = Math.round(bounds.height);
+      }
+      sendHelper(showPayload);
       visible = true;
       return { shown: true, mode: 'native-nspanel', dims, anchorRect, runKey: run.runKey };
     }
@@ -922,6 +1114,7 @@ export function createPipManager({
       return { changed: false, conversationId: activeConversationId, displayedRunKey };
     }
     activeConversationId = normalized;
+    cachedAnchorAt = 0;
     displayEpoch += 1;
     const rec = await reconcileDisplay();
     return {
@@ -1035,6 +1228,7 @@ export function createPipManager({
     displayEpoch += 1;
     const cur = runs.get(displayedRunKey);
     if (cur) {
+      cancelCursorSequence(cur);
       if (userDismissed) {
         if (cur.manual) {
           removeRun(cur.runKey);
@@ -1127,6 +1321,7 @@ export function createPipManager({
     ended = false,
     source = 'mcp',
     cursor = null,
+    cursorSteps = null,
   } = {}) {
     if (destroyed) return { autoPopped: false };
     const cleanSession = String(session || '').trim();
@@ -1230,6 +1425,7 @@ export function createPipManager({
           }
         }
         if (run) {
+          cancelCursorSequence(run);
           run.actionEnded = true;
           run.inflightCount = 0;
           run.actionTool = 'end_session';
@@ -1255,7 +1451,7 @@ export function createPipManager({
             const url = buildPipUrl(run.activeTarget, { includeTarget: false });
             const s = settingsStore.get();
             const dims = computePipDimensions(s.pipSize, run.lastBounds || null);
-            sendHelper({
+            const endPayload = {
               cmd: 'show',
               url,
               windowId: run.activeTarget?.windowId || 0,
@@ -1265,7 +1461,12 @@ export function createPipManager({
               corner: s.pipCorner,
               width: dims.width,
               height: dims.height,
-            });
+            };
+            if (run.lastBounds && Number(run.lastBounds.width) > 40 && Number(run.lastBounds.height) > 40) {
+              endPayload.sourceWidth = Math.round(run.lastBounds.width);
+              endPayload.sourceHeight = Math.round(run.lastBounds.height);
+            }
+            sendHelper(endPayload);
           }
         }
         return { autoPopped: false, ended: true, runKey: run?.runKey || runKey };
@@ -1344,6 +1545,7 @@ export function createPipManager({
         run.lastInflightStartAt = now;
       } else if (phase === 'finish') {
         run.inflightCount = Math.max(0, run.inflightCount - 1);
+        cancelCursorSequence(run);
       }
 
       let resolvedBounds = null;
@@ -1370,7 +1572,15 @@ export function createPipManager({
         }
       }
 
-      if (cursor) {
+      const hasMultiStepSequence =
+        phase === 'start' && Array.isArray(cursorSteps) && cursorSteps.length > 1;
+      const hasLookupStepSequence =
+        phase === 'start' &&
+        Array.isArray(cursorSteps) &&
+        cursorSteps.length > 0 &&
+        cursorSteps.some((st) => st && (st.x === null || st.x === undefined || st.y === null || st.y === undefined));
+
+      if (cursor && !hasMultiStepSequence) {
         const cBounds = resolvedBounds || run.lastBounds || (await resolveTargetBounds(run.activeTarget));
         if (cBounds) run.lastBounds = cBounds;
         const normalized = normalizeCursorToWindow(cursor, cBounds);
@@ -1435,7 +1645,9 @@ export function createPipManager({
       }
 
       const res = await displayRun(run, { manual: false, resolvedBounds });
-      if (cursor && run.lastCursor) {
+      if ((hasMultiStepSequence || hasLookupStepSequence) && s.pipVirtualCursor !== false) {
+        startCursorSequence(run, cursorSteps);
+      } else if (cursor && run.lastCursor) {
         pushCursorToHelper(run);
       }
       return {
@@ -1514,6 +1726,7 @@ export function createPipManager({
     destroyed = true;
     for (const run of runs.values()) {
       clearRunTimer(run);
+      cancelCursorSequence(run);
     }
     runs.clear();
     activeStepStarts.clear();
@@ -1625,6 +1838,11 @@ export function createPipManager({
   function syncConfig() {
     if (destroyed || !proc || proc.killed) return false;
     const s = settingsStore.get();
+    if (s.pipVirtualCursor === false) {
+      for (const run of runs.values()) {
+        cancelCursorSequence(run);
+      }
+    }
     sendHelper({
       cmd: 'config',
       onlyWhenHostActive: s.pipOnlyWhenHostActive !== false,

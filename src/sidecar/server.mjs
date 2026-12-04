@@ -145,6 +145,77 @@ export async function createLivePaneServer(options = {}) {
         })
       : null);
 
+  const windowElementsCache = new Map();
+  const windowElementsInflight = new Map();
+  const WINDOW_ELEMENTS_TTL_MS = 2_500;
+
+  async function resolveWindowElements({ pid, windowId } = {}) {
+    const numPid = Number(pid);
+    const numWid = Number(windowId);
+    if (!Number.isInteger(numPid) || numPid <= 0 || !Number.isInteger(numWid) || numWid <= 0) {
+      return null;
+    }
+    if (!bridge || typeof bridge.callTool !== 'function') return null;
+    const key = `${numPid}:${numWid}`;
+    const now = Date.now();
+    const cached = windowElementsCache.get(key);
+    if (cached && now - cached.ts < WINDOW_ELEMENTS_TTL_MS) {
+      return cached.elements;
+    }
+    if (windowElementsInflight.has(key)) {
+      return windowElementsInflight.get(key);
+    }
+    const p = (async () => {
+      try {
+        const res = await bridge.callTool('get_window_state', {
+          pid: numPid,
+          window_id: numWid,
+          include_screenshot: false,
+          tree_format: 'elements',
+          full_output: true,
+          max_elements: 250,
+          timeout_ms: 800,
+        });
+        const sc = extractStructuredContent(res);
+        const raw = Array.isArray(sc?.elements) ? sc.elements : [];
+        const elements = [];
+        for (const item of raw) {
+          const f = item?.frame;
+          if (!f || typeof f !== 'object') continue;
+          const x = Number(f.x);
+          const y = Number(f.y);
+          const w = Number(f.w ?? f.width);
+          const h = Number(f.h ?? f.height);
+          if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
+            continue;
+          }
+          const idx = Number(item.element_index);
+          elements.push({
+            index: Number.isInteger(idx) && idx >= 0 ? idx : null,
+            role: String(item.role || '').trim(),
+            label: String(item.label || '').trim(),
+            title: String(item.title || '').trim(),
+            description: String(item.description || '').trim(),
+            cx: Math.round((x + w / 2) * 10) / 10,
+            cy: Math.round((y + h / 2) * 10) / 10,
+          });
+        }
+        if (windowElementsCache.size >= 16) {
+          const oldestKey = windowElementsCache.keys().next().value;
+          if (oldestKey !== undefined) windowElementsCache.delete(oldestKey);
+        }
+        windowElementsCache.set(key, { ts: Date.now(), elements });
+        return elements;
+      } catch {
+        return null;
+      } finally {
+        windowElementsInflight.delete(key);
+      }
+    })();
+    windowElementsInflight.set(key, p);
+    return p;
+  }
+
   const pipManager =
     options.pipManager ||
     (options.enablePipManager === true
@@ -156,6 +227,10 @@ export async function createLivePaneServer(options = {}) {
           }),
           settingsStore,
           discovery,
+          resolveWindowElements:
+            typeof options.resolveWindowElements === 'function'
+              ? options.resolveWindowElements
+              : resolveWindowElements,
           getAnchorBounds: () =>
             hostInjector && typeof hostInjector.getHostContentBounds === 'function'
               ? hostInjector.getHostContentBounds()

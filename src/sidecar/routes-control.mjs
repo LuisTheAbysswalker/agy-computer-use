@@ -471,6 +471,7 @@ export function createControlRouteHandler({
         ended: Boolean(body.ended),
         source: body.source === 'passive' ? 'passive' : 'mcp',
         cursor: body.cursor && typeof body.cursor === 'object' ? body.cursor : null,
+        cursorSteps: Array.isArray(body.cursorSteps) ? body.cursorSteps.slice(0, 32) : null,
       });
       sendJson(res, 200, { ok: true, ...result, pip: getPipStatus() });
       return;

@@ -37,10 +37,139 @@ export const CURSOR_ACTION_TOOLS = new Set([
   'run_steps',
 ]);
 
+const MAX_CURSOR_STEPS = 32;
+
 function parseFiniteCoord(val) {
   if (val === null || val === undefined || val === '') return null;
   const n = Number(val);
   return Number.isFinite(n) ? n : null;
+}
+
+function parseElementTokenRow(token) {
+  if (typeof token !== 'string') return { snapshotId: '', elementIndex: null };
+  const m = token.trim().match(/^([a-z][0-9a-f]{4,}):(\d+)$/i);
+  if (!m) return { snapshotId: '', elementIndex: null };
+  const idx = Number(m[2]);
+  return {
+    snapshotId: m[1],
+    elementIndex: Number.isInteger(idx) && idx >= 0 ? idx : null,
+  };
+}
+
+function extractSingleCursorStep(toolName, args = {}, { resolveElement = null, defaultDelayMs = 0 } = {}) {
+  if (!args || typeof args !== 'object') return null;
+  if (!CURSOR_ACTION_TOOLS.has(toolName) || toolName === 'run_steps') return null;
+
+  const scope = String(args.scope || args.target?.kind || 'window').toLowerCase();
+  const coordSpace = scope === 'desktop' ? 'screen' : 'window';
+  const button =
+    toolName === 'right_click'
+      ? 'right'
+      : typeof args.button === 'string' && args.button
+        ? args.button
+        : 'left';
+  const postActionWait =
+    typeof args.post_action_wait === 'string' && args.post_action_wait
+      ? args.post_action_wait.trim().toLowerCase()
+      : 'default';
+  const rawDelay = Number(args.delay_ms ?? defaultDelayMs);
+  const delayMs = Number.isFinite(rawDelay) && rawDelay > 0 ? Math.min(2_000, Math.round(rawDelay)) : 0;
+
+  if (args.from_zoom !== true) {
+    if (toolName === 'drag') {
+      const fromX = parseFiniteCoord(args.from_x);
+      const fromY = parseFiniteCoord(args.from_y);
+      const toX = parseFiniteCoord(args.to_x);
+      const toY = parseFiniteCoord(args.to_y);
+      if (toX !== null && toY !== null) {
+        return {
+          coordSpace,
+          x: toX,
+          y: toY,
+          fromX,
+          fromY,
+          action: 'drag',
+          button,
+          postActionWait,
+          delayMs,
+        };
+      }
+    } else {
+      const x = parseFiniteCoord(args.x);
+      const y = parseFiniteCoord(args.y);
+      if (x !== null && y !== null) {
+        return {
+          coordSpace,
+          x,
+          y,
+          fromX: null,
+          fromY: null,
+          action: toolName,
+          button,
+          postActionWait,
+          delayMs,
+        };
+      }
+    }
+  }
+
+  const elementToken = typeof args.element_token === 'string' ? args.element_token.trim() : '';
+  const parsedTok = parseElementTokenRow(elementToken);
+  const resolvedEl =
+    parsedTok.snapshotId && parsedTok.elementIndex !== null && typeof resolveElement === 'function'
+      ? resolveElement(parsedTok.snapshotId, parsedTok.elementIndex)
+      : null;
+
+  const role = String(args.role || resolvedEl?.role || '').trim().slice(0, 48);
+  const name = String(args.name || args.title || args.label || resolvedEl?.name || '').trim().slice(0, 64);
+  const rawNth = args.nth !== undefined && args.nth !== null ? Number(args.nth) : null;
+  const nth = Number.isInteger(rawNth) && rawNth >= 0 ? rawNth : null;
+
+  if (parsedTok.elementIndex !== null || name || role) {
+    return {
+      coordSpace: 'screen',
+      x: null,
+      y: null,
+      fromX: null,
+      fromY: null,
+      action: toolName,
+      button,
+      elementIndex: parsedTok.elementIndex,
+      role,
+      name,
+      nth,
+      postActionWait,
+      delayMs,
+    };
+  }
+  return null;
+}
+
+export function extractCursorStepsFromToolArgs(toolName, args = {}, { resolveElement = null } = {}) {
+  if (!args || typeof args !== 'object') return [];
+  if (toolName === 'run_steps' && Array.isArray(args.steps)) {
+    const rawBatchDelay = Number(args.delay_ms);
+    const batchDelayMs =
+      Number.isFinite(rawBatchDelay) && rawBatchDelay > 0 ? Math.min(2_000, Math.round(rawBatchDelay)) : 0;
+    const steps = [];
+    for (const step of args.steps) {
+      if (steps.length >= MAX_CURSOR_STEPS) break;
+      if (!step || typeof step !== 'object') continue;
+      const stepTool = String(step.tool || step.action || '').trim();
+      const stepArgs =
+        (step.args && typeof step.args === 'object' && step.args) ||
+        (step.arguments && typeof step.arguments === 'object' && step.arguments) ||
+        step;
+      const extracted = extractSingleCursorStep(stepTool || 'click', stepArgs, {
+        resolveElement,
+        defaultDelayMs: batchDelayMs,
+      });
+      if (extracted) steps.push(extracted);
+    }
+    return steps;
+  }
+  const single = extractSingleCursorStep(toolName, args, { resolveElement });
+  return single ? [single] : [];
 }
 
 export function extractCursorHintFromToolArgs(toolName, args = {}) {
@@ -175,10 +304,27 @@ export function extractConversationIdFromSession(session) {
   return m ? m[1] : '';
 }
 
+export function parseElementsFromTreeMarkdown(markdown) {
+  if (typeof markdown !== 'string' || !markdown) return null;
+  const map = new Map();
+  const lines = markdown.split('\n');
+  for (const line of lines) {
+    if (map.size >= 400) break;
+    const m = line.match(/^\s*-\s*\[(\d+)\]\s+([A-Za-z][A-Za-z0-9_]*)(?:\s+(?:"([^"\n]{1,64})"|\(([^)\n]{1,64})\)))?/);
+    if (!m) continue;
+    const idx = Number(m[1]);
+    if (!Number.isInteger(idx) || idx < 0) continue;
+    const role = m[2];
+    const name = String(m[3] || m[4] || '').trim();
+    map.set(idx, { role, name });
+  }
+  return map.size > 0 ? map : null;
+}
+
 export function extractActivityFromToolCall(
   toolName,
   args = {},
-  { resolveSnapshot = null, conversationId = '' } = {},
+  { resolveSnapshot = null, resolveElement = null, conversationId = '' } = {},
 ) {
   const session = typeof args?.session === 'string' ? args.session : '';
   let cleanConvId = String(
@@ -243,6 +389,7 @@ export function extractActivityFromToolCall(
   }
 
   const cursorHint = extractCursorHintFromToolArgs(toolName, args);
+  const cursorSteps = extractCursorStepsFromToolArgs(toolName, args, { resolveElement });
   const activity = {
     tool: toolName,
     pid,
@@ -255,6 +402,9 @@ export function extractActivityFromToolCall(
   };
   if (cursorHint) {
     activity.cursor = cursorHint;
+  }
+  if (cursorSteps.length > 0) {
+    activity.cursorSteps = cursorSteps;
   }
   return activity;
 }

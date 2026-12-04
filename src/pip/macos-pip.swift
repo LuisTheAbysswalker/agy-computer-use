@@ -134,6 +134,7 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
     private let outputQueue = DispatchQueue(label: "agy.cu.pip.sck", qos: .userInteractive)
 
     var onStateChange: ((Bool, Int) -> Void)?
+    var onSourceSizeChange: ((CGSize) -> Void)?
 
     init(targetLayer: CALayer) {
         self.targetLayer = targetLayer
@@ -264,6 +265,7 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
                 let filter = SCContentFilter(desktopIndependentWindow: win)
                 self.sourceWindowSize = win.frame.size
                 self.sourceScaleFactor = self.estimateScaleFactor(forWindowFrame: win.frame)
+                self.onSourceSizeChange?(win.frame.size)
                 let (outW, outH) = self.computeOutputSize(
                     sourceSize: win.frame.size,
                     scaleFactor: self.sourceScaleFactor,
@@ -412,6 +414,7 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
                 if let pendingSz = self.pendingSourceSize {
                     self.sourceWindowSize = pendingSz
                     self.pendingSourceSize = nil
+                    self.onSourceSizeChange?(pendingSz)
                 }
                 if let pendingSf = self.pendingSourceScale {
                     self.sourceScaleFactor = pendingSf
@@ -433,6 +436,7 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
                             if abs(sz.width - self.sourceWindowSize.width) > 12 ||
                                 abs(sz.height - self.sourceWindowSize.height) > 12 {
                                 self.sourceWindowSize = sz
+                                self.onSourceSizeChange?(sz)
                                 changed = true
                             }
                         }
@@ -483,6 +487,8 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     private var videoHostView: VideoHostView!
     private var videoLayer: CALayer { videoHostView.videoLayer }
     private var webView: WKWebView!
+    private var webViewLoaded: Bool = false
+    private var pendingCursorJson: String? = nil
     private var currentUrl: String = ""
     private var currentWindowId: CGWindowID = 0
     private var currentFps: Int = 60
@@ -497,6 +503,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     private var hostBundleId: String = "com.google.antigravity"
     private var expanded: Bool = false
     private var compactSize: NSSize = NSSize(width: 276, height: 184)
+    private var targetAspect: CGFloat = 0
     private var lastSizePreset: String = "medium"
     private var lastCorner: String = "top-left"
     private var lastAnchorRect: NSRect? = nil
@@ -843,7 +850,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         panel.hasShadow = true
         panel.isMovableByWindowBackground = false
         panel.acceptsMouseMovedEvents = true
-        panel.minSize = NSSize(width: 180, height: 120)
+        panel.minSize = NSSize(width: 96, height: 96)
         panel.maxSize = NSSize(width: 1400, height: 960)
         panel.alphaValue = 0.0
 
@@ -893,6 +900,9 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
                     "fps": fps,
                     "nativeScreenCaptureAccess": self.hasNativeScreenAccess(),
                 ])
+            }
+            streamer.onSourceSizeChange = { [weak self] srcSize in
+                self?.handleLiveSourceSizeChange(srcSize)
             }
             nativeStreamerAny = streamer
         }
@@ -991,8 +1001,13 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        webViewLoaded = true
         let isHidden = !logicallyVisible || !panel.isVisible
         notifyJs("window.__agyPipSync && window.__agyPipSync({ expanded: \(expanded ? "true" : "false"), pinned: \(pinnedOverride ? "true" : "false"), virtualCursor: \(virtualCursorEnabled ? "true" : "false"), hidden: \(isHidden ? "true" : "false"), paused: \(nativePaused ? "true" : "false"), nativeStream: \(nativeStreamActive ? "true" : "false"), nativeFps: \(activeNativeFps) })")
+        if virtualCursorEnabled, panel.isVisible, let pending = pendingCursorJson {
+            pendingCursorJson = nil
+            notifyJs("window.__agyPipCursor && window.__agyPipCursor(\(pending))")
+        }
     }
 
     private func notifyJs(_ js: String) {
@@ -1053,6 +1068,59 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         return clamped
     }
 
+    private func presetMaxBounds(for preset: String, isPortrait: Bool) -> NSSize {
+        switch preset {
+        case "compact":
+            return isPortrait ? NSSize(width: 168, height: 224) : NSSize(width: 224, height: 150)
+        case "large":
+            return isPortrait ? NSSize(width: 252, height: 336) : NSSize(width: 360, height: 240)
+        default:
+            return isPortrait ? NSSize(width: 196, height: 264) : NSSize(width: 276, height: 184)
+        }
+    }
+
+    private func containSize(aspect: CGFloat, maxW: CGFloat, maxH: CGFloat, minEdge: CGFloat = 96) -> NSSize {
+        guard aspect > 0.05, aspect.isFinite else {
+            return NSSize(width: round(maxW), height: round(maxH))
+        }
+        var w = maxW
+        var h = w / aspect
+        if h > maxH {
+            h = maxH
+            w = h * aspect
+        }
+        w = max(minEdge, min(maxW, round(w)))
+        h = max(minEdge, min(maxH, round(h)))
+        return NSSize(width: w, height: h)
+    }
+
+    private func handleLiveSourceSizeChange(_ srcSize: CGSize) {
+        guard srcSize.width > 40, srcSize.height > 40 else { return }
+        let nextAspect = srcSize.width / srcSize.height
+        guard nextAspect > 0.05, nextAspect.isFinite else { return }
+        let aspectChanged = targetAspect <= 0.05 || abs(nextAspect - targetAspect) > 0.02
+        targetAspect = nextAspect
+        guard aspectChanged, !expanded, !userHasResized, !isUserResizing, !isUserDragging else { return }
+        let box = presetMaxBounds(for: lastSizePreset, isPortrait: nextAspect < 1.0)
+        let fitted = containSize(aspect: nextAspect, maxW: box.width, maxH: box.height, minEdge: 96)
+        guard abs(fitted.width - compactSize.width) >= 2 || abs(fitted.height - compactSize.height) >= 2 else { return }
+        compactSize = fitted
+        guard panel.isVisible else { return }
+        let targetFrame: NSRect
+        if userHasDragged, let orig = savedCompactOrigin {
+            targetFrame = clampFrame(NSRect(origin: orig, size: compactSize))
+        } else {
+            targetFrame = computeFrame(size: compactSize, corner: lastCorner, anchorRect: lastAnchorRect)
+        }
+        isProgrammaticMove = true
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.18
+            panel.animator().setFrame(targetFrame, display: true)
+        }, completionHandler: { [weak self] in
+            self?.isProgrammaticMove = false
+        })
+    }
+
     private func computeFrame(size: NSSize, corner: String, anchorRect: NSRect? = nil) -> NSRect {
         let vis = anchorRect ?? activeScreenFrame()
         let margin: CGFloat = anchorRect != nil ? 16 : 18
@@ -1094,8 +1162,20 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         switch cmd {
         case "show":
             let urlStr = (msg["url"] as? String) ?? ""
+            var windowChanged = false
             if let wid = (msg["windowId"] as? NSNumber)?.uint32Value, wid > 0 {
+                if currentWindowId > 0 && currentWindowId != wid {
+                    windowChanged = true
+                }
                 currentWindowId = wid
+            }
+            if windowChanged {
+                userHasResized = false
+            }
+            if let sw = (msg["sourceWidth"] as? NSNumber)?.doubleValue,
+               let sh = (msg["sourceHeight"] as? NSNumber)?.doubleValue,
+               sw > 40, sh > 40 {
+                targetAspect = CGFloat(sw / sh)
             }
             if let autoVal = msg["autoFps"] as? Bool {
                 currentAutoFps = autoVal
@@ -1134,11 +1214,15 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             if !userHasResized,
                let w = (msg["width"] as? NSNumber)?.doubleValue,
                let h = (msg["height"] as? NSNumber)?.doubleValue,
-               w >= 160, h >= 120 {
+               w >= 96, h >= 96 {
                 compactSize = NSSize(width: w, height: h)
+                if targetAspect <= 0.05 {
+                    targetAspect = CGFloat(w / h)
+                }
             }
             if !urlStr.isEmpty, urlStr != currentUrl, let url = URL(string: urlStr) {
                 currentUrl = urlStr
+                webViewLoaded = false
                 webView.load(URLRequest(url: url))
             }
             let wasLogicallyVisible = logicallyVisible
@@ -1226,6 +1310,10 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             guard virtualCursorEnabled, panel.isVisible else { return }
             if let data = try? JSONSerialization.data(withJSONObject: msg, options: []),
                let json = String(data: data, encoding: .utf8) {
+                if !webViewLoaded {
+                    pendingCursorJson = json
+                    return
+                }
                 notifyJs("window.__agyPipCursor && window.__agyPipCursor(\(json))")
             }
 
@@ -1281,17 +1369,12 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             if !userHasDragged {
                 savedCompactOrigin = panel.frame.origin
             }
-            let aspect = compactSize.width / max(1, compactSize.height)
+            let aspect = targetAspect > 0.05 ? targetAspect : (compactSize.width / max(1, compactSize.height))
             let maxW = min(980, vis.width - 72)
             let maxH = min(680, vis.height - 72)
-            var w = maxW
-            var h = w / max(0.5, min(2.4, aspect))
-            if h > maxH {
-                h = maxH
-                w = h * max(0.5, min(2.4, aspect))
-            }
-            w = max(560, min(maxW, w))
-            h = max(400, min(maxH, h))
+            let fitted = containSize(aspect: aspect, maxW: maxW, maxH: maxH, minEdge: 180)
+            let w = fitted.width
+            let h = fitted.height
             let centerBox = (lastAnchorRect != nil && lastAnchorRect!.width >= w + 24 && lastAnchorRect!.height >= h + 24)
                 ? lastAnchorRect!
                 : vis
@@ -1320,6 +1403,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
 
     private func hidePanel(userInitiated: Bool) {
         logicallyVisible = false
+        pendingCursorJson = nil
         setNativePaused(false)
         stopNativeStream()
         resetCursorIfOwned()
@@ -1434,10 +1518,32 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             let start = resizeStartFrame
             guard start.width > 0, start.height > 0 else { return }
             let vis = screenVisibleFrame(for: start)
-            let maxW = min(panel.maxSize.width, vis.maxX - start.origin.x - 10)
-            let maxH = min(panel.maxSize.height, start.maxY - vis.minY - 10)
-            let newW = max(panel.minSize.width, min(max(panel.minSize.width, maxW), round(start.width + dx)))
-            let newH = max(panel.minSize.height, min(max(panel.minSize.height, maxH), round(start.height - dy)))
+            let maxW = max(panel.minSize.width, min(panel.maxSize.width, vis.maxX - start.origin.x - 10))
+            let maxH = max(panel.minSize.height, min(panel.maxSize.height, start.maxY - vis.minY - 10))
+            let aspect = targetAspect > 0.05 ? targetAspect : (start.width / max(1, start.height))
+            let proposedW = max(panel.minSize.width, start.width + dx)
+            let proposedH = max(panel.minSize.height, start.height - dy)
+            let scaleW = proposedW / start.width
+            let scaleH = proposedH / start.height
+            let chosenScale = abs(scaleW - 1.0) >= abs(scaleH - 1.0) ? scaleW : scaleH
+            var newH = round(start.height * chosenScale)
+            var newW = round(newH * aspect)
+            if newW > maxW {
+                newW = floor(maxW)
+                newH = round(newW / aspect)
+            }
+            if newH > maxH {
+                newH = floor(maxH)
+                newW = round(newH * aspect)
+            }
+            if newW < panel.minSize.width {
+                newW = panel.minSize.width
+                newH = min(maxH, round(newW / aspect))
+            }
+            if newH < panel.minSize.height {
+                newH = panel.minSize.height
+                newW = min(maxW, round(newH * aspect))
+            }
             let nextFrame = NSRect(x: start.origin.x, y: start.maxY - newH, width: newW, height: newH)
             isProgrammaticMove = true
             panel.setFrame(nextFrame, display: true)

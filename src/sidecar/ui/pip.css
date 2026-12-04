@@ -403,6 +403,27 @@ html:not(.native-host) .pip-btn.paused:hover,
   }
 }
 
+@media (max-width: 176px) {
+  .pip-hover-controls {
+    bottom: 8px;
+    padding: 2px;
+  }
+  .pip-btn {
+    min-width: 22px;
+    height: 22px;
+    padding: 0 3px;
+  }
+  .pip-btn svg {
+    width: 11.5px;
+    height: 11.5px;
+  }
+  .pip-resize-grip {
+    width: 22px;
+    height: 22px;
+    padding: 4px;
+  }
+}
+
 .pip-btn-danger {
   color: #fda4af;
 }

@@ -217,7 +217,7 @@
     const isNearDupRipple =
       Boolean(prevCursor) &&
       prevCursor.action === action &&
-      nowMs - (prevCursor.at || 0) < 350 &&
+      nowMs - (prevCursor.at || 0) < 220 &&
       Math.hypot(nx - prevCursor.nx, ny - prevCursor.ny) < 0.015;
     state.agentCursor = { nx, ny, action, button, at: nowMs };
 

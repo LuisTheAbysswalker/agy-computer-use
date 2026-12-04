@@ -24,8 +24,20 @@ To enable, disable, or inspect the plugin on Antigravity's Customizations page:
 
 1. **Bind every session to your Conversation ID (multi-chat isolation)**: Always pass `conversation_id` (your exact `Conversation ID` from `<user_information>`) together with a short unique `session` label (e.g. `calc-1`, `chrome-video`) on Computer Use calls (`launch_app`, `get_window_state`, `run_steps`, `click`, `end_session`). The bundled MCP proxy strips `conversation_id` before forwarding to `cua-driver`, guaranteeing the Floating PiP binds strictly to THIS conversation and never cross-talks if the user switches chats mid-task.
 2. **Never steal focus**: Always use `launch_app` (never `open -a` or `osascript ... activate`) and keep `delivery_mode: "background"`. Escalate to `"foreground"` only with explicit user permission.
-3. **Target narrowly & act by `element_token`**: Start with `list_windows` and targeted `get_window_state({pid, window_id, query, include_screenshot: false})`. Address controls by `<snapshot_id>:<row>` (never invented indices). Use pixel coordinates only when a surface is absent from the AX tree.
-4. **Batch known steps**: Execute sequential actions in one `run_steps({steps, observe: {}})` call instead of one tool call per click. Use `invoke_menu` for native application menu paths (`["File", "Close"]` / `["文件", "关闭"]`).
+3. **Target narrowly & skip screenshots unless visually needed**: Pass `include_screenshot: false` on `get_window_state` (~60ms vs image-encoded vision roundtrips). Address controls by `<snapshot_id>:<row>` (never invented indices) or by `{ role, name }` inside `run_steps`. Use pixel coordinates only when a surface is absent from the AX tree.
+4. **Batch & accelerate multi-step flows**: Combine sequential clicks/keystrokes in ONE `run_steps` call with `delay_ms: 0`, `post_action_wait: "none"` on intermediate steps (cutting per-click execution time by ~35%), and `observe: { include_screenshot: false }` to verify the result in the exact same turn. Use `invoke_menu` for native application menu paths (`["File", "Close"]` / `["文件", "关闭"]`).
 5. **Virtual display isolation (macOS)**: When zero visual disruption is desired, create a virtual screen with `agent_display({action: "create", width: 1280, height: 800, session})` and move the target window into its bounds via `set_window_frame`. Always remove it and call `end_session` when done.
 6. **Zero-interference live preview**: The `live_pane` Sidecar captures frames using `display_only: true, include_accessibility_tree: false`, so watching live never invalidates active `element_token` snapshots.
 7. **Verify at checkpoints**: Confirm postconditions from fresh `get_window_state` / `verify_state` readback — `effect: "unverifiable"` is not proof of success. If macOS permissions are off, guide the user to run `~/.local/bin/cua-driver permissions grant`.
+
+## Fast Tool-Call Cheatsheet (Skip Redundant Schema Reads)
+
+Call these directly on server `agy-computer-use_desktop` without extra schema-lookup turns:
+
+- `launch_app`: `{ name?: "Calculator", bundle_id?: "com.apple.calculator", urls?: [...], session, conversation_id }`
+- `list_windows`: `{ app?: "Calculator", pid?: 123, on_screen_only?: true, session }`
+- `get_window_state`: `{ pid, window_id, query?: "...", include_screenshot: false, session, conversation_id }` (required: `pid`, `window_id`)
+- `run_steps`: `{ pid?, window_id?, app?, delay_ms: 0, steps: [{ tool: "click", args: { element_token?: "s...:5", role?: "AXButton", name?: "7", nth?: 0, post_action_wait?: "none" } }], observe?: { include_screenshot: false }, session, conversation_id }` (tip: always specify `role: "AXButton"` when matching by `name` to avoid menu-item ambiguity; omit `post_action_wait: "none"` on the final step)
+- `click`: `{ element_token?: "s...:5", pid?, window_id?, x?, y?, post_action_wait?: "none", session, conversation_id }`
+- `type_text`: `{ text, element_token?, pid?, window_id?, post_action_wait?: "none", session, conversation_id }`
+- `end_session`: `{ session, conversation_id }`

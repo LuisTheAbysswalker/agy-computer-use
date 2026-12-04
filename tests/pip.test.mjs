@@ -13,8 +13,10 @@ import {
   clearRuntimeEndpoint,
   extractActivityFromToolCall,
   extractCursorHintFromToolArgs,
+  extractCursorStepsFromToolArgs,
   extractSnapshotIdFromToken,
   notifySidecarActivity,
+  parseElementsFromTreeMarkdown,
   readRuntimeEndpoint,
   writeRuntimeEndpoint,
 } from '../src/pip/runtime-bridge.mjs';
@@ -50,14 +52,33 @@ function createFakePipChild() {
   return { proc, sent };
 }
 
-test('computePipDimensions adapts to portrait and landscape bounds across presets', () => {
-  const portrait = computePipDimensions('medium', { width: 230, height: 320 });
-  assert.ok(portrait.height > portrait.width, 'portrait bounds should produce tall PiP');
-  assert.ok(portrait.width >= 164 && portrait.height === 264);
+test('computePipDimensions adapts with exact proportional contain-fit across portrait, square, and landscape presets', () => {
+  // Calculator 230x408 (portrait) -> fits inside medium portrait box (196x264) preserving true 230:408 ratio (zero pillarboxes)
+  const calcMed = computePipDimensions('medium', { width: 230, height: 408 });
+  assert.deepEqual(calcMed, { width: 149, height: 264 });
+  assert.ok(Math.abs(calcMed.width / calcMed.height - 230 / 408) < 0.005);
 
+  const calcCompact = computePipDimensions('compact', { width: 230, height: 408 });
+  assert.deepEqual(calcCompact, { width: 126, height: 224 });
+
+  const calcLarge = computePipDimensions('large', { width: 230, height: 408 });
+  assert.deepEqual(calcLarge, { width: 189, height: 336 });
+
+  // Tall 50:120 aspect preserves exact 50:120 inside medium box (196x264) -> 110x264
+  const tallRatio = computePipDimensions('medium', { width: 50, height: 120 });
+  assert.deepEqual(tallRatio, { width: 110, height: 264 });
+
+  // Slightly portrait 230x320 -> 190x264 (never exceeds 196x264)
+  const portrait = computePipDimensions('medium', { width: 230, height: 320 });
+  assert.deepEqual(portrait, { width: 190, height: 264 });
+
+  // 16:10 Chrome 1440x900 in compact (224x150) -> exact 224x140 (zero letterboxes)
   const landscape = computePipDimensions('compact', { width: 1440, height: 900 });
-  assert.equal(landscape.width, 224);
-  assert.ok(landscape.height >= 136 && landscape.height <= 174);
+  assert.deepEqual(landscape, { width: 224, height: 140 });
+
+  // Square 800x800 in medium (276x184) -> exact 184x184
+  const square = computePipDimensions('medium', { width: 800, height: 800 });
+  assert.deepEqual(square, { width: 184, height: 184 });
 
   const fallback = computePipDimensions('large', null);
   assert.deepEqual(fallback, { width: 360, height: 240 });
@@ -422,6 +443,23 @@ test('MCP proxy resolves element_token via snapshot cache, nested run_steps, and
     conversationId: '',
     phase: 'start',
     ended: false,
+    cursorSteps: [
+      {
+        coordSpace: 'screen',
+        x: null,
+        y: null,
+        fromX: null,
+        fromY: null,
+        action: 'click',
+        button: 'left',
+        elementIndex: 11,
+        role: '',
+        name: '',
+        nth: null,
+        postActionWait: 'default',
+        delayMs: 0,
+      },
+    ],
   });
 
   // Localized macOS bundle_id / English name matching against Chinese macOS window title
@@ -1080,6 +1118,7 @@ test('createPipManager eliminates Calculator<->Video ping-pong even when old cha
       getActiveConversationId: async () => activeConv,
       resolveCallerConversation: (q) => resolveCallerConversationFromTranscripts({ ...q, brainDir }),
       transcriptRetryDelayMs: 0,
+      anchorCacheTtlMs: 0,
       getAnchorBounds: async () => {
         if (anchorDelayMs > 0) await new Promise((r) => setTimeout(r, anchorDelayMs));
         return { x: 257, y: 73, width: 1471, height: 963 };
@@ -1463,6 +1502,18 @@ test('macos-pip.swift guards resize mutations behind throttle gate and resets pa
       swiftSrc.includes('window.__agyPipCursor') &&
       swiftSrc.includes('virtualCursorEnabled'),
     'PipController must forward cmd:cursor events to __agyPipCursor and sync virtualCursorEnabled state',
+  );
+  // 5. Exact proportional contain-fit sizing invariants (zero black pillarboxes on narrow portrait windows like Calculator)
+  assert.ok(
+    swiftSrc.includes('panel.minSize = NSSize(width: 96, height: 96)') &&
+      swiftSrc.includes('w >= 96, h >= 96'),
+    'macos-pip.swift must allow narrow portrait PiP widths down to 96px without inflating to 180px black bars',
+  );
+  assert.ok(
+    swiftSrc.includes('private func containSize(aspect:') &&
+      swiftSrc.includes('targetAspect') &&
+      swiftSrc.includes('onSourceSizeChange'),
+    'macos-pip.swift must lock aspect ratio via containSize in compact, expanded, live-resize, and corner-drag modes',
   );
 });
 
@@ -2293,4 +2344,150 @@ test('pip.js renders virtual cursor with resizeAspect mapping, drag trail, click
   assert.equal(el.get('pip-agent-ripple').classList.contains('active'), false);
   sb.__agyPipCursor({ seq: 6, nx: 0.5, ny: 0.5, action: 'click', sourceWidth: 230, sourceHeight: 408, ts: Date.now() });
   assert.equal(el.get('pip-agent-cursor').classList.contains('visible'), false);
+});
+
+test('mid-run_steps virtual cursor parses tree_markdown, enriches cursorSteps, plays waypoints while in-flight, and cancels on finish', async () => {
+  // 1. parseElementsFromTreeMarkdown extracts role & label without ever capturing text values after `=`
+  const md = [
+    '- [0] AXWindow "计算器" [id=main]',
+    '  - AXStaticText = "secret-value"',
+    '  - [5] AXButton (7) [id=Seven actions=[press]]',
+    '  - [13] AXButton (1) [id=One actions=[press]]',
+    '  - [20] AXButton (等于) [id=Equals actions=[press]]',
+  ].join('\n');
+  const parsedMap = parseElementsFromTreeMarkdown(md);
+  assert.equal(parsedMap.get(5).role, 'AXButton');
+  assert.equal(parsedMap.get(5).name, '7');
+  assert.equal(parsedMap.get(20).name, '等于');
+
+  // 2. extractCursorStepsFromToolArgs resolves element_token rows via resolver & keeps post_action_wait/delay_ms
+  const extracted = extractCursorStepsFromToolArgs(
+    'run_steps',
+    {
+      delay_ms: 20,
+      steps: [
+        { tool: 'click', args: { element_token: 's00000076:13', post_action_wait: 'none' } },
+        { tool: 'click', args: { role: 'AXButton', name: '7', post_action_wait: 'none' } },
+        { tool: 'click', args: { element_token: 's00000076:20' } },
+      ],
+    },
+    { resolveElement: (sid, idx) => (sid === 's00000076' ? parsedMap.get(idx) : null) },
+  );
+  assert.equal(extracted.length, 3);
+  assert.equal(extracted[0].role, 'AXButton');
+  assert.equal(extracted[0].name, '1');
+  assert.equal(extracted[0].postActionWait, 'none');
+  assert.equal(extracted[0].delayMs, 20);
+  assert.equal(extracted[1].name, '7');
+  assert.equal(extracted[2].name, '等于');
+
+  // 3. createPipManager resolves live element centers via resolveWindowElements and emits cmd:cursor while run_steps is in-flight
+  const dir = makeTempDir();
+  try {
+    const settingsStore = createSettingsStore({ filePath: join(dir, 'settings.json') });
+    const { proc, sent } = createFakePipChild();
+    let elementLookups = 0;
+    const mgr = createPipManager({
+      getServerInfo: () => ({ origin: 'http://127.0.0.1:55555', port: 55555, adminToken: 'adm' }),
+      settingsStore,
+      discovery: {
+        getSnapshot: async () => ({
+          windows: [
+            { pid: 86188, windowId: 87453, appName: '计算器', title: '计算器', bounds: { x: 371, y: 372, width: 230, height: 408 } },
+          ],
+        }),
+        invalidate() {},
+      },
+      resolveWindowElements: async () => {
+        elementLookups += 1;
+        return [
+          { index: 13, role: 'AXButton', label: '1', title: '', description: '1', cx: 405, cy: 691 },
+          { index: 5, role: 'AXButton', label: '7', title: '', description: '7', cx: 405, cy: 583 },
+          { index: 20, role: 'AXButton', label: '等于', title: '', description: '等于', cx: 567, cy: 745 },
+        ];
+      },
+      platform: 'darwin',
+      ensureBinary: () => ({ available: true, binaryPath: '/fake/agy-pip-helper' }),
+      spawnFn: () => proc,
+    });
+
+    await mgr.reportActivity({
+      tool: 'run_steps',
+      pid: 86188,
+      windowId: 87453,
+      app: '计算器',
+      session: 'calc-seq',
+      phase: 'start',
+      cursorSteps: extracted,
+    });
+
+    // Wait a tick for async resolveWindowElements + immediate first waypoint emission
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(elementLookups, 1);
+    const showCmd = sent.find((m) => m.cmd === 'show');
+    assert.equal(showCmd.width, 149);
+    assert.equal(showCmd.height, 264);
+    assert.equal(showCmd.sourceWidth, 230);
+    assert.equal(showCmd.sourceHeight, 408);
+
+    const cursorMsgs1 = sent.filter((m) => m.cmd === 'cursor');
+    assert.equal(cursorMsgs1.length, 1, 'First waypoint of run_steps must emit immediately while still in-flight');
+    assert.ok(Math.abs(cursorMsgs1[0].nx - (405 - 371) / 230) < 0.002);
+    assert.ok(Math.abs(cursorMsgs1[0].ny - (691 - 372) / 408) < 0.002);
+
+    // Finish arrives early -> cancels remaining scheduled waypoints cleanly
+    await mgr.reportActivity({
+      tool: 'run_steps',
+      pid: 86188,
+      windowId: 87453,
+      app: '计算器',
+      session: 'calc-seq',
+      phase: 'finish',
+    });
+    const countAfterFinish = sent.filter((m) => m.cmd === 'cursor').length;
+    await new Promise((r) => setTimeout(r, 420));
+    assert.equal(
+      sent.filter((m) => m.cmd === 'cursor').length,
+      countAfterFinish,
+      'Cancelled waypoints must never fire after phase:finish',
+    );
+    mgr.destroy();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('createPipManager caches anchorRect across rapid auto calls and invalidates on manual show or chat switch', async () => {
+  const dir = makeTempDir();
+  try {
+    const settingsStore = createSettingsStore({ filePath: join(dir, 'settings.json') });
+    const { proc } = createFakePipChild();
+    let anchorCalls = 0;
+    const mgr = createPipManager({
+      getServerInfo: () => ({ origin: 'http://127.0.0.1:55555', port: 55555, adminToken: 'adm' }),
+      settingsStore,
+      getAnchorBounds: async () => {
+        anchorCalls += 1;
+        return { x: 200, y: 80, width: 1200, height: 800 };
+      },
+      platform: 'darwin',
+      ensureBinary: () => ({ available: true, binaryPath: '/fake/agy-pip-helper' }),
+      spawnFn: () => proc,
+    });
+
+    await mgr.reportActivity({ tool: 'click', pid: 10, windowId: 20, session: 's1', conversationId: 'c1', phase: 'start' });
+    assert.equal(anchorCalls, 1);
+    await mgr.reportActivity({ tool: 'click', pid: 10, windowId: 20, session: 's1', conversationId: 'c1', phase: 'finish' });
+    assert.equal(anchorCalls, 1, 'Rapid consecutive auto calls must reuse cached anchorRect');
+
+    await mgr.setActiveConversation('c2');
+    await mgr.reportActivity({ tool: 'click', pid: 10, windowId: 20, session: 's2', conversationId: 'c2', phase: 'start' });
+    assert.equal(anchorCalls, 2, 'Switching conversation must refresh anchorRect');
+
+    await mgr.show({ manual: true });
+    assert.equal(anchorCalls, 3, 'Manual show must always probe fresh anchorRect');
+    mgr.destroy();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
