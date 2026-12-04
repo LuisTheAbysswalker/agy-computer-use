@@ -1533,6 +1533,45 @@ test('macos-pip.swift guards resize mutations behind throttle gate and resets pa
       !swiftSrc.includes('cfg.backgroundColor'),
     'macos-pip.swift must disable single-window & display shadows on SCStreamConfiguration and gate display compositing on macOS 14+ & win.isOnScreen',
   );
+  // 8. Narrow-window cursor priority, programmaticMoveDepth counter, setExpanded anchor preservation, and magnetic corner snap
+  const resolveStart = swiftSrc.indexOf('private func resolveCursorKind(');
+  const resolveEnd = swiftSrc.indexOf('private func commitCursor(', resolveStart);
+  assert.ok(resolveStart > 0 && resolveEnd > resolveStart);
+  const resolveBlock = swiftSrc.slice(resolveStart, resolveEnd);
+  const ptrIdx = resolveBlock.indexOf('pointerHitRects.contains');
+  const rszIdx = resolveBlock.indexOf('resizeHitRects.contains');
+  const gripIdx = resolveBlock.indexOf('isPointInResizeGrip(pt)');
+  assert.ok(
+    ptrIdx > 0 && rszIdx > ptrIdx && gripIdx > rszIdx,
+    'resolveCursorKind must prioritize pointerHitRects over resizeHitRects and fallback isPointInResizeGrip so narrow #pip-close never gets nwse-resize',
+  );
+  assert.ok(
+    swiftSrc.includes('private var programmaticMoveDepth: Int = 0') &&
+      swiftSrc.includes('private func animatePanelFrame(') &&
+      swiftSrc.includes('private func withProgrammaticMove('),
+    'macos-pip.swift must guard overlapping animations with programmaticMoveDepth counter',
+  );
+  const setExpStart = swiftSrc.indexOf('private func setExpanded(');
+  const setExpEnd = swiftSrc.indexOf('private func hidePanel(', setExpStart);
+  assert.ok(setExpStart > 0 && setExpEnd > setExpStart);
+  const setExpBlock = swiftSrc.slice(setExpStart, setExpEnd);
+  assert.ok(
+    setExpBlock.includes('if userHasDragged, let orig = savedCompactOrigin') &&
+      !setExpBlock.includes('if !userHasDragged {\n                savedCompactOrigin'),
+    'setExpanded must only restore savedCompactOrigin when userHasDragged is true so snapped/anchored corners are preserved',
+  );
+  const dragEndStart = swiftSrc.indexOf('case "dragEnd":');
+  const resizeStartIdx = swiftSrc.indexOf('case "resizeStart":', dragEndStart);
+  assert.ok(dragEndStart > 0 && resizeStartIdx > dragEndStart);
+  const dragEndBlock = swiftSrc.slice(dragEndStart, resizeStartIdx);
+  assert.ok(
+    dragEndBlock.includes('computeMagneticCornerSnap(for:') &&
+      dragEndBlock.includes('lastCorner = snap.corner') &&
+      dragEndBlock.includes('userHasDragged = false') &&
+      dragEndBlock.includes('savedCompactOrigin = nil') &&
+      swiftSrc.includes('lastConfiguredCorner'),
+    'dragEnd must magnetically snap near corners, update lastCorner, clear userHasDragged, and keep lastConfiguredCorner separate so subsequent show commands do not yank the snapped corner back',
+  );
 });
 
 function createPipJsSandbox({
@@ -1543,6 +1582,9 @@ function createPipJsSandbox({
   createImageBitmapImpl = null,
   createElementImpl = null,
   requestAnimationFrameImpl = null,
+  initialPid = 42,
+  initialWindowId = 99,
+  language = 'en',
 } = {}) {
   const elements = new Map();
   const makeClassList = () => {
@@ -1637,6 +1679,8 @@ function createPipJsSandbox({
     'pip-unlock-gpu',
     'pip-pin',
     'pip-snap',
+    'pip-focus',
+    'pip-focus-glyph',
     'pip-expand',
     'pip-expand-glyph',
     'pip-pause',
@@ -1684,7 +1728,7 @@ function createPipJsSandbox({
     },
     fetch: fetchImpl,
     navigator: {
-      language: 'en-US',
+      language: language === 'zh-CN' ? 'zh-CN' : 'en-US',
       clipboard: clipboardWriteImpl ? { write: clipboardWriteImpl } : {},
     },
     location: { href: 'http://127.0.0.1:47321/pip?token=test-tok', search: '?token=test-tok' },
@@ -1693,8 +1737,9 @@ function createPipJsSandbox({
     __AGY_CU_BOOT__: {
       platform,
       token: 'test-tok',
-      initialPid: 42,
-      initialWindowId: 99,
+      initialPid,
+      initialWindowId,
+      language,
     },
     document: {
       documentElement: docEl,
@@ -2609,4 +2654,240 @@ test('createLivePaneServer resolves real window elements via bridge.callTool and
     await srv.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('pip.js focus target button handles empty/busy/success/error states, bilingual i18n, and four-state error feedback', async () => {
+  // 1. No-target empty state (zh-CN): disabled styling, tooltip, toast, zero API calls
+  const emptyCalls = [];
+  const { elements: elEmpty } = createPipJsSandbox({
+    platform: 'darwin',
+    initialPid: null,
+    initialWindowId: null,
+    language: 'zh-CN',
+    fetchImpl: async (url) => {
+      emptyCalls.push(String(url));
+      if (String(url).includes('/api/settings')) return { ok: true, status: 200, json: async () => ({ ok: true, settings: {} }) };
+      if (String(url).includes('/api/state')) return { ok: true, status: 200, json: async () => ({ ok: true, pip: {}, windows: [] }) };
+      return { ok: false, status: 500, json: async () => ({ ok: false }) };
+    },
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(elEmpty.get('pip-focus').classList.contains('is-disabled'), true);
+  assert.equal(elEmpty.get('pip-focus').attrs['aria-disabled'], 'true');
+  assert.equal(elEmpty.get('pip-focus').dataset.tip, '暂无目标窗口');
+
+  elEmpty.get('pip-focus').dispatch('click');
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(
+    emptyCalls.some((u) => u.includes('/api/window/bring-to-front')),
+    false,
+    'Clicking disabled #pip-focus without a target must not call /api/window/bring-to-front',
+  );
+  assert.equal(elEmpty.get('pip-toast').textContent, '暂无可唤起的目标窗口');
+  assert.equal(elEmpty.get('pip-toast').classList.contains('hidden'), false);
+
+  // 2. Active target (en): anti-double-click busy guard, success toast, then error toast on failure
+  let resolveFocus = null;
+  let focusMode = 'pending';
+  const focusRequests = [];
+  const { elements: elFocus } = createPipJsSandbox({
+    platform: 'darwin',
+    language: 'en',
+    fetchImpl: (url, init = {}) => {
+      const s = String(url);
+      if (s.includes('/api/settings')) {
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true, settings: {} }) });
+      }
+      if (s.includes('/api/state')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            pip: {},
+            windows: [{ pid: 42, windowId: 99, appName: 'Calculator' }],
+          }),
+        });
+      }
+      if (s.includes('/api/window/bring-to-front')) {
+        focusRequests.push(JSON.parse(init.body || '{}'));
+        if (focusMode === 'pending') {
+          return new Promise((resolve) => {
+            resolveFocus = resolve;
+          });
+        }
+        return Promise.resolve({
+          ok: false,
+          status: 500,
+          json: async () => ({ ok: false, error: 'window_not_found' }),
+        });
+      }
+      if (s.includes('/api/permissions/screen-recording')) {
+        return Promise.resolve({
+          ok: false,
+          status: 500,
+          json: async () => ({ ok: false, error: 'tcc_unavailable' }),
+        });
+      }
+      if (s.includes('/api/revoke')) {
+        return Promise.resolve({
+          ok: false,
+          status: 503,
+          json: async () => ({ ok: false, error: 'driver_offline' }),
+        });
+      }
+      if (s.includes('/api/frame')) {
+        return Promise.resolve({ ok: false, status: 403 });
+      }
+      return Promise.resolve({ ok: false, status: 500 });
+    },
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(elFocus.get('pip-focus').classList.contains('is-disabled'), false);
+  assert.equal(elFocus.get('pip-focus').attrs['aria-disabled'], 'false');
+  assert.equal(elFocus.get('pip-focus').dataset.tip, 'Focus App');
+
+  // Rapid double click sends only 1 request and holds busy state until settled
+  elFocus.get('pip-focus').dispatch('click');
+  elFocus.get('pip-focus').dispatch('click');
+  assert.equal(focusRequests.length, 1);
+  assert.deepEqual(focusRequests[0], { pid: 42, windowId: 99 });
+  assert.equal(elFocus.get('pip-focus').classList.contains('is-busy'), true);
+  assert.equal(elFocus.get('pip-focus').attrs['aria-disabled'], 'true');
+
+  resolveFocus({ ok: true, status: 200, json: async () => ({ ok: true }) });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(elFocus.get('pip-focus').classList.contains('is-busy'), false);
+  assert.equal(elFocus.get('pip-focus').attrs['aria-disabled'], 'false');
+  assert.equal(elFocus.get('pip-toast').textContent, 'Focused Calculator');
+  assert.equal(elFocus.get('pip-toast').classList.contains('error'), false);
+
+  // Focus failure surfaces error toast with .error class
+  focusMode = 'error';
+  elFocus.get('pip-focus').dispatch('click');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(elFocus.get('pip-toast').textContent, 'Focus failed: window_not_found');
+  assert.equal(elFocus.get('pip-toast').classList.contains('error'), true);
+
+  // Unlock GPU failure surfaces error toast instead of swallowing
+  elFocus.get('pip-unlock-gpu').dispatch('click');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(elFocus.get('pip-toast').textContent, 'Failed to open settings: tcc_unavailable');
+  assert.equal(elFocus.get('pip-toast').classList.contains('error'), true);
+
+  // Armed Stop /api/revoke failure surfaces error toast instead of swallowing
+  elFocus.get('pip-stop').dispatch('click'); // arm
+  elFocus.get('pip-stop').dispatch('click'); // confirm
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(elFocus.get('pip-toast').textContent, 'Stop failed: driver_offline');
+  assert.equal(elFocus.get('pip-toast').classList.contains('error'), true);
+
+  // Frame 403 error before first bitmap updates #pip-empty with error class and permission hint
+  const frameErrSandbox = createPipJsSandbox({
+    platform: 'darwin',
+    language: 'en',
+    fetchImpl: async (url) => {
+      const s = String(url);
+      if (s.includes('/api/settings')) return { ok: true, status: 200, json: async () => ({ ok: true, settings: {} }) };
+      if (s.includes('/api/state')) {
+        return { ok: true, status: 200, json: async () => ({ ok: true, pip: {}, windows: [{ pid: 42, windowId: 99, appName: 'Calculator' }] }) };
+      }
+      if (s.includes('/api/frame')) return { ok: false, status: 403 };
+      return { ok: false, status: 500 };
+    },
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  const frameTimer = frameErrSandbox.timers.find((tm) => !tm.cleared && tm.ms === 15);
+  assert.ok(frameTimer, 'expected scheduled fetchFrame timer');
+  frameTimer.fn();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(frameErrSandbox.elements.get('pip-empty').classList.contains('is-error'), true);
+  assert.equal(frameErrSandbox.elements.get('pip-empty-text').textContent, 'Screen recording permission required');
+});
+
+test('pip.js clamps narrow-window (149x264) tooltips inside shell, syncs hitRegions with #pip-focus, and aligns dblclick zoom reset to 1.02', async () => {
+  const nativeMsgs = [];
+  const { sandbox: sb, elements: el } = createPipJsSandbox({
+    platform: 'darwin',
+    language: 'zh-CN',
+    nativeHost: { postMessage: (msg) => nativeMsgs.push(msg) },
+    fetchImpl: async (url) => {
+      if (String(url).includes('/api/settings')) return { ok: true, status: 200, json: async () => ({ ok: true, settings: {} }) };
+      if (String(url).includes('/api/state')) {
+        return { ok: true, status: 200, json: async () => ({ ok: true, pip: {}, windows: [{ pid: 42, windowId: 99, appName: '计算器' }] }) };
+      }
+      return { ok: false, status: 500 };
+    },
+  });
+  await new Promise((r) => setTimeout(r, 20));
+
+  // Simulate narrow 149x264 Calculator PiP: secondary buttons hidden (0x0), 5 primary buttons centered
+  el.get('pip-shell').getBoundingClientRect = () => ({ left: 0, top: 0, width: 149, height: 264 });
+  el.get('pip-pin').getBoundingClientRect = () => ({ left: 0, top: 0, width: 0, height: 0 });
+  el.get('pip-snap').getBoundingClientRect = () => ({ left: 0, top: 0, width: 0, height: 0 });
+  el.get('pip-focus').getBoundingClientRect = () => ({ left: 19.5, top: 232, width: 22, height: 22 });
+  el.get('pip-expand').getBoundingClientRect = () => ({ left: 41.5, top: 232, width: 22, height: 22 });
+  el.get('pip-pause').getBoundingClientRect = () => ({ left: 63.5, top: 232, width: 22, height: 22 });
+  el.get('pip-stop').getBoundingClientRect = () => ({ left: 85.5, top: 232, width: 22, height: 22 });
+  el.get('pip-close').getBoundingClientRect = () => ({ left: 107.5, top: 232, width: 22, height: 22 });
+  el.get('pip-resize-grip').getBoundingClientRect = () => ({ left: 127, top: 242, width: 22, height: 22 });
+  el.get('pip-zoom-badge').classList.add('hidden');
+  el.get('pip-unlock-gpu').classList.add('hidden');
+
+  nativeMsgs.length = 0;
+  sb.__agyPipHover(true);
+
+  const hitMsg = nativeMsgs.find((m) => m.action === 'setHitRegions');
+  assert.ok(hitMsg, 'Hovering PiP must push setHitRegions to native host');
+  assert.equal(hitMsg.pointer.length, 5, 'Narrow 149x264 mode must report all 5 visible primary buttons including #pip-focus');
+  assert.equal(hitMsg.resize.length, 1);
+
+  assert.equal(el.get('pip-focus').dataset.tipAlign, 'left', 'First visible button (#pip-focus) must left-align tooltip');
+  assert.equal(el.get('pip-close').dataset.tipAlign, 'right', 'Last visible button (#pip-close) must right-align tooltip');
+  assert.equal(el.get('pip-stop').dataset.tipAlign, 'center');
+
+  // Ultra-narrow 110px window with armed #pip-stop ("再点确认") near right edge -> negative --tip-shift prevents right-edge clipping
+  el.get('pip-shell').getBoundingClientRect = () => ({ left: 0, top: 0, width: 110, height: 220 });
+  el.get('pip-stop').getBoundingClientRect = () => ({ left: 66, top: 190, width: 22, height: 22 });
+  el.get('pip-close').getBoundingClientRect = () => ({ left: 88, top: 190, width: 22, height: 22 });
+  el.get('pip-stop').dispatch('click'); // arm -> tip becomes "再点确认"
+  const shiftVal = parseFloat(el.get('pip-stop').style.props['--tip-shift'] || '0');
+  assert.ok(shiftVal < 0, `Expected negative --tip-shift to prevent right clipping on 110px window, got ${shiftVal}`);
+
+  // Expanded wide window (360px): secondary buttons visible -> #pip-pin becomes left-aligned, #pip-focus becomes centered
+  el.get('pip-shell').getBoundingClientRect = () => ({ left: 0, top: 0, width: 360, height: 240 });
+  el.get('pip-pin').getBoundingClientRect = () => ({ left: 84, top: 204, width: 26, height: 26 });
+  el.get('pip-snap').getBoundingClientRect = () => ({ left: 110, top: 204, width: 26, height: 26 });
+  el.get('pip-focus').getBoundingClientRect = () => ({ left: 141, top: 204, width: 26, height: 26 });
+  el.get('pip-expand').getBoundingClientRect = () => ({ left: 167, top: 204, width: 26, height: 26 });
+  el.get('pip-pause').getBoundingClientRect = () => ({ left: 193, top: 204, width: 26, height: 26 });
+  el.get('pip-stop').getBoundingClientRect = () => ({ left: 219, top: 204, width: 26, height: 26 });
+  el.get('pip-close').getBoundingClientRect = () => ({ left: 245, top: 204, width: 26, height: 26 });
+  sb.__agyPipSync({ expanded: true });
+  assert.equal(el.get('pip-pin').dataset.tipAlign, 'left');
+  assert.equal(el.get('pip-focus').dataset.tipAlign, 'center');
+  assert.equal(el.get('pip-close').dataset.tipAlign, 'right');
+
+  // Expanded wheel zoom > 1.02 + dblclick resets zoom to 100% without collapsing; second dblclick at 100% collapses
+  el.get('pip-viewport').dispatch('wheel', { deltaY: -100, clientX: 180, clientY: 120 });
+  assert.equal(el.get('pip-zoom-badge').classList.contains('hidden'), false);
+  const expandMsgsBeforeDbl = nativeMsgs.filter((m) => m.action === 'setExpanded').length;
+  el.get('pip-viewport').dispatch('dblclick');
+  assert.equal(el.get('pip-zoom-badge').classList.contains('hidden'), true, 'dblclick while zoomed must reset zoom to 100%');
+  assert.equal(
+    nativeMsgs.filter((m) => m.action === 'setExpanded').length,
+    expandMsgsBeforeDbl,
+    'dblclick while zoomed must NOT collapse expanded PiP',
+  );
+  el.get('pip-viewport').dispatch('dblclick');
+  assert.equal(
+    nativeMsgs.filter((m) => m.action === 'setExpanded').length,
+    expandMsgsBeforeDbl + 1,
+    'dblclick at 100% zoom must toggle expand/restore',
+  );
+
+  // Verify dblclick threshold is aligned to 1.02 (not stale 1.05)
+  const pipJsSrc = readFileSync(join(REPO_ROOT, 'src/sidecar/ui/pip.js'), 'utf8');
+  assert.ok(pipJsSrc.includes('state.expanded && state.zoom > 1.02'));
+  assert.equal(pipJsSrc.includes('state.zoom > 1.05'), false);
 });

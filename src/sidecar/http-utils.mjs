@@ -103,7 +103,7 @@ export function renderHtmlPage(fileCache, htmlPath, { bootPayload, hostPreload }
 }
 
 export function sendJson(res, status, payload, extraHeaders = {}) {
-  if (res.headersSent) return;
+  if (res.headersSent || res.writableEnded || res.destroyed) return;
   const body = JSON.stringify(payload);
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
@@ -116,7 +116,7 @@ export function sendJson(res, status, payload, extraHeaders = {}) {
 }
 
 export function sendHtml(res, html, extraHeaders = {}) {
-  if (res.headersSent) return;
+  if (res.headersSent || res.writableEnded || res.destroyed) return;
   res.writeHead(200, {
     'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'no-store',
@@ -145,8 +145,8 @@ export function readJsonBody(req, maxBytes = MAX_JSON_BODY_BYTES) {
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       received += buf.length;
       if (received > maxBytes) {
-        req.destroy();
         finish(new CuaError('BODY_TOO_LARGE', `Request body exceeds ${Math.round(maxBytes / 1024)}KB limit`));
+        req.destroy();
         return;
       }
       chunks.push(buf);
@@ -171,7 +171,17 @@ export function readJsonBody(req, maxBytes = MAX_JSON_BODY_BYTES) {
       }
     });
 
-    req.on('error', (err) => finish(err));
+    req.once('error', (err) => finish(err));
+
+    req.once('aborted', () => {
+      finish(new CuaError('REQUEST_ABORTED', 'Request aborted before body completed'));
+    });
+
+    req.once('close', () => {
+      if (!settled && !req.complete) {
+        finish(new CuaError('REQUEST_ABORTED', 'Client closed connection before body completed'));
+      }
+    });
   });
 }
 
@@ -182,6 +192,8 @@ export function mapErrorStatus(err) {
     case 'INVALID_JSON':
     case 'INVALID_ARGUMENT':
       return 400;
+    case 'REQUEST_ABORTED':
+      return 408;
     case 'BODY_TOO_LARGE':
       return 413;
     case 'BINARY_MISSING':

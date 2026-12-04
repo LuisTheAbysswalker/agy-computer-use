@@ -395,6 +395,13 @@ export function createControlRouteHandler({
       const windowId = Number(body.windowId ?? body.window_id);
       const appName = typeof body.appName === 'string' ? body.appName : typeof body.app === 'string' ? body.app : '';
       const manual = body.manual !== false;
+      const rawConv =
+        typeof body.conversationId === 'string'
+          ? body.conversationId
+          : typeof body.conversation_id === 'string'
+            ? body.conversation_id
+            : '';
+      const conversationId = rawConv.trim().slice(0, 128);
       if (!pipManager) {
         sendJson(res, 200, { ok: true, shown: false, reason: 'pip_disabled', pip: getPipStatus() });
         return;
@@ -404,6 +411,7 @@ export function createControlRouteHandler({
         windowId: Number.isInteger(windowId) && windowId > 0 ? windowId : null,
         appName,
         manual,
+        conversationId,
       });
       sendJson(res, 200, { ok: true, ...result, pip: getPipStatus() });
       return;
@@ -598,6 +606,7 @@ export function createControlRouteHandler({
           }
         }
         const child = spawn('open', [DEEP_LINKS[target]], { detached: true, stdio: 'ignore' });
+        child.on?.('error', () => {});
         child.unref?.();
         sendJson(res, 200, { ok: true, opened: true, target, requested });
         return;
@@ -616,6 +625,7 @@ export function createControlRouteHandler({
           return;
         }
         const child = spawn('open', ['-R', appPath], { detached: true, stdio: 'ignore' });
+        child.on?.('error', () => {});
         child.unref?.();
         sendJson(res, 200, { ok: true, revealed: true, target, path: appPath });
         return;
@@ -635,6 +645,7 @@ export function createControlRouteHandler({
               ? ['cmd', ['/c', 'start', '', repoUrl]]
               : ['xdg-open', [repoUrl]];
         const child = spawn(cmd[0], cmd[1], { detached: true, stdio: 'ignore' });
+        child.on?.('error', () => {});
         child.unref?.();
       }
       sendJson(res, 200, { ok: true, opened: true, url: repoUrl });

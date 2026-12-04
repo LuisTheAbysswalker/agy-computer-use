@@ -1,6 +1,6 @@
 // Lightweight loopback discovery file + non-blocking activity notifier from MCP proxy to Sidecar (`src/pip/runtime-bridge.mjs`).
 
-import { existsSync, readFileSync, unlinkSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { atomicWriteJson, resolvePluginDataDir } from '../shared/settings.mjs';
 
@@ -243,9 +243,14 @@ export function resolveRuntimeFilePath(options = {}) {
   return join(resolvePluginDataDir(options), 'runtime.json');
 }
 
+// Lightweight mtime+size cache keyed by filePath to avoid redundant sync file reads on MCP hot-path events.
+const runtimeEndpointCache = new Map();
+const MAX_RUNTIME_CACHE_ENTRIES = 8;
+
 export function writeRuntimeEndpoint({ origin, port, token, pid = process.pid, filePath = resolveRuntimeFilePath() }) {
   try {
     atomicWriteJson(filePath, { origin, port, token, pid, updatedAt: Date.now() });
+    runtimeEndpointCache.delete(filePath);
     return true;
   } catch {
     return false;
@@ -254,10 +259,14 @@ export function writeRuntimeEndpoint({ origin, port, token, pid = process.pid, f
 
 export function clearRuntimeEndpoint({ pid = process.pid, filePath = resolveRuntimeFilePath() } = {}) {
   try {
-    if (!existsSync(filePath)) return;
+    if (!existsSync(filePath)) {
+      runtimeEndpointCache.delete(filePath);
+      return;
+    }
     const raw = JSON.parse(readFileSync(filePath, 'utf8'));
     if (raw?.pid && raw.pid !== pid) return;
     unlinkSync(filePath);
+    runtimeEndpointCache.delete(filePath);
   } catch {
     // Ignore cleanup errors.
   }
@@ -265,11 +274,25 @@ export function clearRuntimeEndpoint({ pid = process.pid, filePath = resolveRunt
 
 export function readRuntimeEndpoint(filePath = resolveRuntimeFilePath()) {
   try {
-    if (!existsSync(filePath)) return null;
+    const st = statSync(filePath);
+    if (!st.isFile()) {
+      runtimeEndpointCache.delete(filePath);
+      return null;
+    }
+    const cached = runtimeEndpointCache.get(filePath);
+    if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+      return cached.value ? { ...cached.value } : null;
+    }
     const raw = JSON.parse(readFileSync(filePath, 'utf8'));
-    if (!raw?.origin || !raw?.token) return null;
-    return raw;
+    const value = raw?.origin && raw?.token ? raw : null;
+    if (runtimeEndpointCache.size >= MAX_RUNTIME_CACHE_ENTRIES && !runtimeEndpointCache.has(filePath)) {
+      const oldestKey = runtimeEndpointCache.keys().next().value;
+      if (oldestKey !== undefined) runtimeEndpointCache.delete(oldestKey);
+    }
+    runtimeEndpointCache.set(filePath, { mtimeMs: st.mtimeMs, size: st.size, value });
+    return value ? { ...value } : null;
   } catch {
+    runtimeEndpointCache.delete(filePath);
     return null;
   }
 }

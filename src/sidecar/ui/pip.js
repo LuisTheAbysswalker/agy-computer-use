@@ -50,6 +50,7 @@
     panning: false,
     panStart: { x: 0, y: 0, panX: 0, panY: 0 },
     snapBusy: false,
+    focusBusy: false,
     lastPinToggleAt: 0,
     stopArmed: false,
     stopTimer: null,
@@ -73,6 +74,8 @@
     btnUnlockGpu: document.getElementById('pip-unlock-gpu'),
     btnPin: document.getElementById('pip-pin'),
     btnSnap: document.getElementById('pip-snap'),
+    btnFocus: document.getElementById('pip-focus'),
+    focusGlyph: document.getElementById('pip-focus-glyph'),
     btnExpand: document.getElementById('pip-expand'),
     expandGlyph: document.getElementById('pip-expand-glyph'),
     btnPause: document.getElementById('pip-pause'),
@@ -100,12 +103,16 @@
   let lastPeekActionLabel = '';
   let panelHidden = false;
 
-  function showMiniToast(msg) {
+  function showMiniToast(msg, { isError = false } = {}) {
     if (!el.toast) return;
     el.toast.textContent = msg;
+    el.toast.classList.toggle('error', Boolean(isError));
     el.toast.classList.remove('hidden');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.toast.classList.add('hidden'), 1800);
+    toastTimer = setTimeout(() => {
+      el.toast.classList.add('hidden');
+      el.toast.classList.remove('error');
+    }, isError ? 2600 : 1800);
   }
 
   function clearActionPeek() {
@@ -309,6 +316,92 @@
   let hitRegionTimer = null;
   let hoveredInteractiveEl = null;
 
+  function getControlButtons() {
+    const btnNodes =
+      typeof document.querySelectorAll === 'function'
+        ? Array.from(document.querySelectorAll('.pip-hover-controls .pip-btn'))
+        : [];
+    return btnNodes.length
+      ? btnNodes
+      : [el.btnPin, el.btnSnap, el.btnFocus, el.btnExpand, el.btnPause, el.btnStop, el.btnClose].filter(Boolean);
+  }
+
+  function estimateTipWidth(text) {
+    const s = String(text || '');
+    if (!s) return 0;
+    let w = 18;
+    for (let i = 0; i < s.length; i += 1) {
+      const code = s.charCodeAt(i);
+      if (code > 0x2e7f) w += 10.5;
+      else if (code >= 65 && code <= 90) w += 6.8;
+      else w += 5.8;
+    }
+    return Math.ceil(w);
+  }
+
+  function updateControlTooltipsLayout() {
+    const shellRect = el.shell?.getBoundingClientRect?.();
+    const shellW =
+      (shellRect && shellRect.width >= 40 ? shellRect.width : 0) ||
+      el.shell?.clientWidth ||
+      window.innerWidth ||
+      0;
+    if (shellW < 40) return;
+
+    const pad = 6;
+    const maxTipW = Math.max(24, shellW - pad * 2);
+    const items = [];
+    for (const btn of getControlButtons()) {
+      if (!btn || btn.classList?.contains('hidden')) continue;
+      if (typeof btn.getBoundingClientRect !== 'function') continue;
+      const rect = btn.getBoundingClientRect();
+      if (!rect || rect.width < 2 || rect.height < 2) continue;
+      items.push({ btn, rect });
+    }
+    if (!items.length) return;
+
+    const shellLeft = shellRect && Number.isFinite(shellRect.left) ? shellRect.left : 0;
+    for (let i = 0; i < items.length; i += 1) {
+      const { btn, rect } = items[i];
+      const tip = btn.dataset?.tip || '';
+      const tipW = Math.min(estimateTipWidth(tip), maxTipW);
+      const relLeft = rect.left - shellLeft;
+      const relRight = relLeft + rect.width;
+      const relCenter = relLeft + rect.width / 2;
+
+      let align = 'center';
+      let shift = 0;
+      if (i === 0) {
+        align = 'left';
+        const tipLeft = relLeft;
+        const tipRight = relLeft + tipW;
+        if (tipRight > shellW - pad) shift = shellW - pad - tipRight;
+        if (tipLeft + shift < pad) shift = pad - tipLeft;
+      } else if (i === items.length - 1) {
+        align = 'right';
+        const tipRight = relRight;
+        const tipLeft = relRight - tipW;
+        if (tipLeft < pad) shift = pad - tipLeft;
+        if (tipRight + shift > shellW - pad) shift = shellW - pad - tipRight;
+      } else {
+        align = 'center';
+        const tipLeft = relCenter - tipW / 2;
+        const tipRight = relCenter + tipW / 2;
+        if (tipLeft < pad) {
+          shift = pad - tipLeft;
+          if (tipRight + shift > shellW - pad) shift = shellW - pad - tipRight;
+        } else if (tipRight > shellW - pad) {
+          shift = shellW - pad - tipRight;
+          if (tipLeft + shift < pad) shift = pad - tipLeft;
+        }
+      }
+
+      if (btn.dataset) btn.dataset.tipAlign = align;
+      btn.setAttribute?.('data-tip-align', align);
+      btn.style?.setProperty?.('--tip-shift', `${Math.round(shift * 10) / 10}px`);
+    }
+  }
+
   function setHoveredInteractive(nextEl) {
     if (hoveredInteractiveEl === nextEl) return;
     if (hoveredInteractiveEl) {
@@ -316,6 +409,9 @@
     }
     hoveredInteractiveEl = nextEl || null;
     if (hoveredInteractiveEl) {
+      if (hoveredInteractiveEl.classList?.contains('pip-btn') || hoveredInteractiveEl.dataset?.tip !== undefined) {
+        updateControlTooltipsLayout();
+      }
       hoveredInteractiveEl.classList?.add('is-hover');
     }
   }
@@ -334,15 +430,10 @@
   }
 
   function syncHitRegions(force = false) {
+    if (!panelHidden) updateControlTooltipsLayout();
     if (!NATIVE_HOST || panelHidden) return;
     const pointer = [];
-    const btnNodes =
-      typeof document.querySelectorAll === 'function'
-        ? Array.from(document.querySelectorAll('.pip-hover-controls .pip-btn'))
-        : [];
-    const visibleButtons = btnNodes.length
-      ? btnNodes
-      : [el.btnPin, el.btnSnap, el.btnExpand, el.btnPause, el.btnStop, el.btnClose];
+    const visibleButtons = getControlButtons();
     for (const btn of visibleButtons) {
       const r = collectRect(btn, 1);
       if (r) pointer.push(r);
@@ -364,7 +455,11 @@
   }
 
   function scheduleHitRegionsSync({ delayed = false } = {}) {
-    if (!NATIVE_HOST || panelHidden) return;
+    if (panelHidden) return;
+    if (!NATIVE_HOST) {
+      updateControlTooltipsLayout();
+      return;
+    }
     syncHitRegions(false);
     if (delayed) {
       clearTimeout(hitRegionTimer);
@@ -386,6 +481,20 @@
   function syncPinnedUi() {
     el.btnPin?.classList.toggle('active', state.pinned);
     refreshControlTips();
+  }
+
+  function syncFocusUi() {
+    const hasTarget = Boolean(state.selected && state.selected.pid);
+    el.btnFocus?.classList?.toggle('is-disabled', !hasTarget);
+    el.btnFocus?.classList?.toggle('is-busy', Boolean(state.focusBusy));
+    el.btnFocus?.setAttribute?.('aria-disabled', hasTarget && !state.focusBusy ? 'false' : 'true');
+    if (el.focusGlyph && !el.focusGlyph.innerHTML && ICONS?.focus) {
+      el.focusGlyph.innerHTML = ICONS.focus;
+    }
+    if (el.btnFocus) {
+      el.btnFocus.dataset.tip = hasTarget ? t('pip.ui.tip_focus') : t('pip.ui.tip_focus_disabled');
+    }
+    updateControlTooltipsLayout();
   }
 
   function applyPausedState(nextPaused, { notifyNative = true } = {}) {
@@ -425,6 +534,10 @@
     if (el.btnSnap) {
       el.btnSnap.dataset.tip = t('pip.ui.tip_snap');
     }
+    if (el.btnFocus) {
+      const hasTarget = Boolean(state.selected && state.selected.pid);
+      el.btnFocus.dataset.tip = hasTarget ? t('pip.ui.tip_focus') : t('pip.ui.tip_focus_disabled');
+    }
     if (el.btnExpand) {
       el.btnExpand.dataset.tip = state.expanded ? t('pip.ui.tip_restore') : t('pip.ui.tip_expand');
     }
@@ -437,6 +550,7 @@
     if (el.btnClose) {
       el.btnClose.dataset.tip = t('pip.ui.tip_close');
     }
+    updateControlTooltipsLayout();
   }
 
   function updateLabel() {
@@ -512,7 +626,10 @@
     if (next) {
       clearTimeout(frameTimer);
       if (frameAbort) frameAbort.abort();
-      if (el.empty) el.empty.classList.add('hidden');
+      if (el.empty) {
+        el.empty.classList.remove('is-error');
+        el.empty.classList.add('hidden');
+      }
       setDot(state.paused ? 'paused' : 'live');
       updateMetaHud({ force: true });
     } else if (changed && !panelHidden && !state.paused) {
@@ -615,6 +732,41 @@
       }).catch(() => {});
     }
     showMiniToast(state.pinned ? t('pip.ui.toast_pinned') : t('pip.ui.toast_unpinned'));
+  }
+
+  async function focusTargetApp() {
+    if (state.focusBusy) return;
+    if (!state.selected || !state.selected.pid) {
+      showMiniToast(t('pip.ui.toast_focus_none'));
+      return;
+    }
+    state.focusBusy = true;
+    syncFocusUi();
+    try {
+      const payload = { pid: state.selected.pid };
+      if (state.selected.windowId) payload.windowId = state.selected.windowId;
+      const res = await apiFetch('/api/window/bring-to-front', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      let data = null;
+      try {
+        data = await res.json();
+      } catch {
+        data = null;
+      }
+      if (!res.ok || !data?.ok) {
+        const reason = data?.error || `HTTP ${res.status}`;
+        showMiniToast(t('pip.ui.toast_focus_fail', { err: reason }), { isError: true });
+        return;
+      }
+      showMiniToast(t('pip.ui.toast_focus_ok', { app: state.appName || 'App' }));
+    } catch (err) {
+      showMiniToast(t('pip.ui.toast_focus_fail', { err: err?.message || 'network_error' }), { isError: true });
+    } finally {
+      state.focusBusy = false;
+      syncFocusUi();
+    }
   }
 
   async function exportCanvasPngBlob() {
@@ -798,6 +950,10 @@
         if (changed) {
           state.selected = { pid: preferred.pid, windowId: preferred.windowId };
           state.lastEtag = '';
+          el.empty?.classList?.remove('is-error');
+          if (!state.nativeStream && !state.bitmap && el.emptyText) {
+            el.emptyText.textContent = t('pip.ui.connecting');
+          }
           if (NATIVE_HOST && preferred.windowId) {
             NATIVE_HOST.postMessage({ action: 'setTarget', windowId: preferred.windowId });
           }
@@ -807,10 +963,14 @@
       } else {
         state.selected = null;
         state.appName = '';
-        if (el.empty) el.empty.classList.remove('hidden');
+        if (el.empty) {
+          el.empty.classList.remove('is-error');
+          el.empty.classList.remove('hidden');
+        }
         if (el.emptyText) el.emptyText.textContent = t('pip.ui.waiting');
         setDot('');
       }
+      syncFocusUi();
       updateLabel();
     } catch {
       // Retry on next poll.
@@ -874,6 +1034,11 @@
 
       if (!res.ok) {
         setDot('error');
+        if (!state.bitmap && el.empty && el.emptyText) {
+          el.empty.classList.add('is-error');
+          el.empty.classList.remove('hidden');
+          el.emptyText.textContent = res.status === 403 ? t('pip.ui.perm_error') : t('pip.ui.frame_error');
+        }
         scheduleNextFrame(900);
         return;
       }
@@ -891,7 +1056,10 @@
       }
       state.bitmap = bmp;
       state.lastEtag = etag;
-      if (el.empty) el.empty.classList.add('hidden');
+      if (el.empty) {
+        el.empty.classList.remove('is-error');
+        el.empty.classList.add('hidden');
+      }
       setDot('live');
       hudMeter.recordFrame();
       const totalElapsed = performance.now() - startedAt;
@@ -903,6 +1071,11 @@
     } catch (err) {
       if (err?.name === 'AbortError' || frameAbort !== controller) return;
       setDot('error');
+      if (!state.bitmap && el.empty && el.emptyText) {
+        el.empty.classList.add('is-error');
+        el.empty.classList.remove('hidden');
+        el.emptyText.textContent = t('pip.ui.frame_error');
+      }
     }
 
     scheduleNextFrame();
@@ -912,9 +1085,20 @@
     el.btnUnlockGpu?.addEventListener('click', async (ev) => {
       ev.stopPropagation();
       try {
-        await apiFetch('/api/permissions/screen-recording', { method: 'POST', body: '{}' });
-      } catch {
-        // Ignore.
+        const res = await apiFetch('/api/permissions/screen-recording', { method: 'POST', body: '{}' });
+        let data = null;
+        try {
+          data = await res.json();
+        } catch {
+          data = null;
+        }
+        if (!res.ok || (data && data.ok === false)) {
+          showMiniToast(t('pip.ui.toast_unlock_fail', { err: data?.error || `HTTP ${res.status}` }), { isError: true });
+          return;
+        }
+        showMiniToast(t('pip.ui.toast_unlock_ok'));
+      } catch (err) {
+        showMiniToast(t('pip.ui.toast_unlock_fail', { err: err?.message || 'network_error' }), { isError: true });
       }
     });
 
@@ -926,6 +1110,11 @@
     el.btnSnap?.addEventListener('click', (ev) => {
       ev.stopPropagation();
       void copySnapshotToClipboard();
+    });
+
+    el.btnFocus?.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      void focusTargetApp();
     });
 
     el.btnExpand?.addEventListener('click', (ev) => {
@@ -976,16 +1165,26 @@
       refreshControlTips();
       scheduleHitRegionsSync();
       try {
-        await apiFetch('/api/revoke', { method: 'POST', body: '{}' });
+        const res = await apiFetch('/api/revoke', { method: 'POST', body: '{}' });
+        let data = null;
+        try {
+          data = await res.json();
+        } catch {
+          data = null;
+        }
+        if (!res.ok || (data && data.ok === false)) {
+          showMiniToast(t('pip.ui.toast_stop_fail', { err: data?.error || `HTTP ${res.status}` }), { isError: true });
+          return;
+        }
         state.actionLabel = t('pip.ui.stopped');
         updateLabel();
-      } catch {
-        // Ignore.
+      } catch (err) {
+        showMiniToast(t('pip.ui.toast_stop_fail', { err: err?.message || 'network_error' }), { isError: true });
       }
     });
 
     el.viewport?.addEventListener('dblclick', () => {
-      if (state.expanded && state.zoom > 1.05) {
+      if (state.expanded && state.zoom > 1.02) {
         resetZoom();
       } else {
         toggleExpand();
@@ -1295,9 +1494,11 @@
   I18N?.applyDom();
   syncExpandedUi();
   syncPinnedUi();
+  syncFocusUi();
   I18N?.onChange(() => {
     syncExpandedUi();
     syncPinnedUi();
+    syncFocusUi();
     updateLabel();
   });
   wire();

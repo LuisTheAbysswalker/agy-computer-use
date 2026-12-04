@@ -562,7 +562,7 @@
     const d = state.diagnostics;
     if (!d) return;
 
-    const verText = `v${d.version || BOOT.version || '0.3.15'}`;
+    const verText = `v${d.version || BOOT.version || '0.3.16'}`;
     if ($('nav-version')) $('nav-version').textContent = verText;
     if ($('about-version')) $('about-version').textContent = verText;
 
@@ -1396,7 +1396,7 @@
       const blobUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = blobUrl;
-      a.download = `agy-computer-use-settings-v${BOOT.version || '0.3.15'}.json`;
+      a.download = `agy-computer-use-settings-v${BOOT.version || '0.3.16'}.json`;
       document.body.append(a);
       a.click();
       a.remove();

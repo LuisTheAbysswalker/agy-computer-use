@@ -118,7 +118,9 @@ async function inspectGitState(realRoot, runCmd) {
       dirtyWorkingTree: porcelain.trim().length > 0,
     };
   } catch {
-    return { available: false, localSha: '', branch: '', dirtyWorkingTree: false };
+    // Fail closed: if git status cannot be verified (timeout / broken repo / missing git),
+    // treat working tree as dirty so automatic fast-forward merge never proceeds blindly.
+    return { available: false, localSha: '', branch: '', dirtyWorkingTree: true };
   }
 }
 
@@ -218,7 +220,8 @@ export function createPluginUpdater({
       latestVersion,
       hasUpdate,
       installMode,
-      dirtyWorkingTree: Boolean(gitInfo?.dirtyWorkingTree),
+      gitStateAvailable: installMode === 'git' ? Boolean(gitInfo?.available) : true,
+      dirtyWorkingTree: installMode === 'git' ? !gitInfo?.available || Boolean(gitInfo?.dirtyWorkingTree) : false,
       localSha: gitInfo?.localSha || '',
       localBranch: gitInfo?.branch || '',
       commitSha,
@@ -328,6 +331,13 @@ export function createPluginUpdater({
       }
 
       if (check.installMode === 'git') {
+        if (check.gitStateAvailable === false) {
+          const err = new Error(
+            'Unable to verify local git working tree status; refusing automatic git update',
+          );
+          err.code = 'GIT_STATE_UNAVAILABLE';
+          throw err;
+        }
         if (check.dirtyWorkingTree) {
           const err = new Error(
             'Local plugin directory has uncommitted changes; commit or stash them before auto-updating',

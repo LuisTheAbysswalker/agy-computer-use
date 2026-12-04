@@ -90,6 +90,7 @@ export class CuaMcpBridge {
     this.#binaryPath = cleaned;
     this.#consecutiveFailures = 0;
     this.#nextReconnectAt = 0;
+    this.#rejectAllPending(new CuaError('DISCONNECTED', 'cua-driver binary path changed'));
     this.#cleanupProcess();
   }
 
@@ -279,8 +280,10 @@ export class CuaMcpBridge {
       this.#consecutiveFailures = 0;
       this.#nextReconnectAt = 0;
     } catch (err) {
-      recordFailureOnce();
-      this.#cleanupProcess();
+      if (this.#proc === child) {
+        recordFailureOnce();
+        this.#cleanupProcess();
+      }
       throw err;
     }
   }

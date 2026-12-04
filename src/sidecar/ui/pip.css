@@ -88,6 +88,15 @@ html.native-stream body,
   display: none;
 }
 
+.pip-empty.is-error {
+  color: #fca5a5;
+}
+
+.pip-empty.is-error .pip-spinner {
+  border-color: rgba(248, 113, 113, 0.24);
+  border-top-color: #f87171;
+}
+
 .pip-spinner {
   width: 22px;
   height: 22px;
@@ -300,11 +309,35 @@ html:not(.native-host) .pip-btn:hover,
   background: rgba(255, 255, 255, 0.3);
 }
 
+.pip-btn.is-disabled {
+  opacity: 0.42;
+  color: rgba(148, 163, 184, 0.78);
+}
+
+html:not(.native-host) .pip-btn.is-disabled:hover,
+.pip-btn.is-disabled.is-hover {
+  background: rgba(255, 255, 255, 0.1);
+  box-shadow: none;
+  color: rgba(203, 213, 225, 0.86);
+}
+
+.pip-btn.is-disabled:active {
+  transform: none;
+}
+
+.pip-btn.is-busy {
+  opacity: 0.62;
+  cursor: progress !important;
+}
+
 .pip-btn[data-tip]::after {
   content: attr(data-tip);
   position: absolute;
   bottom: calc(100% + 8px);
   left: 50%;
+  max-width: calc(100vw - 12px);
+  overflow: hidden;
+  text-overflow: ellipsis;
   z-index: 40;
   padding: 3px 7px;
   border-radius: 6px;
@@ -317,7 +350,7 @@ html:not(.native-host) .pip-btn:hover,
   white-space: nowrap;
   box-shadow: 0 6px 16px rgba(0, 0, 0, 0.48);
   opacity: 0;
-  transform: translateX(-50%) translateY(2px);
+  transform: translateX(calc(-50% + var(--tip-shift, 0px))) translateY(2px);
   pointer-events: none;
   transition: opacity 0.12s ease, transform 0.12s ease;
 }
@@ -325,28 +358,35 @@ html:not(.native-host) .pip-btn:hover,
 html:not(.native-host) .pip-btn[data-tip]:hover::after,
 .pip-btn.is-hover[data-tip]::after {
   opacity: 1;
-  transform: translateX(-50%) translateY(0);
+  transform: translateX(calc(-50% + var(--tip-shift, 0px))) translateY(0);
 }
 
-.pip-btn:first-child[data-tip]::after {
+.pip-btn[data-tip-align="left"][data-tip]::after,
+.pip-btn:first-child:not([data-tip-align])[data-tip]::after {
   left: 0;
-  transform: translateY(2px);
+  right: auto;
+  transform: translateX(var(--tip-shift, 0px)) translateY(2px);
 }
 
-html:not(.native-host) .pip-btn:first-child[data-tip]:hover::after,
-.pip-btn:first-child.is-hover[data-tip]::after {
-  transform: translateY(0);
+html:not(.native-host) .pip-btn[data-tip-align="left"][data-tip]:hover::after,
+.pip-btn[data-tip-align="left"].is-hover[data-tip]::after,
+html:not(.native-host) .pip-btn:first-child:not([data-tip-align])[data-tip]:hover::after,
+.pip-btn:first-child:not([data-tip-align]).is-hover[data-tip]::after {
+  transform: translateX(var(--tip-shift, 0px)) translateY(0);
 }
 
-.pip-btn:last-child[data-tip]::after {
+.pip-btn[data-tip-align="right"][data-tip]::after,
+.pip-btn:last-child:not([data-tip-align])[data-tip]::after {
   left: auto;
   right: 0;
-  transform: translateY(2px);
+  transform: translateX(var(--tip-shift, 0px)) translateY(2px);
 }
 
-html:not(.native-host) .pip-btn:last-child[data-tip]:hover::after,
-.pip-btn:last-child.is-hover[data-tip]::after {
-  transform: translateY(0);
+html:not(.native-host) .pip-btn[data-tip-align="right"][data-tip]:hover::after,
+.pip-btn[data-tip-align="right"].is-hover[data-tip]::after,
+html:not(.native-host) .pip-btn:last-child:not([data-tip-align])[data-tip]:hover::after,
+.pip-btn:last-child:not([data-tip-align]).is-hover[data-tip]::after {
+  transform: translateX(var(--tip-shift, 0px)) translateY(0);
 }
 
 .pip-btn-glyph {
@@ -393,13 +433,14 @@ html:not(.native-host) .pip-btn.paused:hover,
   .pip-controls-sep.pip-btn-secondary {
     display: none;
   }
-  #pip-expand[data-tip]::after {
+  #pip-focus:not([data-tip-align])[data-tip]::after {
     left: 0;
-    transform: translateY(2px);
+    right: auto;
+    transform: translateX(var(--tip-shift, 0px)) translateY(2px);
   }
-  html:not(.native-host) #pip-expand[data-tip]:hover::after,
-  #pip-expand.is-hover[data-tip]::after {
-    transform: translateY(0);
+  html:not(.native-host) #pip-focus:not([data-tip-align])[data-tip]:hover::after,
+  #pip-focus:not([data-tip-align]).is-hover[data-tip]::after {
+    transform: translateX(var(--tip-shift, 0px)) translateY(0);
   }
 }
 
@@ -412,6 +453,10 @@ html:not(.native-host) .pip-btn.paused:hover,
     min-width: 22px;
     height: 22px;
     padding: 0 3px;
+  }
+  .pip-btn-danger.armed {
+    padding: 0 6px;
+    font-size: 10px;
   }
   .pip-btn svg {
     width: 11.5px;
@@ -497,6 +542,9 @@ html:not(.native-host) .pip-btn-danger.armed:hover,
   bottom: 48px;
   transform: translateX(-50%);
   z-index: 35;
+  max-width: calc(100% - 16px);
+  overflow: hidden;
+  text-overflow: ellipsis;
   padding: 4px 10px;
   border-radius: 999px;
   background: rgba(9, 12, 19, 0.92);
@@ -507,6 +555,12 @@ html:not(.native-host) .pip-btn-danger.armed:hover,
   white-space: nowrap;
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
   pointer-events: none;
+}
+
+.pip-toast.error {
+  background: rgba(28, 10, 14, 0.94);
+  border-color: rgba(248, 113, 113, 0.58);
+  color: #fecaca;
 }
 
 .pip-toast.hidden {

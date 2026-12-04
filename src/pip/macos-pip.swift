@@ -648,11 +648,13 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     private var targetAspect: CGFloat = 0
     private var lastSizePreset: String = "medium"
     private var lastCorner: String = "top-left"
+    private var lastConfiguredCorner: String = "top-left"
     private var lastAnchorRect: NSRect? = nil
     private var savedCompactOrigin: NSPoint? = nil
     private var userHasDragged: Bool = false
     private var userHasResized: Bool = false
-    private var isProgrammaticMove: Bool = false
+    private var programmaticMoveDepth: Int = 0
+    private var isProgrammaticMove: Bool { programmaticMoveDepth > 0 }
     private var isUserDragging: Bool = false
     private var dragStartMouse: NSPoint = .zero
     private var dragStartOrigin: NSPoint = .zero
@@ -788,22 +790,30 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         if let pt = localPoint, let bounds = panel?.contentView?.bounds, bounds.width > 0, bounds.height > 0 {
             // Convert AppKit bottom-left coordinates into WebKit/CSS top-left viewport coordinates.
             let cssPt = CGPoint(x: pt.x, y: bounds.height - pt.y)
-            if isPointInResizeGrip(pt) || resizeHitRects.contains(where: { $0.contains(cssPt) }) {
-                return "nwse-resize"
-            }
+            // Control buttons (.pip-hover-controls z-index:25) sit above .pip-resize-grip (z-index:20),
+            // so pointer hit-regions must take precedence on narrow portrait windows (e.g. 149x264).
             if pointerHitRects.contains(where: { $0.contains(cssPt) }) {
                 return "pointer"
             }
-            if pointerHitRects.isEmpty {
-                let barW: CGFloat = bounds.width <= 248 ? 110 : 168
-                let fallbackBar = CGRect(
-                    x: max(0, (bounds.width - barW) / 2),
-                    y: max(0, bounds.height - 44),
-                    width: barW,
-                    height: 36
-                )
-                if fallbackBar.contains(cssPt) {
-                    return "pointer"
+            if !resizeHitRects.isEmpty {
+                if resizeHitRects.contains(where: { $0.contains(cssPt) }) {
+                    return "nwse-resize"
+                }
+            } else {
+                if pointerHitRects.isEmpty {
+                    let barW: CGFloat = bounds.width <= 176 ? 120 : (bounds.width <= 248 ? 140 : 196)
+                    let fallbackBar = CGRect(
+                        x: max(0, (bounds.width - barW) / 2),
+                        y: max(0, bounds.height - 44),
+                        width: barW,
+                        height: 36
+                    )
+                    if fallbackBar.contains(cssPt) {
+                        return "pointer"
+                    }
+                }
+                if isPointInResizeGrip(pt) {
+                    return "nwse-resize"
                 }
             }
             return "grab"
@@ -1261,17 +1271,84 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         } else {
             targetFrame = computeFrame(size: compactSize, corner: lastCorner, anchorRect: lastAnchorRect)
         }
-        isProgrammaticMove = true
+        animatePanelFrame(targetFrame, duration: 0.18)
+    }
+
+    private func withProgrammaticMove(_ body: () -> Void) {
+        programmaticMoveDepth += 1
+        body()
+        programmaticMoveDepth = max(0, programmaticMoveDepth - 1)
+    }
+
+    private func animatePanelFrame(
+        _ targetFrame: NSRect,
+        duration: TimeInterval,
+        timing: CAMediaTimingFunction? = nil,
+        completion: (() -> Void)? = nil
+    ) {
+        programmaticMoveDepth += 1
         NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.18
+            ctx.duration = duration
+            if let timing = timing {
+                ctx.timingFunction = timing
+            }
             panel.animator().setFrame(targetFrame, display: true)
         }, completionHandler: { [weak self] in
-            self?.isProgrammaticMove = false
+            if let self = self {
+                self.programmaticMoveDepth = max(0, self.programmaticMoveDepth - 1)
+            }
+            completion?()
         })
     }
 
-    private func computeFrame(size: NSSize, corner: String, anchorRect: NSRect? = nil) -> NSRect {
-        let vis = anchorRect ?? activeScreenFrame()
+    private struct CornerSnapResult {
+        let corner: String
+        let frame: NSRect
+        let matchesDefaultAnchor: Bool
+    }
+
+    private func computeMagneticCornerSnap(for currentFrame: NSRect, threshold: CGFloat = 44.0) -> CornerSnapResult? {
+        let corners = ["top-left", "top-right", "bottom-left", "bottom-right"]
+        func bestCorner(inAnchor anchorRect: NSRect?, visibleScreen: NSRect?, matchesDefault: Bool) -> CornerSnapResult? {
+            var best: CornerSnapResult? = nil
+            var bestDist = CGFloat.greatestFiniteMagnitude
+            for corner in corners {
+                let target = computeFrame(
+                    size: currentFrame.size,
+                    corner: corner,
+                    anchorRect: anchorRect,
+                    visibleScreenOverride: visibleScreen
+                )
+                let dx = abs(currentFrame.origin.x - target.origin.x)
+                let dy = abs(currentFrame.origin.y - target.origin.y)
+                guard dx <= threshold && dy <= threshold else { continue }
+                let dist = hypot(dx, dy)
+                if dist < bestDist {
+                    bestDist = dist
+                    best = CornerSnapResult(corner: corner, frame: target, matchesDefaultAnchor: matchesDefault)
+                }
+            }
+            return best
+        }
+
+        if let anchor = lastAnchorRect {
+            if let anchorSnap = bestCorner(inAnchor: anchor, visibleScreen: nil, matchesDefault: true) {
+                return anchorSnap
+            }
+            let screenVis = screenVisibleFrame(for: currentFrame)
+            return bestCorner(inAnchor: nil, visibleScreen: screenVis, matchesDefault: false)
+        }
+        let screenVis = screenVisibleFrame(for: currentFrame)
+        return bestCorner(inAnchor: nil, visibleScreen: screenVis, matchesDefault: true)
+    }
+
+    private func computeFrame(
+        size: NSSize,
+        corner: String,
+        anchorRect: NSRect? = nil,
+        visibleScreenOverride: NSRect? = nil
+    ) -> NSRect {
+        let vis = anchorRect ?? visibleScreenOverride ?? activeScreenFrame()
         let margin: CGFloat = anchorRect != nil ? 16 : 18
         let maxW = max(200, vis.width - margin * 2)
         let maxH = max(150, vis.height - margin * 2)
@@ -1345,7 +1422,8 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
                 hostBundleId = bid
             }
             if let corner = msg["corner"] as? String, !corner.isEmpty {
-                if corner != lastCorner {
+                if corner != lastConfiguredCorner {
+                    lastConfiguredCorner = corner
                     lastCorner = corner
                     userHasDragged = false
                     savedCompactOrigin = nil
@@ -1391,17 +1469,11 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
                 }
                 pendingCompactFrame = targetFrame
                 if panel.isVisible {
-                    isProgrammaticMove = true
-                    NSAnimationContext.runAnimationGroup({ ctx in
-                        ctx.duration = 0.18
-                        panel.animator().setFrame(targetFrame, display: true)
-                    }, completionHandler: { [weak self] in
-                        self?.isProgrammaticMove = false
-                    })
+                    animatePanelFrame(targetFrame, duration: 0.18)
                 } else {
-                    isProgrammaticMove = true
-                    panel.setFrame(targetFrame, display: true)
-                    isProgrammaticMove = false
+                    withProgrammaticMove {
+                        panel.setFrame(targetFrame, display: true)
+                    }
                 }
             }
             let pausedSyncArg = !wasLogicallyVisible ? ", paused: false" : ""
@@ -1519,7 +1591,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         let vis = lastAnchorRect.map { screenVisibleFrame(for: $0) } ?? screenVisibleFrame(for: panel.frame)
         let targetFrame: NSRect
         if expanded {
-            if !userHasDragged {
+            if userHasDragged {
                 savedCompactOrigin = panel.frame.origin
             }
             let aspect = targetAspect > 0.05 ? targetAspect : (compactSize.width / max(1, compactSize.height))
@@ -1535,20 +1607,25 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             let cy = centerBox.midY - h / 2
             targetFrame = clampFrame(NSRect(x: cx, y: cy, width: w, height: h))
         } else {
-            if let orig = savedCompactOrigin {
+            if userHasDragged, let orig = savedCompactOrigin {
                 targetFrame = clampFrame(NSRect(origin: orig, size: compactSize))
             } else {
                 targetFrame = computeFrame(size: compactSize, corner: lastCorner, anchorRect: lastAnchorRect)
             }
         }
-        isProgrammaticMove = true
-        NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.22
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            panel.animator().setFrame(targetFrame, display: true)
-        }, completionHandler: { [weak self] in
-            self?.isProgrammaticMove = false
-        })
+        animatePanelFrame(
+            targetFrame,
+            duration: 0.22,
+            timing: CAMediaTimingFunction(name: .easeInEaseOut)
+        ) { [weak self] in
+            guard let self = self, !self.isUserDragging, !self.isUserResizing else { return }
+            if let localPt = self.currentLocalMousePoint() {
+                self.markPointerInsidePanel()
+                self.applyDesiredCursor(at: localPt, forceCommit: true)
+            } else if self.pointerInsidePanel {
+                self.handlePointerExitedPanel()
+            }
+        }
         syncNativeStream(targetFrame: targetFrame)
         notifyJs("window.__agyPipSync && window.__agyPipSync({ expanded: \(expanded ? "true" : "false") })")
         emit(["event": "expanded", "expanded": expanded])
@@ -1638,24 +1715,59 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             dragMovedEnough = true
             let nextOrigin = NSPoint(x: round(dragStartOrigin.x + dx), y: round(dragStartOrigin.y + dy))
             let clamped = clampFrame(NSRect(origin: nextOrigin, size: panel.frame.size))
-            isProgrammaticMove = true
-            panel.setFrameOrigin(clamped.origin)
-            isProgrammaticMove = false
-        case "dragEnd":
-            if isUserDragging && dragMovedEnough && !expanded {
-                savedCompactOrigin = panel.frame.origin
-                userHasDragged = true
+            withProgrammaticMove {
+                panel.setFrameOrigin(clamped.origin)
             }
+        case "dragEnd":
+            let wasDragging = isUserDragging
+            let didMove = dragMovedEnough
             isUserDragging = false
             dragMovedEnough = false
-            let mouse = NSEvent.mouseLocation
-            if NSPointInRect(mouse, panel.frame) {
-                markPointerInsidePanel()
-                currentCursorKind = "grab"
-                applyDesiredCursor(forceCommit: true)
-            } else {
-                handlePointerExitedPanel()
+            let refreshCursorAfterDrag: () -> Void = { [weak self] in
+                guard let self = self, !self.isUserDragging, !self.isUserResizing else { return }
+                if let localPt = self.currentLocalMousePoint() {
+                    self.markPointerInsidePanel()
+                    self.currentCursorKind = self.resolveCursorKind(at: localPt)
+                    self.applyDesiredCursor(at: localPt, forceCommit: true)
+                } else {
+                    self.handlePointerExitedPanel()
+                }
             }
+            if wasDragging && didMove && !expanded {
+                let currentFrame = panel.frame
+                if let snap = computeMagneticCornerSnap(for: currentFrame) {
+                    lastCorner = snap.corner
+                    if snap.matchesDefaultAnchor {
+                        userHasDragged = false
+                        savedCompactOrigin = nil
+                    } else {
+                        userHasDragged = true
+                        savedCompactOrigin = snap.frame.origin
+                    }
+                    let dist = hypot(
+                        currentFrame.origin.x - snap.frame.origin.x,
+                        currentFrame.origin.y - snap.frame.origin.y
+                    )
+                    emit(["event": "snapped", "corner": snap.corner])
+                    if dist >= 1.0 {
+                        animatePanelFrame(
+                            snap.frame,
+                            duration: 0.16,
+                            timing: CAMediaTimingFunction(name: .easeOut),
+                            completion: refreshCursorAfterDrag
+                        )
+                        break
+                    } else {
+                        withProgrammaticMove {
+                            panel.setFrame(snap.frame, display: true)
+                        }
+                    }
+                } else {
+                    savedCompactOrigin = currentFrame.origin
+                    userHasDragged = true
+                }
+            }
+            refreshCursorAfterDrag()
         case "resizeStart":
             cancelPendingJsPointer()
             isUserResizing = true
@@ -1698,9 +1810,9 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
                 newW = min(maxW, round(newH * aspect))
             }
             let nextFrame = NSRect(x: start.origin.x, y: start.maxY - newH, width: newW, height: newH)
-            isProgrammaticMove = true
-            panel.setFrame(nextFrame, display: true)
-            isProgrammaticMove = false
+            withProgrammaticMove {
+                panel.setFrame(nextFrame, display: true)
+            }
         case "resizeEnd":
             if isUserResizing {
                 if !expanded {
@@ -1716,7 +1828,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             if NSPointInRect(mouse, panel.frame) {
                 markPointerInsidePanel()
                 let localPt = NSPoint(x: mouse.x - panel.frame.origin.x, y: mouse.y - panel.frame.origin.y)
-                currentCursorKind = isPointInResizeGrip(localPt) ? "nwse-resize" : "grab"
+                currentCursorKind = resolveCursorKind(at: localPt)
                 applyDesiredCursor(at: localPt, forceCommit: true)
             } else {
                 handlePointerExitedPanel()

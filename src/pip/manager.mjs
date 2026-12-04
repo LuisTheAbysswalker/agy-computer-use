@@ -707,8 +707,9 @@ export function createPipManager({
       stdio: ['pipe', 'pipe', 'ignore'],
     });
     proc = child;
-    framer = new NdjsonLineFramer({
+    const childFramer = new NdjsonLineFramer({
       onLine(line) {
+        if (proc !== child) return;
         try {
           const ev = JSON.parse(line);
           if (ev.event === 'closed') {
@@ -757,20 +758,30 @@ export function createPipManager({
         }
       },
     });
+    framer = childFramer;
 
-    child.stdout?.on('data', (chunk) => framer?.push(chunk));
+    child.stdin?.on('error', () => {
+      // Handled via exit/error events; avoids uncaught EPIPE crashes when helper exits mid-write.
+    });
+    child.stdout?.on('data', (chunk) => {
+      if (proc !== child) return;
+      childFramer.push(chunk);
+    });
     child.once('exit', () => {
       if (proc === child) {
         proc = null;
+        framer = null;
         visible = false;
         expanded = false;
       }
     });
     child.once('error', (err) => {
-      compileError = err.message;
       if (proc === child) {
+        compileError = err.message;
         proc = null;
+        framer = null;
         visible = false;
+        expanded = false;
       }
     });
     return true;
@@ -995,17 +1006,25 @@ export function createPipManager({
     if (!url) return { shown: false, reason: 'server_not_ready' };
 
     const myEpoch = ++displayEpoch;
+    const prevDisplayedRunKey = displayedRunKey;
     displayedRunKey = run.runKey;
+    const restoreDisplayedRunKey = () => {
+      if (myEpoch === displayEpoch && displayedRunKey === run.runKey) {
+        displayedRunKey = prevDisplayedRunKey && runs.has(prevDisplayedRunKey) ? prevDisplayedRunKey : '';
+      }
+    };
+    const isStaleDisplay = () =>
+      destroyed ||
+      myEpoch !== displayEpoch ||
+      runs.get(run.runKey) !== run ||
+      run.dismissed ||
+      ((!manual || run.conversationBoundBy === 'explicit') &&
+        !isRunEligibleForConversation(run, activeConversationId));
 
     if (platform === 'darwin' && !helperBin && prewarmPromise) {
       await prewarmPromise;
-      if (
-        destroyed ||
-        myEpoch !== displayEpoch ||
-        runs.get(run.runKey) !== run ||
-        run.dismissed ||
-        (!manual && !isRunEligibleForConversation(run, activeConversationId))
-      ) {
+      if (isStaleDisplay()) {
+        restoreDisplayedRunKey();
         return { shown: false, reason: 'superseded', runKey: run.runKey };
       }
     }
@@ -1019,13 +1038,8 @@ export function createPipManager({
             : resolveTargetBounds(run.activeTarget),
         resolveAnchorBounds({ force: manual }),
       ]);
-      if (
-        destroyed ||
-        myEpoch !== displayEpoch ||
-        runs.get(run.runKey) !== run ||
-        run.dismissed ||
-        (!manual && !isRunEligibleForConversation(run, activeConversationId))
-      ) {
+      if (isStaleDisplay()) {
+        restoreDisplayedRunKey();
         return { shown: false, reason: 'superseded', runKey: run.runKey };
       }
       if (bounds) run.lastBounds = bounds;
@@ -1051,7 +1065,10 @@ export function createPipManager({
         showPayload.sourceWidth = Math.round(bounds.width);
         showPayload.sourceHeight = Math.round(bounds.height);
       }
-      sendHelper(showPayload);
+      if (!sendHelper(showPayload)) {
+        restoreDisplayedRunKey();
+        return { shown: false, reason: 'helper_write_failed', runKey: run.runKey };
+      }
       visible = true;
       return { shown: true, mode: 'native-nspanel', dims, anchorRect, runKey: run.runKey };
     }
@@ -1071,6 +1088,7 @@ export function createPipManager({
           // Continue to standalone browser fallback if manual.
         }
       } else {
+        restoreDisplayedRunKey();
         return { shown: false, reason: 'aux_fallback_already_opened', runKey: run.runKey };
       }
     }
@@ -1083,6 +1101,7 @@ export function createPipManager({
       return { shown: true, mode: res.mode || 'fallback-popout', dims, runKey: run.runKey };
     }
 
+    restoreDisplayedRunKey();
     return { shown: false, reason: compileError || 'unsupported_platform', runKey: run.runKey };
   }
 
@@ -1134,24 +1153,64 @@ export function createPipManager({
   } = {}) {
     if (destroyed) return { shown: false, reason: 'destroyed' };
 
+    const explicitConv = String(conversationId || '').trim();
+
     if (!manual) {
+      if (explicitConv) {
+        if (
+          typeof getActiveConversationId === 'function' &&
+          Date.now() - lastConversationSyncAt > CONV_SYNC_FRESHNESS_MS
+        ) {
+          await resolveLiveConversationId({ reconcileOnChange: false });
+          if (destroyed) return { shown: false, reason: 'destroyed' };
+        }
+        if (activeConversationId !== null && explicitConv !== activeConversationId) {
+          return {
+            shown: false,
+            reason: 'background_conversation',
+            conversationId: explicitConv,
+          };
+        }
+        const scopedCur = selectBestRun(explicitConv);
+        if (!scopedCur) return { shown: false, reason: 'no_active_run', conversationId: explicitConv };
+        return displayRun(scopedCur, { manual: false });
+      }
       const cur = runs.get(displayedRunKey) || selectBestRun(activeConversationId);
       if (!cur) return { shown: false, reason: 'no_active_run' };
       return displayRun(cur, { manual: false });
     }
 
-    const explicitConv = String(conversationId || '').trim();
-    const liveConv = explicitConv || (await resolveLiveConversationId({ reconcileOnChange: false }));
-    const boundConvId = typeof liveConv === 'string' ? liveConv : activeConversationId || '';
+    let boundConvId = '';
+    if (explicitConv) {
+      if (
+        typeof getActiveConversationId === 'function' &&
+        Date.now() - lastConversationSyncAt > CONV_SYNC_FRESHNESS_MS
+      ) {
+        await resolveLiveConversationId({ reconcileOnChange: false });
+        if (destroyed) return { shown: false, reason: 'destroyed' };
+      }
+      boundConvId = explicitConv;
+    } else {
+      const liveConv = await resolveLiveConversationId({ reconcileOnChange: false });
+      if (destroyed) return { shown: false, reason: 'destroyed' };
+      boundConvId = typeof liveConv === 'string' ? liveConv : activeConversationId || '';
+    }
     const manualKey = boundConvId ? `manual:${boundConvId}` : 'manual:global';
 
     let run = runs.get(manualKey);
-    const existingTarget = run?.activeTarget || runs.get(displayedRunKey)?.activeTarget || null;
+    const displayedRun = runs.get(displayedRunKey);
+    const canInheritDisplayed =
+      displayedRun &&
+      (explicitConv
+        ? displayedRun.conversationId === explicitConv
+        : !boundConvId || !displayedRun.conversationId || displayedRun.conversationId === boundConvId);
+    const existingTarget = run?.activeTarget || (canInheritDisplayed ? displayedRun.activeTarget : null) || null;
     let resolvedBounds = null;
     let target = existingTarget;
 
     if (pid || windowId || appName) {
       const resolved = await resolveTargetFromDiscovery({ pid, windowId, app: appName });
+      if (destroyed) return { shown: false, reason: 'destroyed' };
       if (resolved) {
         const changed =
           !target || target.pid !== resolved.pid || target.windowId !== resolved.windowId;
@@ -1166,6 +1225,7 @@ export function createPipManager({
     } else if (!target && discovery) {
       try {
         const snap = await discovery.getSnapshot();
+        if (destroyed) return { shown: false, reason: 'destroyed' };
         const pick =
           (snap?.recommendedTarget &&
             snap.windows?.find(
@@ -1188,12 +1248,16 @@ export function createPipManager({
       }
     }
 
+    run = runs.get(manualKey);
+    const boundBy = explicitConv ? 'explicit' : boundConvId ? 'heuristic' : 'none';
     if (!run) {
       run = {
         runKey: manualKey,
         session: '',
         conversationId: boundConvId,
+        conversationBoundBy: boundBy,
         activeTarget: target,
+        lastBounds: resolvedBounds || null,
         actionLabel: '',
         actionTool: '',
         actionApp: target?.appName || '',
@@ -1212,13 +1276,31 @@ export function createPipManager({
       runs.set(manualKey, run);
       trimRunCapacity();
     } else {
+      const targetChanged =
+        target?.pid !== run.activeTarget?.pid || target?.windowId !== run.activeTarget?.windowId;
       run.activeTarget = target;
+      if (resolvedBounds) {
+        run.lastBounds = resolvedBounds;
+      } else if (targetChanged) {
+        run.lastBounds = null;
+      }
+      if (explicitConv) run.conversationBoundBy = 'explicit';
       run.actionApp = target?.appName || run.actionApp;
       run.dismissed = false;
       run.auxFallbackOpened = false;
       run.lastActivityAt = Date.now();
       run.lastActivitySeq = ++activitySeq;
       clearRunTimer(run);
+    }
+
+    // Conversation isolation: explicit background conversation registers/updates its run silently without stealing focus.
+    if (explicitConv && !isRunEligibleForConversation(run, activeConversationId)) {
+      return {
+        shown: false,
+        reason: 'background_conversation',
+        runKey: run.runKey,
+        conversationId: run.conversationId,
+      };
     }
 
     return displayRun(run, { manual: true, resolvedBounds });
@@ -1360,8 +1442,12 @@ export function createPipManager({
         return { autoPopped: false, cursorUpdated: false, reason: 'virtual_cursor_disabled' };
       }
 
-      if (!strongConvId && !isPassive && typeof resolveCallerConversation === 'function') {
-        const preExisting = cleanSession ? findRunForSession(cleanSession, '') : null;
+      const preExisting = cleanSession ? findRunForSession(cleanSession, '') : null;
+      const skipCursorTranscriptLookup =
+        phase === 'cursor' &&
+        Boolean(preExisting?.conversationId) &&
+        [...runs.values()].filter((r) => r.session === cleanSession && !r.manual).length === 1;
+      if (!strongConvId && !isPassive && !skipCursorTranscriptLookup && typeof resolveCallerConversation === 'function') {
         const allowRetry =
           !isEnd &&
           phase !== 'cursor' &&

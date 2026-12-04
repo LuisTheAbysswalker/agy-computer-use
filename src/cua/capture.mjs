@@ -38,6 +38,7 @@ export class FrameCaptureService {
   #timeoutMs;
   #microCacheTtlMs;
   #legacyCaptureSchema = false;
+  #cacheGen = 0;
   #inFlight = new Map();
   #cache = new Map();
   #stats = {
@@ -61,7 +62,9 @@ export class FrameCaptureService {
   }
 
   clearCache() {
+    this.#cacheGen += 1;
     this.#cache.clear();
+    this.#inFlight.clear();
     this.#legacyCaptureSchema = false;
   }
 
@@ -121,8 +124,11 @@ export class FrameCaptureService {
       if (capturePromise) {
         this.#stats.coalescedHits += 1;
       } else {
-        capturePromise = this.#performCapture(numPid, numWid, dim, fmt, safeQuality, key).finally(() => {
-          this.#inFlight.delete(key);
+        const captureGen = this.#cacheGen;
+        capturePromise = this.#performCapture(numPid, numWid, dim, fmt, safeQuality, key, captureGen).finally(() => {
+          if (this.#inFlight.get(key) === capturePromise) {
+            this.#inFlight.delete(key);
+          }
         });
         this.#inFlight.set(key, capturePromise);
       }
@@ -150,7 +156,7 @@ export class FrameCaptureService {
     };
   }
 
-  async #performCapture(pid, windowId, maxDimension, format, quality, cacheKey) {
+  async #performCapture(pid, windowId, maxDimension, format, quality, cacheKey, captureGen) {
     const startedAt = performance.now();
     const baseArgs = {
       pid,
@@ -178,7 +184,9 @@ export class FrameCaptureService {
       } catch (err) {
         if (!isUnsupportedCaptureSchemaError(err)) throw err;
         // Older cua-driver releases reject modern screenshot_format/max_image_dimension fields; fall back cleanly.
-        this.#legacyCaptureSchema = true;
+        if (captureGen === this.#cacheGen) {
+          this.#legacyCaptureSchema = true;
+        }
         res = await this.#bridge.callTool('get_window_state', baseArgs, { timeoutMs: this.#timeoutMs });
       }
     }
@@ -221,7 +229,7 @@ export class FrameCaptureService {
       capturedAt: Date.now(),
     };
 
-    if (this.#microCacheTtlMs > 0) {
+    if (this.#microCacheTtlMs > 0 && captureGen === this.#cacheGen) {
       this.#cache.delete(cacheKey);
       this.#cache.set(cacheKey, frame);
       while (this.#cache.size > MAX_FRAME_CACHE_ENTRIES) {

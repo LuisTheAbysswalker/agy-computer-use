@@ -95,6 +95,7 @@ export function createCdpClient(wsUrl, { WebSocketImpl = globalThis.WebSocket, t
       try { socket.close(); } catch {}
       reject(new Error('CDP WebSocket open timed out'));
     }, timeoutMs);
+    openTimer.unref?.();
 
     const rejectAll = (reason) => {
       for (const [, p] of pending) {
@@ -113,6 +114,11 @@ export function createCdpClient(wsUrl, { WebSocketImpl = globalThis.WebSocket, t
     });
 
     socket.addEventListener('close', () => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(openTimer);
+        reject(new Error('CDP WebSocket closed before open'));
+      }
       rejectAll('CDP WebSocket closed');
     });
 
@@ -149,8 +155,15 @@ export function createCdpClient(wsUrl, { WebSocketImpl = globalThis.WebSocket, t
               pending.delete(id);
               rej(new Error(`CDP ${method} timed out`));
             }, callTimeoutMs);
+            timer.unref?.();
             pending.set(id, { resolve: res, reject: rej, timer });
-            socket.send(JSON.stringify({ id, method, params }));
+            try {
+              socket.send(JSON.stringify({ id, method, params }));
+            } catch (err) {
+              clearTimeout(timer);
+              pending.delete(id);
+              rej(err instanceof Error ? err : new Error(String(err)));
+            }
           });
         },
         close() {
@@ -233,15 +246,23 @@ export function createHostSidebarInjector({
     if (hubs.length === 0) return [];
 
     const results = [];
+    let lastErr = null;
     for (const hub of hubs) {
-      const value = await withHubClient(hub, async (client) => {
-        const evalRes = await client.send('Runtime.evaluate', {
-          expression,
-          returnByValue: true,
+      try {
+        const value = await withHubClient(hub, async (client) => {
+          const evalRes = await client.send('Runtime.evaluate', {
+            expression,
+            returnByValue: true,
+          });
+          return evalRes?.result?.value;
         });
-        return evalRes?.result?.value;
-      });
-      results.push({ target: hub.title, value });
+        results.push({ target: hub.title, value });
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    if (results.length === 0 && lastErr) {
+      throw lastErr;
     }
     return results;
   }
@@ -310,31 +331,42 @@ export function createHostSidebarInjector({
         };
 
         const results = [];
+        let lastHubErr = null;
         for (const hub of hubs) {
-          const value = await withHubClient(hub, async (client) => {
-            if (useHeartbeatFirst) {
-              const probeRes = await client.send('Runtime.evaluate', {
-                expression: buildHeartbeatScript(srv),
+          try {
+            const value = await withHubClient(hub, async (client) => {
+              if (useHeartbeatFirst) {
+                const probeRes = await client.send('Runtime.evaluate', {
+                  expression: buildHeartbeatScript(srv),
+                  returnByValue: true,
+                });
+                const probeVal = probeRes?.result?.value;
+                if (probeVal?.status === 'already_mounted') {
+                  return probeVal;
+                }
+              }
+              const evalRes = await client.send('Runtime.evaluate', {
+                expression: getFullScript(),
                 returnByValue: true,
               });
-              const probeVal = probeRes?.result?.value;
-              if (probeVal?.status === 'already_mounted') {
-                return probeVal;
-              }
-            }
-            const evalRes = await client.send('Runtime.evaluate', {
-              expression: getFullScript(),
-              returnByValue: true,
+              return evalRes?.result?.value;
             });
-            return evalRes?.result?.value;
-          });
-          results.push({ target: hub.title, value });
+            results.push({ target: hub.title, value });
+          } catch (err) {
+            lastHubErr = err;
+          }
         }
 
         state.mounted = results.some(
           (r) => r.value?.status === 'mounted' || r.value?.status === 'already_mounted',
         );
-        state.lastError = results.length === 0 && state.portFileFound ? 'No Antigravity Hub target found' : '';
+        state.lastError = state.mounted
+          ? ''
+          : lastHubErr
+            ? lastHubErr?.message || String(lastHubErr)
+            : results.length === 0 && state.portFileFound
+              ? 'No Antigravity Hub target found'
+              : '';
         state.lastSyncAt = Date.now();
       } catch (err) {
         state.mounted = false;

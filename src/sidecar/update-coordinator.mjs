@@ -107,7 +107,7 @@ export function createUpdateCoordinator({
 
   function publishUpdateNotice(info) {
     if (!info || typeof info !== 'object') return null;
-    const isDirty = Boolean(info.dirtyWorkingTree ?? info.dirty);
+    const isDirty = Boolean(info.dirtyWorkingTree ?? info.dirty) || info.gitStateAvailable === false;
     latestUpdateNotice = {
       hasUpdate: Boolean(info.hasUpdate),
       latestVersion: String(info.latestVersion || ''),
