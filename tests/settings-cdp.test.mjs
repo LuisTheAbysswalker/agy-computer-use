@@ -1158,8 +1158,19 @@ test('buildHostClientScript self-heals white 404 settings iframe, handshakes rea
       display: el?._display || 'block',
       flexDirection: el?._flexDirection || 'column',
       position: 'static',
-      backgroundColor: 'rgb(20, 22, 30)',
-      getPropertyValue: () => '',
+      colorScheme: 'dark',
+      backgroundColor: 'rgb(36, 39, 58)',
+      getPropertyValue: (prop) =>
+        ({
+          '--background': '#24273A',
+          '--foreground': '#CAD3F5',
+          '--primary': '#C6A0F6',
+          '--primary-foreground': '#24273A',
+          '--card-border': 'rgb(255 255 255 / 0.13)',
+          '--success': '#7aae66',
+          '--warning': '#f3c949',
+          '--error': '#de5555',
+        })[prop] || '',
     }),
     document: {
       documentElement: { className: 'dark', lang: 'zh-CN', getAttribute: () => 'dark' },
@@ -1248,8 +1259,8 @@ test('buildHostClientScript self-heals white 404 settings iframe, handshakes rea
   sandbox.__agyComputerUseHost?.dispose?.();
 });
 
-test('P1-4/P2-4 HOST_SCRIPT_REV=17 validates postMessage ev.source and replies to agy-cu-request-host-context', () => {
-  assert.equal(HOST_SCRIPT_REV, 17);
+test('P1-4/P2-4 HOST_SCRIPT_REV=18 validates postMessage ev.source, syncs host theme to all own iframes, and replies to host-context & theme requests', () => {
+  assert.equal(HOST_SCRIPT_REV, 18);
 
   const headChildren = [];
   const winListeners = new Map();
@@ -1347,8 +1358,19 @@ test('P1-4/P2-4 HOST_SCRIPT_REV=17 validates postMessage ev.source and replies t
       display: el?._display || 'block',
       flexDirection: el?._flexDirection || 'column',
       position: 'static',
-      backgroundColor: 'rgb(20, 22, 30)',
-      getPropertyValue: () => '',
+      colorScheme: 'dark',
+      backgroundColor: 'rgb(36, 39, 58)',
+      getPropertyValue: (prop) =>
+        ({
+          '--background': '#24273A',
+          '--foreground': '#CAD3F5',
+          '--primary': '#C6A0F6',
+          '--primary-foreground': '#24273A',
+          '--card-border': 'rgb(255 255 255 / 0.13)',
+          '--success': '#7aae66',
+          '--warning': '#f3c949',
+          '--error': '#de5555',
+        })[prop] || '',
     }),
     document: {
       documentElement: { className: 'dark', lang: 'en', getAttribute: () => 'dark' },
@@ -1401,24 +1423,37 @@ test('P1-4/P2-4 HOST_SCRIPT_REV=17 validates postMessage ev.source and replies t
   };
 
   const ctx = vm.createContext(sandbox);
-  const mountRes = vm.runInContext(buildHostClientScript({ port: 50002, token: 'tok', version: '0.3.20' }), ctx);
-  assert.equal(mountRes.rev, 17);
+  const mountRes = vm.runInContext(buildHostClientScript({ port: 50002, token: 'tok', version: '0.3.23' }), ctx);
+  assert.equal(mountRes.rev, 18);
+  assert.ok(
+    auxMessages.some(
+      (m) =>
+        m.type === 'theme-change' &&
+        m.payload?.theme === 'dark' &&
+        m.payload?.cssVariables?.['--primary'] === '#C6A0F6' &&
+        m.payload?.cssVariables?.['--card-border'] === 'rgb(255 255 255 / 0.13)' &&
+        m.payload?.cssVariables?.['--success'] === '#7aae66' &&
+        m.payload?.cssVariables?.['--error'] === '#de5555',
+    ),
+    'mount must broadcast full host theme CSS variables to own Aux Pane iframe',
+  );
   assert.equal(sandbox.__agyComputerUseHost.openSettings(), true);
   assert.equal(sandbox.__agyComputerUseHost.isOpen(), true);
 
   const overlay = mainHost.children.find((c) => c.dataset?.agyCuRoot === 'settings-overlay');
   const settingsIframe = overlay.children.find((c) => c.tagName === 'IFRAME');
 
-  // 1. Foreign / null sources MUST be rejected for close, update-notice, open-aux-pane, and request-host-context
+  // 1. Foreign / null sources MUST be rejected for close, update-notice, open-aux-pane, request-theme, and request-host-context
   evilMessages.length = 0;
   for (const badSource of [null, undefined, {}, evilIframe.contentWindow]) {
     dispatchMsg({ source: badSource, data: { type: 'agy-cu-close-settings' } });
     dispatchMsg({ source: badSource, data: { type: 'agy-cu-update-notice', notice: { hasUpdate: true, latestVersion: '9.9.9' } } });
     dispatchMsg({ source: badSource, data: { type: 'agy-cu-open-aux-pane' } });
+    dispatchMsg({ source: badSource, data: { type: 'agy-cu-request-theme' } });
     dispatchMsg({ source: badSource, data: { type: 'agy-cu-request-host-context' } });
   }
   assert.equal(sandbox.__agyComputerUseHost.isOpen(), true, 'untrusted sources must not close settings overlay');
-  assert.equal(evilMessages.length, 0, 'untrusted iframe must never receive host context or aux results');
+  assert.equal(evilMessages.length, 0, 'untrusted iframe must never receive host context, theme, or aux results');
 
   // 2. Aux Pane iframe requesting host context after route change immediately receives fresh conversationId
   auxMessages.length = 0;
@@ -1427,6 +1462,14 @@ test('P1-4/P2-4 HOST_SCRIPT_REV=17 validates postMessage ev.source and replies t
   assert.deepEqual(auxMessages.map((m) => ({ ...m })), [
     { type: 'agy-cu-host-context', conversationId: 'conv-fresh-99', path: '/c/conv-fresh-99' },
   ]);
+
+  // 2b. Aux Pane iframe requesting host theme receives live theme variables
+  auxMessages.length = 0;
+  dispatchMsg({ source: auxIframe.contentWindow, data: { type: 'agy-cu-request-theme' } });
+  assert.equal(auxMessages.length, 1);
+  assert.equal(auxMessages[0].type, 'theme-change');
+  assert.equal(auxMessages[0].payload?.cssVariables?.['--primary'], '#C6A0F6');
+  assert.equal(auxMessages[0].payload?.cssVariables?.['--warning'], '#f3c949');
 
   // 3. Trusted settings iframe can close overlay cleanly
   dispatchMsg({ source: settingsIframe.contentWindow, data: { type: 'agy-cu-close-settings' } });

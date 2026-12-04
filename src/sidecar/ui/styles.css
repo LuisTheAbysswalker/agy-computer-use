@@ -3,18 +3,29 @@
 :root {
   --cu-bg: var(--background, #181a23);
   --cu-surface: var(--card, rgba(255, 255, 255, 0.038));
-  --cu-surface-elevated: rgba(255, 255, 255, 0.055);
-  --cu-surface-hover: rgba(255, 255, 255, 0.075);
-  --cu-border: var(--border, rgba(255, 255, 255, 0.085));
-  --cu-border-strong: rgba(255, 255, 255, 0.14);
+  --cu-surface-elevated: color-mix(in srgb, var(--foreground, #e8ecf4) 5.5%, var(--cu-bg));
+  --cu-surface-hover: color-mix(in srgb, var(--foreground, #e8ecf4) 8%, var(--cu-bg));
+  --cu-border: var(--card-border, var(--border, rgba(255, 255, 255, 0.085)));
+  --cu-border-strong: color-mix(in srgb, var(--foreground, #e8ecf4) 18%, transparent);
   --cu-text: var(--foreground, #e8ecf4);
   --cu-muted: var(--muted-foreground, #8e98ad);
-  --cu-accent: #60a5fa;
-  --cu-accent-soft: rgba(96, 165, 250, 0.14);
-  --cu-live: #34d399;
-  --cu-warn: #fbbf24;
-  --cu-danger: #f87171;
-  --cu-stage: #11141c;
+  --cu-accent: var(--primary, #60a5fa);
+  --cu-accent-fg: var(--primary-foreground, #0f172a);
+  --cu-accent-soft: color-mix(in srgb, var(--cu-accent) 15%, transparent);
+  --cu-accent-hover: color-mix(in srgb, var(--cu-accent) 24%, transparent);
+  --cu-accent-border: color-mix(in srgb, var(--cu-accent) 42%, transparent);
+  --cu-accent-border-strong: color-mix(in srgb, var(--cu-accent) 68%, transparent);
+  --cu-accent-glow: color-mix(in srgb, var(--cu-accent) 32%, transparent);
+  --cu-live: var(--success, #34d399);
+  --cu-live-soft: color-mix(in srgb, var(--cu-live) 14%, transparent);
+  --cu-live-border: color-mix(in srgb, var(--cu-live) 38%, transparent);
+  --cu-warn: var(--warning, #fbbf24);
+  --cu-warn-soft: color-mix(in srgb, var(--cu-warn) 12%, transparent);
+  --cu-warn-border: color-mix(in srgb, var(--cu-warn) 38%, transparent);
+  --cu-danger: var(--error, var(--destructive, #f87171));
+  --cu-danger-soft: color-mix(in srgb, var(--cu-danger) 14%, transparent);
+  --cu-danger-border: color-mix(in srgb, var(--cu-danger) 42%, transparent);
+  --cu-stage: color-mix(in srgb, var(--cu-bg) 72%, #000000);
   --cu-radius: 12px;
   --cu-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
   --cu-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
@@ -23,14 +34,19 @@
 :root[data-theme="light"] {
   --cu-bg: var(--background, #f7f8fa);
   --cu-surface: var(--card, #ffffff);
-  --cu-surface-elevated: #f1f5f9;
-  --cu-surface-hover: rgba(15, 23, 42, 0.045);
-  --cu-border: var(--border, rgba(15, 23, 42, 0.09));
-  --cu-border-strong: rgba(15, 23, 42, 0.16);
+  --cu-surface-elevated: color-mix(in srgb, var(--foreground, #0f172a) 4%, var(--cu-bg));
+  --cu-surface-hover: color-mix(in srgb, var(--foreground, #0f172a) 6.5%, var(--cu-bg));
+  --cu-border: var(--card-border, var(--border, rgba(15, 23, 42, 0.09)));
+  --cu-border-strong: color-mix(in srgb, var(--foreground, #0f172a) 18%, transparent);
   --cu-text: var(--foreground, #0f172a);
   --cu-muted: var(--muted-foreground, #64748b);
-  --cu-accent: #2563eb;
-  --cu-accent-soft: rgba(37, 99, 235, 0.1);
+  --cu-accent: var(--primary, #2563eb);
+  --cu-accent-fg: var(--primary-foreground, #ffffff);
+  --cu-accent-soft: color-mix(in srgb, var(--cu-accent) 12%, transparent);
+  --cu-accent-hover: color-mix(in srgb, var(--cu-accent) 20%, transparent);
+  --cu-accent-border: color-mix(in srgb, var(--cu-accent) 36%, transparent);
+  --cu-accent-border-strong: color-mix(in srgb, var(--cu-accent) 62%, transparent);
+  --cu-accent-glow: color-mix(in srgb, var(--cu-accent) 26%, transparent);
   --cu-stage: #151924;
 }
 
@@ -133,8 +149,8 @@ body {
 }
 
 .pip-toggle-btn.active {
-  background: rgba(52, 211, 153, 0.12);
-  border-color: rgba(52, 211, 153, 0.42);
+  background: var(--cu-live-soft);
+  border-color: var(--cu-live-border);
   color: var(--cu-live);
 }
 
@@ -174,21 +190,21 @@ body {
 
 .pill-live {
   color: var(--cu-live);
-  border-color: rgba(52, 211, 153, 0.32);
-  background: rgba(52, 211, 153, 0.1);
+  border-color: var(--cu-live-border);
+  background: var(--cu-live-soft);
 }
 
 .pill-live .dot,
 .dot.dot-live {
   background: var(--cu-live);
-  box-shadow: 0 0 6px rgba(52, 211, 153, 0.65);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--cu-live) 65%, transparent);
   animation: pulse 1.8s ease-in-out infinite;
 }
 
 .pill-paused {
   color: var(--cu-warn);
-  border-color: rgba(251, 191, 36, 0.32);
-  background: rgba(251, 191, 36, 0.1);
+  border-color: var(--cu-warn-border);
+  background: var(--cu-warn-soft);
 }
 
 .pill-paused .dot {
@@ -197,8 +213,8 @@ body {
 
 .pill-error {
   color: var(--cu-danger);
-  border-color: rgba(248, 113, 113, 0.35);
-  background: rgba(248, 113, 113, 0.1);
+  border-color: var(--cu-danger-border);
+  background: var(--cu-danger-soft);
 }
 
 .pill-error .dot {
@@ -211,7 +227,9 @@ body {
   height: 7px;
   border-radius: 50%;
   background: var(--cu-live);
-  box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.22), 0 0 7px rgba(52, 211, 153, 0.72);
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--cu-live) 22%, transparent),
+    0 0 7px color-mix(in srgb, var(--cu-live) 72%, transparent);
   flex-shrink: 0;
   animation: pulse 2.2s ease-in-out infinite;
 }
@@ -265,8 +283,8 @@ body {
 .state-card {
   padding: 12px 14px;
   border-radius: var(--cu-radius);
-  border: 1px solid rgba(251, 191, 36, 0.32);
-  background: rgba(251, 191, 36, 0.08);
+  border: 1px solid var(--cu-warn-border);
+  background: var(--cu-warn-soft);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -274,8 +292,8 @@ body {
 }
 
 .state-card.state-error {
-  border-color: rgba(248, 113, 113, 0.38);
-  background: rgba(248, 113, 113, 0.08);
+  border-color: var(--cu-danger-border);
+  background: var(--cu-danger-soft);
 }
 
 .state-title {
@@ -405,18 +423,18 @@ body {
 
 .console-btn-primary {
   background: var(--cu-accent-soft);
-  border-color: rgba(96, 165, 250, 0.38);
+  border-color: var(--cu-accent-border);
   color: var(--cu-accent);
 }
 
 .console-btn-primary:hover:not(:disabled) {
-  background: rgba(96, 165, 250, 0.22);
-  border-color: rgba(96, 165, 250, 0.6);
+  background: var(--cu-accent-hover);
+  border-color: var(--cu-accent-border-strong);
 }
 
 .console-btn.active {
   background: var(--cu-accent-soft);
-  border-color: rgba(96, 165, 250, 0.42);
+  border-color: var(--cu-accent-border);
   color: var(--cu-accent);
 }
 
@@ -472,7 +490,7 @@ button:focus-visible,
 
 .stage-wrap:hover,
 .stage-wrap:focus-visible {
-  border-color: rgba(96, 165, 250, 0.5);
+  border-color: var(--cu-accent-border);
   outline: none;
 }
 
@@ -503,7 +521,7 @@ button:focus-visible,
   width: 24px;
   height: 24px;
   border-radius: 50%;
-  border: 2px solid rgba(96, 165, 250, 0.2);
+  border: 2px solid var(--cu-accent-soft);
   border-top-color: var(--cu-accent);
   animation: spin 0.95s linear infinite;
 }
@@ -677,9 +695,9 @@ button:focus-visible,
   border-radius: 999px;
   font-size: 10px;
   font-weight: 600;
-  color: #7dd3fc;
-  background: rgba(56, 189, 248, 0.16);
-  border: 1px solid rgba(56, 189, 248, 0.35);
+  color: var(--cu-accent);
+  background: var(--cu-accent-soft);
+  border: 1px solid var(--cu-accent-border);
   white-space: nowrap;
 }
 
@@ -752,7 +770,7 @@ button:focus-visible,
 
 .activity-action-btn:hover:not(:disabled) {
   background: var(--cu-accent-soft);
-  border-color: rgba(96, 165, 250, 0.42);
+  border-color: var(--cu-accent-border);
   color: var(--cu-accent);
 }
 
@@ -923,12 +941,12 @@ button:focus-visible,
 }
 
 .activity-row.is-error {
-  background: rgba(248, 113, 113, 0.08);
+  background: color-mix(in srgb, var(--cu-danger) 9%, transparent);
 }
 
 .activity-row.focused {
   background: var(--cu-accent-soft);
-  box-shadow: inset 0 0 0 1px rgba(96, 165, 250, 0.45);
+  box-shadow: inset 0 0 0 1px var(--cu-accent-border);
 }
 
 .activity-row.clickable {
@@ -957,7 +975,7 @@ button:focus-visible,
 
 .activity-dot.running {
   background: var(--cu-live);
-  box-shadow: 0 0 6px rgba(52, 211, 153, 0.7);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--cu-live) 70%, transparent);
   animation: pulse 1.6s ease-in-out infinite;
 }
 
@@ -967,7 +985,7 @@ button:focus-visible,
 
 .activity-dot.error {
   background: var(--cu-danger);
-  box-shadow: 0 0 6px rgba(248, 113, 113, 0.65);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--cu-danger) 65%, transparent);
 }
 
 .activity-label {
@@ -997,21 +1015,21 @@ button:focus-visible,
 }
 
 .activity-badge.badge-err {
-  color: #fecaca;
-  background: rgba(239, 68, 68, 0.22);
-  border: 1px solid rgba(248, 113, 113, 0.45);
+  color: var(--cu-danger);
+  background: var(--cu-danger-soft);
+  border: 1px solid var(--cu-danger-border);
 }
 
 .activity-badge.badge-fg {
-  color: #fde68a;
-  background: rgba(245, 158, 11, 0.18);
-  border: 1px solid rgba(251, 191, 36, 0.42);
+  color: var(--cu-warn);
+  background: var(--cu-warn-soft);
+  border: 1px solid var(--cu-warn-border);
 }
 
 .activity-badge.badge-clip {
-  color: #93c5fd;
-  background: rgba(59, 130, 246, 0.18);
-  border: 1px solid rgba(96, 165, 250, 0.38);
+  color: var(--cu-accent);
+  background: var(--cu-accent-soft);
+  border: 1px solid var(--cu-accent-border);
 }
 
 .activity-badge.badge-kill {
@@ -1366,7 +1384,7 @@ button:focus-visible,
 
 .window-row.selected {
   background: var(--cu-accent-soft);
-  border-color: rgba(96, 165, 250, 0.35);
+  border-color: var(--cu-accent-border);
 }
 
 .window-row.agent-active {
@@ -1441,7 +1459,7 @@ button:focus-visible,
 .badge-vdisp {
   color: var(--cu-accent);
   background: var(--cu-accent-soft);
-  border: 1px solid rgba(96, 165, 250, 0.3);
+  border: 1px solid var(--cu-accent-border);
 }
 
 .window-row-dims {
@@ -1524,7 +1542,7 @@ button:focus-visible,
 
 .window-row-pip:hover {
   background: var(--cu-accent-soft);
-  border-color: rgba(96, 165, 250, 0.45);
+  border-color: var(--cu-accent-border);
   color: var(--cu-accent);
 }
 
@@ -1574,13 +1592,13 @@ button:focus-visible,
 }
 
 .glass-btn:hover {
-  background: rgba(30, 41, 59, 0.92);
-  border-color: rgba(96, 165, 250, 0.6);
+  background: rgba(15, 23, 42, 0.92);
+  border-color: var(--cu-accent-border-strong);
 }
 
 .glass-btn-accent {
-  border-color: rgba(96, 165, 250, 0.45);
-  color: #93c5fd;
+  border-color: var(--cu-accent-border);
+  color: var(--cu-accent);
 }
 
 .select-input,
@@ -1848,10 +1866,10 @@ button:focus-visible,
 
 /* Semantic X-Ray AX Element Picker Overlay (Admin Lightbox only) */
 .glass-btn-xray.active {
-  background: rgba(56, 189, 248, 0.24);
-  border-color: rgba(56, 189, 248, 0.72);
-  color: #e0f2fe;
-  box-shadow: 0 0 10px rgba(56, 189, 248, 0.28);
+  background: color-mix(in srgb, var(--cu-accent) 28%, rgba(15, 23, 42, 0.88));
+  border-color: var(--cu-accent-border-strong);
+  color: #f8fafc;
+  box-shadow: 0 0 10px var(--cu-accent-glow);
 }
 
 .xray-layer {
@@ -1865,8 +1883,8 @@ button:focus-visible,
 .xray-box {
   position: absolute;
   box-sizing: border-box;
-  border: 1px solid rgba(56, 189, 248, 0.65);
-  background: rgba(56, 189, 248, 0.08);
+  border: 1px solid color-mix(in srgb, var(--cu-accent) 68%, transparent);
+  background: color-mix(in srgb, var(--cu-accent) 10%, transparent);
   border-radius: 3px;
   pointer-events: auto;
   cursor: crosshair;
@@ -1877,9 +1895,9 @@ button:focus-visible,
 
 .xray-box:hover,
 .xray-box:focus-visible {
-  border-color: #38bdf8;
-  background: rgba(56, 189, 248, 0.24);
-  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.55), 0 0 10px rgba(56, 189, 248, 0.35);
+  border-color: var(--cu-accent);
+  background: var(--cu-accent-hover);
+  box-shadow: 0 0 0 1px var(--cu-accent-border-strong), 0 0 10px var(--cu-accent-glow);
   outline: none;
 }
 
@@ -1895,9 +1913,9 @@ button:focus-visible,
   max-width: min(320px, calc(100% - 16px));
   padding: 3px 8px;
   border-radius: 6px;
-  background: rgba(15, 23, 42, 0.94);
-  border: 1px solid rgba(56, 189, 248, 0.62);
-  color: #e0f2fe;
+  background: color-mix(in srgb, var(--cu-bg) 94%, #000000);
+  border: 1px solid var(--cu-accent-border-strong);
+  color: var(--cu-text);
   font-family: var(--cu-mono);
   font-size: 10.5px;
   font-weight: 500;
@@ -1915,11 +1933,11 @@ button:focus-visible,
   z-index: 998;
   padding: 4px 10px;
   border-radius: 999px;
-  background: rgba(15, 23, 42, 0.86);
+  background: color-mix(in srgb, var(--cu-bg) 88%, #000000);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
-  border: 1px solid rgba(56, 189, 248, 0.42);
-  color: #e0f2fe;
+  border: 1px solid var(--cu-accent-border);
+  color: var(--cu-text);
   font-size: 11px;
   pointer-events: none;
 }
@@ -1942,9 +1960,9 @@ button:focus-visible,
   white-space: nowrap;
   padding: 6px 12px;
   border-radius: 999px;
-  background: rgba(15, 23, 42, 0.92);
-  border: 1px solid rgba(96, 165, 250, 0.45);
-  color: #f8fafc;
+  background: color-mix(in srgb, var(--cu-surface) 92%, var(--cu-bg));
+  border: 1px solid var(--cu-accent-border);
+  color: var(--cu-text);
   font-size: 11.5px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
   pointer-events: none;
@@ -1971,9 +1989,9 @@ button:focus-visible,
   height: 22px;
   padding: 0 9px;
   border-radius: 999px;
-  border: 1px solid rgba(96, 165, 250, 0.55);
-  background: rgba(96, 165, 250, 0.22);
-  color: #e0f2fe;
+  border: 1px solid var(--cu-accent-border-strong);
+  background: var(--cu-accent-hover);
+  color: var(--cu-text);
   font-size: 11px;
   font-weight: 560;
   cursor: pointer;
@@ -1983,8 +2001,8 @@ button:focus-visible,
 }
 
 .toast-action-btn:hover:not(:disabled) {
-  background: rgba(96, 165, 250, 0.38);
-  border-color: rgba(147, 197, 253, 0.85);
+  background: color-mix(in srgb, var(--cu-accent) 36%, transparent);
+  border-color: var(--cu-accent);
 }
 
 .toast-action-btn:disabled {

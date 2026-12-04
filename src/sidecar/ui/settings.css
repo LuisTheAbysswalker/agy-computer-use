@@ -3,21 +3,38 @@
 :root {
   --s-bg: var(--background, #111319);
   --s-card: var(--card, rgba(255, 255, 255, 0.04));
-  --s-card-hover: rgba(255, 255, 255, 0.075);
+  --s-card-hover: color-mix(in srgb, var(--foreground, #eef2f7) 6%, var(--s-card));
   --s-surface-subtle: var(--secondary, rgba(255, 255, 255, 0.06));
-  --s-well: rgba(0, 0, 0, 0.22);
-  --s-well-hover: rgba(0, 0, 0, 0.30);
-  --s-well-border: rgba(255, 255, 255, 0.075);
-  --s-border: var(--border, rgba(255, 255, 255, 0.1));
-  --s-border-strong: rgba(255, 255, 255, 0.17);
+  --s-well: color-mix(in srgb, var(--s-bg) 78%, #000000);
+  --s-well-hover: color-mix(in srgb, var(--s-well) 92%, var(--foreground, #eef2f7));
+  --s-border: var(--card-border, var(--border, rgba(255, 255, 255, 0.1)));
+  --s-well-border: color-mix(in srgb, var(--s-border) 82%, transparent);
+  --s-border-strong: color-mix(in srgb, var(--foreground, #eef2f7) 20%, transparent);
   --s-text: var(--foreground, #eef2f7);
   --s-muted: var(--muted-foreground, #8f9bb3);
-  --s-accent: #38bdf8;
-  --s-accent-soft: rgba(56, 189, 248, 0.14);
-  --s-accent-border: rgba(56, 189, 248, 0.42);
-  --s-live: #34d399;
-  --s-warn: #fbbf24;
-  --s-danger: #f87171;
+  --s-accent: var(--primary, #38bdf8);
+  --s-accent-fg: var(--primary-foreground, #0f172a);
+  --s-accent-soft: color-mix(in srgb, var(--s-accent) 16%, transparent);
+  --s-accent-hover: color-mix(in srgb, var(--s-accent) 26%, transparent);
+  --s-accent-border: color-mix(in srgb, var(--s-accent) 44%, transparent);
+  --s-accent-border-strong: color-mix(in srgb, var(--s-accent) 72%, transparent);
+  --s-accent-glow: color-mix(in srgb, var(--s-accent) 32%, transparent);
+  --s-live: var(--success, #34d399);
+  --s-live-soft: color-mix(in srgb, var(--s-live) 14%, transparent);
+  --s-live-subtle: color-mix(in srgb, var(--s-live) 7%, transparent);
+  --s-live-border: color-mix(in srgb, var(--s-live) 38%, transparent);
+  --s-live-border-strong: color-mix(in srgb, var(--s-live) 58%, transparent);
+  --s-live-glow: color-mix(in srgb, var(--s-live) 52%, transparent);
+  --s-warn: var(--warning, #fbbf24);
+  --s-warn-soft: color-mix(in srgb, var(--s-warn) 14%, transparent);
+  --s-warn-subtle: color-mix(in srgb, var(--s-warn) 8%, transparent);
+  --s-warn-border: color-mix(in srgb, var(--s-warn) 40%, transparent);
+  --s-warn-border-strong: color-mix(in srgb, var(--s-warn) 64%, transparent);
+  --s-danger: var(--error, var(--destructive, #f87171));
+  --s-danger-soft: color-mix(in srgb, var(--s-danger) 14%, transparent);
+  --s-danger-hover: color-mix(in srgb, var(--s-danger) 22%, transparent);
+  --s-danger-border: color-mix(in srgb, var(--s-danger) 42%, transparent);
+  --s-danger-border-strong: color-mix(in srgb, var(--s-danger) 65%, transparent);
   --s-inset: inset 0 1px 0 rgba(255, 255, 255, 0.04);
   --s-page-width: 880px;
   --s-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", Roboto, sans-serif;
@@ -27,18 +44,22 @@
 :root[data-theme="light"] {
   --s-bg: var(--background, #f6f8fb);
   --s-card: var(--card, #ffffff);
-  --s-card-hover: #f1f5f9;
-  --s-surface-subtle: rgba(15, 23, 42, 0.05);
-  --s-well: rgba(15, 23, 42, 0.032);
-  --s-well-hover: rgba(15, 23, 42, 0.06);
-  --s-well-border: rgba(15, 23, 42, 0.09);
-  --s-border: var(--border, rgba(15, 23, 42, 0.1));
-  --s-border-strong: rgba(15, 23, 42, 0.18);
+  --s-card-hover: color-mix(in srgb, var(--foreground, #0f172a) 4%, var(--s-card));
+  --s-surface-subtle: var(--secondary, rgba(15, 23, 42, 0.05));
+  --s-well: color-mix(in srgb, var(--foreground, #0f172a) 3.5%, var(--s-bg));
+  --s-well-hover: color-mix(in srgb, var(--foreground, #0f172a) 6.5%, var(--s-bg));
+  --s-border: var(--card-border, var(--border, rgba(15, 23, 42, 0.1)));
+  --s-well-border: color-mix(in srgb, var(--s-border) 90%, transparent);
+  --s-border-strong: color-mix(in srgb, var(--foreground, #0f172a) 18%, transparent);
   --s-text: var(--foreground, #0f172a);
   --s-muted: var(--muted-foreground, #64748b);
-  --s-accent: #0284c7;
-  --s-accent-soft: rgba(2, 132, 199, 0.1);
-  --s-accent-border: rgba(2, 132, 199, 0.35);
+  --s-accent: var(--primary, #0284c7);
+  --s-accent-fg: var(--primary-foreground, #ffffff);
+  --s-accent-soft: color-mix(in srgb, var(--s-accent) 12%, transparent);
+  --s-accent-hover: color-mix(in srgb, var(--s-accent) 20%, transparent);
+  --s-accent-border: color-mix(in srgb, var(--s-accent) 36%, transparent);
+  --s-accent-border-strong: color-mix(in srgb, var(--s-accent) 62%, transparent);
+  --s-accent-glow: color-mix(in srgb, var(--s-accent) 26%, transparent);
   --s-inset: inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
 
@@ -216,8 +237,8 @@ body {
   font-size: 11px;
   font-weight: 600;
   color: var(--s-live);
-  background: rgba(52, 211, 153, 0.12);
-  border: 1px solid rgba(52, 211, 153, 0.32);
+  background: var(--s-live-soft);
+  border: 1px solid var(--s-live-border);
 }
 
 .btn-icon {
@@ -298,15 +319,9 @@ body {
 }
 
 .btn-close-pill:hover {
-  background: rgba(248, 113, 113, 0.14);
-  border-color: rgba(248, 113, 113, 0.45);
-  color: #fecaca;
-}
-
-:root[data-theme="light"] .btn-close-pill:hover {
-  background: rgba(239, 68, 68, 0.1);
-  border-color: rgba(239, 68, 68, 0.4);
-  color: #b91c1c;
+  background: var(--s-danger-soft);
+  border-color: var(--s-danger-border);
+  color: var(--s-danger);
 }
 
 .btn-close-pill svg {
@@ -519,7 +534,7 @@ body {
 .status-dot.dot-ok {
   background: var(--s-live);
   opacity: 1;
-  box-shadow: 0 0 8px rgba(52, 211, 153, 0.5);
+  box-shadow: 0 0 8px var(--s-live-glow);
 }
 
 .status-dot.dot-warn {
@@ -560,13 +575,13 @@ body {
 .card-hero {
   border-color: var(--s-accent-border);
   background:
-    linear-gradient(135deg, rgba(56, 189, 248, 0.075) 0%, rgba(56, 189, 248, 0.01) 52%, transparent 100%),
+    linear-gradient(135deg, color-mix(in srgb, var(--s-accent) 9%, transparent) 0%, color-mix(in srgb, var(--s-accent) 1.5%, transparent) 52%, transparent 100%),
     var(--s-card);
 }
 
 :root[data-theme="light"] .card-hero {
   background:
-    linear-gradient(135deg, rgba(2, 132, 199, 0.06) 0%, rgba(2, 132, 199, 0.01) 55%, #ffffff 100%);
+    linear-gradient(135deg, color-mix(in srgb, var(--s-accent) 7%, transparent) 0%, color-mix(in srgb, var(--s-accent) 1%, transparent) 55%, var(--s-card) 100%);
 }
 
 .card-head {
@@ -607,8 +622,8 @@ body {
   font-weight: 650;
   font-family: var(--s-mono);
   color: var(--s-live);
-  background: rgba(52, 211, 153, 0.14);
-  border: 1px solid rgba(52, 211, 153, 0.35);
+  background: var(--s-live-soft);
+  border: 1px solid var(--s-live-border);
 }
 
 .pill-badge.off {
@@ -667,8 +682,8 @@ body {
   margin: 0 18px 14px;
   padding: 10px 12px;
   border-radius: 10px;
-  border: 1px solid var(--s-border);
-  background: rgba(0, 0, 0, 0.24);
+  border: 1px solid var(--s-well-border);
+  background: var(--s-well);
   color: var(--s-text);
   font-family: var(--s-mono);
   font-size: 11.5px;
@@ -680,11 +695,7 @@ body {
 }
 
 .doctor-output.warn {
-  border-color: rgba(251, 191, 36, 0.45);
-}
-
-:root[data-theme="light"] .doctor-output {
-  background: #f1f5f9;
+  border-color: var(--s-warn-border);
 }
 
 .row-info {
@@ -832,25 +843,25 @@ body {
 .btn-primary {
   border: 1px solid var(--s-accent-border);
   background: var(--s-accent-soft);
-  color: #7dd3fc;
+  color: var(--s-accent);
 }
 
-.btn-primary:hover {
-  background: rgba(56, 189, 248, 0.25);
-  border-color: rgba(56, 189, 248, 0.78);
-  color: #f0f9ff;
+.btn-primary:hover:not(:disabled) {
+  background: var(--s-accent-hover);
+  border-color: var(--s-accent-border-strong);
+  color: var(--s-text);
 }
 
 :root[data-theme="light"] .btn-primary {
-  background: #0284c7;
-  border-color: #0284c7;
-  color: #ffffff;
+  background: var(--s-accent);
+  border-color: var(--s-accent);
+  color: var(--s-accent-fg);
 }
 
-:root[data-theme="light"] .btn-primary:hover {
-  background: #0369a1;
-  border-color: #0369a1;
-  color: #ffffff;
+:root[data-theme="light"] .btn-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--s-accent) 88%, #000000);
+  border-color: color-mix(in srgb, var(--s-accent) 88%, #000000);
+  color: var(--s-accent-fg);
 }
 
 .btn-secondary {
@@ -881,46 +892,27 @@ body {
 }
 
 .btn-primary.pip-active {
-  border-color: rgba(52, 211, 153, 0.45);
-  background: rgba(52, 211, 153, 0.14);
+  border-color: var(--s-live-border);
+  background: var(--s-live-soft);
   color: var(--s-live);
 }
 
 .btn-primary.pip-active:hover {
-  background: rgba(52, 211, 153, 0.22);
-  border-color: rgba(52, 211, 153, 0.65);
-}
-
-:root[data-theme="light"] .btn-primary.pip-active {
-  border-color: rgba(5, 150, 105, 0.42);
-  background: rgba(16, 185, 129, 0.14);
-  color: #047857;
-}
-
-:root[data-theme="light"] .btn-primary.pip-active:hover {
-  border-color: rgba(5, 150, 105, 0.65);
-  background: rgba(16, 185, 129, 0.22);
-  color: #065f46;
+  background: color-mix(in srgb, var(--s-live) 22%, transparent);
+  border-color: var(--s-live-border-strong);
 }
 
 .btn-danger {
-  border: 1px solid rgba(248, 113, 113, 0.35);
-  background: rgba(248, 113, 113, 0.1);
+  border: 1px solid var(--s-danger-border);
+  background: var(--s-danger-soft);
   color: var(--s-danger);
 }
 
 .btn-danger:hover,
 .btn-danger.armed {
-  background: rgba(248, 113, 113, 0.22);
+  background: var(--s-danger-hover);
   border-color: var(--s-danger);
-  color: #fecaca;
-}
-
-:root[data-theme="light"] .btn-danger:hover,
-:root[data-theme="light"] .btn-danger.armed {
-  background: rgba(239, 68, 68, 0.14);
-  border-color: #dc2626;
-  color: #b91c1c;
+  color: color-mix(in srgb, var(--s-danger) 75%, var(--s-text));
 }
 
 .select-field,
@@ -928,8 +920,8 @@ body {
   height: 31px;
   padding: 0 10px;
   border-radius: 8px;
-  border: 1px solid var(--s-border);
-  background: rgba(0, 0, 0, 0.2);
+  border: 1px solid var(--s-well-border);
+  background: var(--s-well);
   color: var(--s-text);
   font-size: 12.5px;
   outline: none;
@@ -937,7 +929,8 @@ body {
 
 :root[data-theme="light"] .select-field,
 :root[data-theme="light"] .text-input {
-  background: #ffffff;
+  background: var(--s-card);
+  border-color: var(--s-border);
 }
 
 .select-field:focus,
@@ -1014,7 +1007,7 @@ body {
 
 .switch input:checked + .slider {
   background: var(--s-accent);
-  box-shadow: 0 0 10px rgba(56, 189, 248, 0.32);
+  box-shadow: 0 0 10px var(--s-accent-glow);
 }
 
 .switch input:checked + .slider::before {
@@ -1036,20 +1029,20 @@ body {
 
 .status-pill.ok {
   color: var(--s-live);
-  border-color: rgba(52, 211, 153, 0.38);
-  background: rgba(52, 211, 153, 0.12);
+  border-color: var(--s-live-border);
+  background: var(--s-live-soft);
 }
 
 .status-pill.warn {
   color: var(--s-warn);
-  border-color: rgba(251, 191, 36, 0.38);
-  background: rgba(251, 191, 36, 0.12);
+  border-color: var(--s-warn-border);
+  background: var(--s-warn-soft);
 }
 
 .status-pill.err {
   color: var(--s-danger);
-  border-color: rgba(248, 113, 113, 0.42);
-  background: rgba(248, 113, 113, 0.14);
+  border-color: var(--s-danger-border);
+  background: var(--s-danger-soft);
 }
 
 /* Segmented Profile Selector */
@@ -1118,7 +1111,7 @@ body {
 .budget-fill {
   height: 100%;
   border-radius: 9999px;
-  background: linear-gradient(90deg, #38bdf8, #34d399);
+  background: linear-gradient(90deg, var(--s-accent), var(--s-live));
   transition: width 0.25s ease;
 }
 
@@ -1213,13 +1206,13 @@ body {
 }
 
 .tool-card.enabled {
-  border-color: rgba(52, 211, 153, 0.3);
-  background: rgba(52, 211, 153, 0.055);
+  border-color: var(--s-live-border);
+  background: var(--s-live-subtle);
 }
 
 .tool-card.enabled:hover {
-  border-color: rgba(52, 211, 153, 0.48);
-  background: rgba(52, 211, 153, 0.085);
+  border-color: var(--s-live-border-strong);
+  background: var(--s-live-soft);
 }
 
 .tool-card.overridden {
@@ -1503,8 +1496,8 @@ body {
   font-size: 10px;
   font-weight: 600;
   color: var(--s-warn);
-  background: rgba(251, 191, 36, 0.14);
-  border: 1px solid rgba(251, 191, 36, 0.32);
+  background: var(--s-warn-soft);
+  border: 1px solid var(--s-warn-border);
   padding: 0 6px;
   border-radius: 6px;
 }
@@ -1551,23 +1544,17 @@ body {
   z-index: 60;
   padding: 8px 14px;
   border-radius: 9999px;
-  background: rgba(15, 23, 42, 0.94);
+  background: color-mix(in srgb, var(--s-card) 92%, var(--s-bg));
   border: 1px solid var(--s-accent-border);
-  color: #f8fafc;
+  color: var(--s-text);
   font-size: 12px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
 }
 
 .toast.error {
-  border-color: rgba(248, 113, 113, 0.65);
-  background: rgba(69, 10, 10, 0.95);
-  color: #fecaca;
-}
-
-:root[data-theme="light"] .toast.error {
-  border-color: rgba(220, 38, 38, 0.55);
-  background: #fef2f2;
-  color: #b91c1c;
+  border-color: var(--s-danger-border-strong);
+  background: color-mix(in srgb, var(--s-danger) 18%, var(--s-bg));
+  color: color-mix(in srgb, var(--s-danger) 72%, var(--s-text));
 }
 
 /* Section III #11: Driver Cockpit & Virtual Cursor Workshop */
@@ -1579,15 +1566,9 @@ body {
 }
 
 .btn-primary.armed {
-  border-color: rgba(251, 191, 36, 0.65);
-  background: rgba(251, 191, 36, 0.2);
+  border-color: var(--s-warn-border-strong);
+  background: var(--s-warn-soft);
   color: var(--s-warn);
-}
-
-:root[data-theme="light"] .btn-primary.armed {
-  border-color: #d97706;
-  background: #fef3c7;
-  color: #b45309;
 }
 
 .row-item.row-stack {
@@ -1611,8 +1592,8 @@ body {
 }
 
 .driver-banner-warn {
-  border-color: rgba(251, 191, 36, 0.38);
-  background: rgba(251, 191, 36, 0.08);
+  border-color: var(--s-warn-border);
+  background: var(--s-warn-subtle);
   color: var(--s-text);
 }
 
@@ -1729,14 +1710,14 @@ body {
 }
 
 .driver-check-pill.pass {
-  border-color: rgba(52, 211, 153, 0.34);
-  background: rgba(52, 211, 153, 0.08);
+  border-color: var(--s-live-border);
+  background: var(--s-live-subtle);
 }
 
 .driver-check-pill.pass .check-dot {
   background: var(--s-live);
   opacity: 1;
-  box-shadow: 0 0 7px rgba(52, 211, 153, 0.55);
+  box-shadow: 0 0 7px var(--s-live-glow);
 }
 
 .driver-check-pill.pass .check-state {
@@ -1744,8 +1725,8 @@ body {
 }
 
 .driver-check-pill.fail {
-  border-color: rgba(248, 113, 113, 0.42);
-  background: rgba(248, 113, 113, 0.1);
+  border-color: var(--s-danger-border);
+  background: var(--s-danger-soft);
 }
 
 .driver-check-pill.fail .check-dot {
@@ -1758,8 +1739,8 @@ body {
 }
 
 .driver-check-pill.skip {
-  border-color: rgba(251, 191, 36, 0.35);
-  background: rgba(251, 191, 36, 0.08);
+  border-color: var(--s-warn-border);
+  background: var(--s-warn-subtle);
 }
 
 .driver-check-pill.skip .check-dot {

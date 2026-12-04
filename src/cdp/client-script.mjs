@@ -1,7 +1,7 @@
 // Self-contained, namespaced DOM script injected into Antigravity's Hub renderer via CDP (`src/cdp/client-script.mjs`).
 // Zero React/router private-symbol monkey-patching — coexists cleanly with agy-powertools and host upgrades.
 
-export const HOST_SCRIPT_REV = 17;
+export const HOST_SCRIPT_REV = 18;
 
 // Monochrome Material-Symbols-style 16x16 desktop + pointer icon matching Antigravity's native sidebar aesthetic.
 const COMPACT_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true" style="flex-shrink:0"><path d="M340-140v-60h110v-80H180q-33 0-56.5-23.5T100-360v-380q0-33 23.5-56.5T180-820h600q33 0 56.5 23.5T860-740v380q0 33-23.5 56.5T780-280H510v80h110v60H340ZM180-340h600q8 0 14-6t6-14v-380q0-8-6-14t-14-6H180q-8 0-14 6t-6 14v380q0 8 6 14t14 6Zm210-310 215 112-86 24-28 86-101-222Z"/></svg>`;
@@ -168,7 +168,7 @@ export function buildHostClientScript({
     rev: HOST_SCRIPT_REV,
     port: Number(port),
     token: String(token || ''),
-    version: String(version || '0.3.22'),
+    version: String(version || '0.3.23'),
     pluginId: String(pluginId),
     sidecarId: String(sidecarId),
     displayName: String(displayName),
@@ -191,11 +191,13 @@ export function buildHostClientScript({
     const OVERLAY_ATTR = 'settings-overlay';
     const STYLE_ATTR = 'sidebar-style';
     const THEME_VARS = [
-      '--background', '--foreground', '--card', '--card-foreground',
-      '--popover', '--popover-foreground', '--primary', '--primary-foreground',
+      '--background', '--foreground', '--card', '--card-foreground', '--card-border',
+      '--popover', '--popover-foreground', '--primary', '--primary-foreground', '--cta-foreground',
       '--secondary', '--secondary-foreground', '--muted', '--muted-foreground',
-      '--accent', '--accent-foreground', '--destructive', '--border',
-      '--input', '--ring', '--sidebar', '--sidebar-foreground',
+      '--accent', '--accent-foreground', '--success', '--warning', '--error', '--destructive', '--link',
+      '--border', '--glass-border',
+      '--input', '--ring', '--sidebar', '--color-sidebar', '--sidebar-foreground',
+      '--sidebar-secondary', '--sidebar-muted',
       '--sidebar-accent', '--sidebar-accent-foreground', '--sidebar-border'
     ];
 
@@ -239,11 +241,14 @@ export function buildHostClientScript({
       }
       const cls = document.documentElement.className || '';
       const attrTheme = (document.documentElement.getAttribute('data-theme') || '').toLowerCase();
+      const colorScheme = String(rootStyle.colorScheme || '').trim().toLowerCase();
       let theme = 'dark';
       if (attrTheme === 'light' || attrTheme === 'dark') {
         theme = attrTheme;
       } else if (/\\blight\\b/i.test(cls) && !/\\bdark\\b/i.test(cls)) {
         theme = 'light';
+      } else if (colorScheme === 'light' || colorScheme === 'dark') {
+        theme = colorScheme;
       } else if (document.body) {
         const bg = getComputedStyle(document.body).backgroundColor || '';
         const m = bg.match(/rgba?\\(\\s*(\\d+)\\s*,\\s*(\\d+)\\s*,\\s*(\\d+)/i);
@@ -256,10 +261,19 @@ export function buildHostClientScript({
     }
 
     function pushThemeToIframe() {
-      if (!iframeEl || !iframeEl.contentWindow) return;
-      try {
-        iframeEl.contentWindow.postMessage({ type: 'theme-change', payload: detectThemePayload() }, '*');
-      } catch {}
+      const msg = { type: 'theme-change', payload: detectThemePayload() };
+      const targets = new Set();
+      if (iframeEl && iframeEl.contentWindow) targets.add(iframeEl.contentWindow);
+      document.querySelectorAll('iframe').forEach((f) => {
+        if (isOwnPluginFrameUrl(f.getAttribute('src')) && f.contentWindow) {
+          targets.add(f.contentWindow);
+        }
+      });
+      targets.forEach((win) => {
+        try {
+          win.postMessage(msg, '*');
+        } catch {}
+      });
     }
 
     function isZhLang(lang) {
@@ -963,6 +977,7 @@ export function buildHostClientScript({
       }
 
       if (isLivePaneIframeVisible()) {
+        pushThemeToIframe();
         pushLangToIframe();
         return { opened: true, via: 'already_active' };
       }
@@ -972,6 +987,7 @@ export function buildHostClientScript({
         existingTab.click();
         const visible = await waitForDom(() => isLivePaneIframeVisible(), 700);
         if (visible) {
+          pushThemeToIframe();
           pushLangToIframe();
           return { opened: true, via: 'existing_tab' };
         }
@@ -996,6 +1012,7 @@ export function buildHostClientScript({
           cuItem.click();
           const visible = await waitForDom(() => isLivePaneIframeVisible(), 900);
           if (visible) {
+            pushThemeToIframe();
             pushLangToIframe();
             return { opened: true, via: 'plugins_submenu' };
           }
@@ -1003,7 +1020,10 @@ export function buildHostClientScript({
       }
 
       const finalVisible = isLivePaneIframeVisible();
-      if (finalVisible) pushLangToIframe();
+      if (finalVisible) {
+        pushThemeToIframe();
+        pushLangToIframe();
+      }
       return { opened: finalVisible, via: 'panel_toggled' };
     }
 
@@ -1030,6 +1050,11 @@ export function buildHostClientScript({
         }
         closeSettings();
         void openAuxLivePane();
+      } else if (ev.data.type === 'agy-cu-request-theme') {
+        if (!isPluginIframeSource(ev.source)) return;
+        try {
+          ev.source.postMessage({ type: 'theme-change', payload: detectThemePayload() }, '*');
+        } catch {}
       } else if (ev.data.type === 'agy-cu-request-host-context') {
         if (!isPluginIframeSource(ev.source)) return;
         const convId = extractConversationId(location.pathname);
@@ -1077,7 +1102,7 @@ export function buildHostClientScript({
     }
 
     themeObserver = new MutationObserver(() => {
-      if (overlayOpen) pushThemeToIframe();
+      if (!disposed) pushThemeToIframe();
     });
     themeObserver.observe(document.documentElement, {
       attributes: true,
@@ -1099,6 +1124,7 @@ export function buildHostClientScript({
     }, 250);
 
     const mountedNow = ensureNavMounted();
+    pushThemeToIframe();
     pushLangToIframe();
     pushHostContextToIframes(true);
     if (prevWasOpen) {

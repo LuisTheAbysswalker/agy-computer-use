@@ -1670,8 +1670,11 @@ test('P1-3/P1-4/P2-4 Hardening: first-action SSE cursor fallback, host context s
   await flushMicrotasks();
   await flushMicrotasks();
 
-  // 1. P1-4: Aux Pane boot inside iframe posts agy-cu-request-host-context to parent
-  assert.deepEqual(postedToParent.map((m) => ({ ...m })), [{ type: 'agy-cu-request-host-context' }]);
+  // 1. P1-4: Aux Pane boot inside iframe posts agy-cu-request-host-context + agy-cu-request-theme to parent
+  assert.deepEqual(postedToParent.map((m) => ({ ...m })), [
+    { type: 'agy-cu-request-host-context' },
+    { type: 'agy-cu-request-theme' },
+  ]);
   assert.equal(aux.esInstances.length, 1);
   assert.equal(aux.esInstances[0].url, '/api/events?token=admin-tok&conversationId=conv-1');
 

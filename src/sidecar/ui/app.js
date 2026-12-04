@@ -2983,6 +2983,15 @@
     }
   }
 
+  function requestHostTheme() {
+    if (IS_VIEWER || !window.parent || window.parent === window) return;
+    try {
+      window.parent.postMessage({ type: 'agy-cu-request-theme' }, '*');
+    } catch {
+      // Ignore cross-frame messaging errors.
+    }
+  }
+
   function wireEvents() {
     if (el.stageWrap) {
       el.stageWrap.addEventListener('click', (ev) => {
@@ -3415,6 +3424,7 @@
           connectEventSource();
         }
         requestHostContext();
+        requestHostTheme();
         if (!state.paused && (IS_VIEWER || state.previewOpen)) {
           scheduleNextFrame(20);
         }
@@ -3534,6 +3544,7 @@
   });
   wireEvents();
   requestHostContext();
+  requestHostTheme();
   loadUserSettings({ initial: true })
     .then(() => (unloaded ? null : pollState({ force: true })))
     .then(() => {

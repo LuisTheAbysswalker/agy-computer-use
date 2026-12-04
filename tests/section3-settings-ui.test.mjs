@@ -1433,3 +1433,29 @@ test('Settings UX behavior: auto-collapses permissions when 3/3 ready, non-block
   assert.equal(doc.getElementById('tab-preview').classList.contains('hidden'), false, 'Cmd+2 must switch to preview tab');
   assert.equal(doc.getElementById('tab-overview').classList.contains('hidden'), true);
 });
+
+test('v0.3.23 host theme alignment: Settings & Aux Pane CSS inherit Antigravity --primary/--card-border/--success/--warning/--error without hardcoded blue overrides', () => {
+  const settingsCss = readUi('settings.css');
+  const stylesCss = readUi('styles.css');
+
+  // Settings CSS must bind primary accent, foreground, borders, and semantic tones to host variables
+  assert.match(settingsCss, /--s-accent:\s*var\(--primary,/);
+  assert.match(settingsCss, /--s-accent-fg:\s*var\(--primary-foreground,/);
+  assert.match(settingsCss, /--s-border:\s*var\(--card-border,\s*var\(--border,/);
+  assert.match(settingsCss, /--s-live:\s*var\(--success,/);
+  assert.match(settingsCss, /--s-warn:\s*var\(--warning,/);
+  assert.match(settingsCss, /--s-danger:\s*var\(--error,\s*var\(--destructive,/);
+
+  // Aux Pane / Viewer CSS must match the exact same Antigravity host token inheritance
+  assert.match(stylesCss, /--cu-accent:\s*var\(--primary,/);
+  assert.match(stylesCss, /--cu-accent-fg:\s*var\(--primary-foreground,/);
+  assert.match(stylesCss, /--cu-border:\s*var\(--card-border,\s*var\(--border,/);
+  assert.match(stylesCss, /--cu-live:\s*var\(--success,/);
+  assert.match(stylesCss, /--cu-warn:\s*var\(--warning,/);
+  assert.match(stylesCss, /--cu-danger:\s*var\(--error,\s*var\(--destructive,/);
+
+  // Strip :root fallback declarations and ensure zero hardcoded cyan/sky-blue overrides leak into Settings components
+  const settingsWithoutRoot = settingsCss.replace(/:root(?:\[data-theme="light"\])?\s*\{[\s\S]*?\}/g, '');
+  assert.doesNotMatch(settingsWithoutRoot, /#38bdf8|#0284c7|#7dd3fc|#0369a1|rgba\(56,\s*189,\s*248/i);
+  assert.doesNotMatch(settingsWithoutRoot, /rgba\(52,\s*211,\s*153|rgba\(251,\s*191,\s*36|rgba\(248,\s*113,\s*113/i);
+});
