@@ -580,3 +580,118 @@ html:not(.native-host) .pip-resize-grip:hover,
   height: 12px;
   pointer-events: none;
 }
+
+/* Non-interactive virtual AI agent cursor overlay */
+.pip-agent-cursor-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.pip-agent-trail {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  opacity: 0;
+  transition: opacity 0.28s ease;
+}
+
+.pip-agent-trail.visible {
+  opacity: 1;
+}
+
+.pip-agent-trail-line {
+  stroke: rgba(56, 189, 248, 0.72);
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-dasharray: 4 3;
+  filter: drop-shadow(0 0 4px rgba(56, 189, 248, 0.55));
+}
+
+.pip-agent-cursor {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 18px;
+  height: 18px;
+  margin-left: -3px;
+  margin-top: -2.4px;
+  opacity: 0;
+  transform: translate3d(-40px, -40px, 0) scale(1);
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.24s ease;
+  will-change: transform, opacity;
+  filter: drop-shadow(0 2px 5px rgba(56, 189, 248, 0.55)) drop-shadow(0 1px 2px rgba(0, 0, 0, 0.55));
+}
+
+.pip-agent-cursor.instant {
+  transition: opacity 0.2s ease;
+}
+
+.pip-agent-cursor.visible {
+  opacity: 1;
+}
+
+.pip-agent-cursor svg {
+  width: 18px;
+  height: 18px;
+  display: block;
+  transform-origin: 3px 2.4px;
+  transition: transform 0.11s ease;
+}
+
+.pip-agent-cursor.clicking svg {
+  transform: scale(0.82);
+}
+
+.pip-agent-ripple {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 28px;
+  height: 28px;
+  margin-left: -14px;
+  margin-top: -14px;
+  border-radius: 50%;
+  border: 2px solid rgba(56, 189, 248, 0.92);
+  background: rgba(56, 189, 248, 0.18);
+  opacity: 0;
+  transform: translate3d(-40px, -40px, 0) scale(0.25);
+  pointer-events: none;
+}
+
+.pip-agent-ripple.right {
+  border-color: rgba(167, 139, 250, 0.95);
+  background: rgba(167, 139, 250, 0.2);
+}
+
+.pip-agent-ripple.soft {
+  border-color: rgba(125, 211, 252, 0.72);
+  background: rgba(125, 211, 252, 0.12);
+}
+
+.pip-agent-ripple.active {
+  animation: agentRipple 0.48s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.pip-agent-ripple.double.active {
+  box-shadow: 0 0 0 4px rgba(56, 189, 248, 0.32);
+  animation: agentRipple 0.56s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes agentRipple {
+  0% {
+    opacity: 0.95;
+    transform: translate3d(var(--rx, 0px), var(--ry, 0px), 0) scale(0.24);
+  }
+  70% {
+    opacity: 0.5;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--rx, 0px), var(--ry, 0px), 0) scale(1.45);
+  }
+}

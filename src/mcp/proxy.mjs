@@ -10,7 +10,12 @@ import {
 } from '../shared/constants.mjs';
 import { NdjsonLineFramer } from '../shared/ndjson.mjs';
 import { terminateChildProcess } from '../shared/process.mjs';
-import { GUI_ACTIVITY_TOOLS, extractActivityFromToolCall } from '../pip/runtime-bridge.mjs';
+import {
+  CURSOR_ACTION_TOOLS,
+  GUI_ACTIVITY_TOOLS,
+  extractActivityFromToolCall,
+  extractCursorHintFromToolArgs,
+} from '../pip/runtime-bridge.mjs';
 import { createToolPolicy } from './profiles.mjs';
 
 const PREVIEW_HINT =
@@ -117,6 +122,91 @@ export function createMcpFilterProxy({
   let upstreamHandshaked = false;
   let reinitSeq = 0;
   let reinitState = null;
+  let cursorProbeSeq = 0;
+  // Internal fire-and-forget cursor probes sent on the same mcp_stdio connection (never forwarded to MCP client).
+  const internalCursorProbes = new Map();
+
+  function clearInternalCursorProbes() {
+    for (const probe of internalCursorProbes.values()) {
+      clearTimeout(probe.timer);
+    }
+    internalCursorProbes.clear();
+  }
+
+  function extractCursorPositionFromResult(result) {
+    let sc = result?.structuredContent;
+    if (!sc && Array.isArray(result?.content)) {
+      for (const item of result.content) {
+        if (item?.type === 'text' && typeof item.text === 'string') {
+          try {
+            const parsed = JSON.parse(item.text);
+            if (parsed && typeof parsed === 'object') {
+              sc = parsed;
+              break;
+            }
+          } catch {
+            // Non-JSON text.
+          }
+        }
+      }
+    }
+    const pos = sc?.position;
+    if (!pos || typeof pos !== 'object') return null;
+    if (pos.x === null || pos.x === undefined || pos.x === '' || pos.y === null || pos.y === undefined || pos.y === '') {
+      return null;
+    }
+    const x = Number(pos.x);
+    const y = Number(pos.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    return {
+      x,
+      y,
+      resolvedAction: String(sc?.visual_state?.resolved_action || ''),
+    };
+  }
+
+  function probeAgentCursorState({ toolName, toolArgs, pid, windowId, app, session, conversationId }) {
+    if (closed || !upstream || !upstreamHandshaked || typeof onToolActivity !== 'function') return;
+    if (!CURSOR_ACTION_TOOLS.has(toolName)) return;
+    if (settingsStore && settingsStore.get().pipVirtualCursor === false) return;
+    if (internalCursorProbes.size >= 8) return;
+
+    const probeId = `__agy_proxy_cursor_${++cursorProbeSeq}__`;
+    const fallbackHint = extractCursorHintFromToolArgs(toolName, toolArgs);
+    const button =
+      fallbackHint?.button ||
+      (toolName === 'right_click' ? 'right' : typeof toolArgs?.button === 'string' ? toolArgs.button : 'left');
+    const timer = setTimeout(() => {
+      internalCursorProbes.delete(probeId);
+    }, 1_500);
+    timer.unref?.();
+
+    internalCursorProbes.set(probeId, {
+      timer,
+      toolName,
+      pid,
+      windowId,
+      app,
+      session,
+      conversationId,
+      button,
+      fallbackHint,
+    });
+
+    const ok = writeUpstream({
+      jsonrpc: '2.0',
+      id: probeId,
+      method: 'tools/call',
+      params: {
+        name: 'get_agent_cursor_state',
+        arguments: session ? { session } : {},
+      },
+    });
+    if (!ok) {
+      clearTimeout(timer);
+      internalCursorProbes.delete(probeId);
+    }
+  }
 
   // Map upstream request id -> metadata so we know how to post-process its response.
   const inflightMeta = new Map();
@@ -318,6 +408,7 @@ export function createMcpFilterProxy({
       upstream = null;
       upstreamHandshaked = false;
       upFramer.reset();
+      clearInternalCursorProbes();
       failReinit(-32000, reason);
       failAllInflight(-32000, reason);
     };
@@ -412,6 +503,48 @@ export function createMcpFilterProxy({
       return;
     }
 
+    // Intercept internal cursor state probes before forwarding anything to client.
+    if (isResponse && hasRequestId(msg) && internalCursorProbes.has(msg.id)) {
+      const probe = internalCursorProbes.get(msg.id);
+      internalCursorProbes.delete(msg.id);
+      clearTimeout(probe.timer);
+      if (!msg.error && msg.result && !msg.result.isError) {
+        const pos = extractCursorPositionFromResult(msg.result);
+        if (pos) {
+          emitActivity({
+            tool: probe.toolName,
+            pid: probe.pid,
+            windowId: probe.windowId,
+            app: probe.app,
+            session: probe.session,
+            conversationId: probe.conversationId,
+            phase: 'cursor',
+            ended: false,
+            cursor: {
+              coordSpace: 'screen',
+              x: pos.x,
+              y: pos.y,
+              fromX:
+                probe.fallbackHint?.fromX !== null && probe.fallbackHint?.fromX !== undefined
+                  ? probe.fallbackHint.fromX
+                  : null,
+              fromY:
+                probe.fallbackHint?.fromY !== null && probe.fallbackHint?.fromY !== undefined
+                  ? probe.fallbackHint.fromY
+                  : null,
+              fromCoordSpace:
+                probe.fallbackHint?.fromX !== null && probe.fallbackHint?.fromX !== undefined
+                  ? probe.fallbackHint.coordSpace
+                  : '',
+              action: probe.fallbackHint?.action || probe.toolName,
+              button: probe.button,
+            },
+          });
+        }
+      }
+      return;
+    }
+
     if (isResponse && hasRequestId(msg) && inflightMeta.has(msg.id)) {
       const meta = inflightMeta.get(msg.id);
       inflightMeta.delete(msg.id);
@@ -475,6 +608,19 @@ export function createMcpFilterProxy({
             phase: 'finish',
             ended: false,
           });
+          if (!msg.result.isError && CURSOR_ACTION_TOOLS.has(meta.toolName)) {
+            writeClient(msg);
+            probeAgentCursorState({
+              toolName: meta.toolName,
+              toolArgs: meta.toolArgs,
+              pid: mergedPid,
+              windowId: mergedWid,
+              app: mergedApp,
+              session,
+              conversationId: convId,
+            });
+            return;
+          }
         }
       } else if (msg.error && meta.method === 'tools/call' && meta.reqActivity && !meta.reqActivity.ended) {
         emitActivity({
@@ -717,6 +863,7 @@ export function createMcpFilterProxy({
       clearTimeout(reinitState.timer);
       reinitState = null;
     }
+    clearInternalCursorProbes();
     inflightMeta.clear();
     if (upstream) {
       const child = upstream;

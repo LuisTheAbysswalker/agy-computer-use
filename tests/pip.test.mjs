@@ -12,6 +12,7 @@ import { computePipDimensions, createPipManager, matchWindowByTarget } from '../
 import {
   clearRuntimeEndpoint,
   extractActivityFromToolCall,
+  extractCursorHintFromToolArgs,
   extractSnapshotIdFromToken,
   notifySidecarActivity,
   readRuntimeEndpoint,
@@ -19,7 +20,7 @@ import {
 } from '../src/pip/runtime-bridge.mjs';
 import { resolveCallerConversationFromTranscripts } from '../src/pip/transcript-attribution.mjs';
 import { PLUGIN_VERSION } from '../src/shared/constants.mjs';
-import { createSettingsStore } from '../src/shared/settings.mjs';
+import { DEFAULT_SETTINGS, createSettingsStore } from '../src/shared/settings.mjs';
 import { createLivePaneServer } from '../src/sidecar/server.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -1457,6 +1458,12 @@ test('macos-pip.swift guards resize mutations behind throttle gate and resets pa
     swiftSrc.includes('hoverExitWatchdog') && swiftSrc.includes('handlePointerExitedPanel()'),
     'PipController must run a hover-only mouseLocation watchdog to recover from dropped NSTrackingArea.mouseExited events',
   );
+  assert.ok(
+    swiftSrc.includes('case "cursor":') &&
+      swiftSrc.includes('window.__agyPipCursor') &&
+      swiftSrc.includes('virtualCursorEnabled'),
+    'PipController must forward cmd:cursor events to __agyPipCursor and sync virtualCursorEnabled state',
+  );
 });
 
 function createPipJsSandbox({
@@ -1466,6 +1473,7 @@ function createPipJsSandbox({
   nativeHost = null,
   createImageBitmapImpl = null,
   createElementImpl = null,
+  requestAnimationFrameImpl = null,
 } = {}) {
   const elements = new Map();
   const makeClassList = () => {
@@ -1497,11 +1505,25 @@ function createPipJsSandbox({
   };
   const makeEl = (id) => {
     const listeners = new Map();
+    const styleProps = {};
+    const attrs = {};
     const obj = {
       id,
       className: '',
       classList: makeClassList(),
       dataset: {},
+      style: {
+        transform: '',
+        props: styleProps,
+        setProperty(k, v) {
+          styleProps[k] = v;
+        },
+      },
+      attrs,
+      setAttribute(k, v) {
+        attrs[k] = String(v);
+      },
+      offsetWidth: 28,
       textContent: '',
       innerHTML: '',
       width: 0,
@@ -1527,6 +1549,11 @@ function createPipJsSandbox({
     'pip-shell',
     'pip-viewport',
     'pip-canvas',
+    'pip-agent-cursor-layer',
+    'pip-agent-cursor',
+    'pip-agent-ripple',
+    'pip-agent-trail',
+    'pip-agent-trail-line',
     'pip-empty',
     'pip-empty-text',
     'pip-status-chip',
@@ -1581,7 +1608,7 @@ function createPipJsSandbox({
     },
     setInterval: () => ({ cleared: false }),
     clearInterval: () => {},
-    requestAnimationFrame: () => 0,
+    requestAnimationFrame: requestAnimationFrameImpl || (() => 0),
     Element: function Element() {},
     ClipboardItem: function ClipboardItem(items) {
       this.items = items;
@@ -1926,4 +1953,344 @@ test('pip.js synchronizes paused state across hide/re-show and falls back cleanl
   assert.ok(peekTimer, 'action switch must schedule a 2600ms auto-collapse timer');
   peekTimer.fn();
   assert.equal(elPeek.get('pip-status-chip').classList.contains('is-peeking'), false);
+});
+
+test('pipVirtualCursor defaults to true, persists toggle, and MCP proxy probes get_agent_cursor_state without client leak', async () => {
+  const dir = makeTempDir();
+  try {
+    assert.equal(DEFAULT_SETTINGS.pipVirtualCursor, true);
+    const settingsStore = createSettingsStore({ filePath: join(dir, 'settings.json') });
+    assert.equal(settingsStore.get().pipVirtualCursor, true);
+
+    // Hint extraction guards: ignore from_zoom & null/empty coords, preserve desktop drag coords
+    assert.equal(extractCursorHintFromToolArgs('click', { x: 100, y: 120, from_zoom: true }), null);
+    assert.equal(extractCursorHintFromToolArgs('click', { x: null, y: '' }), null);
+    assert.deepEqual(
+      extractCursorHintFromToolArgs('drag', {
+        scope: 'desktop',
+        from_x: 410,
+        from_y: 420,
+        to_x: 510,
+        to_y: 520,
+      }),
+      {
+        coordSpace: 'screen',
+        x: 510,
+        y: 520,
+        fromX: 410,
+        fromY: 420,
+        action: 'drag',
+        button: 'left',
+      },
+    );
+
+    const clientIn = new PassThrough();
+    const clientOut = new PassThrough();
+    const upIn = new PassThrough();
+    const upOut = new PassThrough();
+    const fakeChild = new EventEmitter();
+    fakeChild.stdin = upIn;
+    fakeChild.stdout = upOut;
+    fakeChild.stderr = new PassThrough();
+    fakeChild.kill = () => true;
+
+    const clientMsgs = [];
+    clientOut.on('data', (chunk) => {
+      for (const line of chunk.toString('utf8').split('\n')) {
+        if (line.trim()) clientMsgs.push(JSON.parse(line));
+      }
+    });
+
+    const upstreamTools = [];
+    upIn.on('data', (chunk) => {
+      for (const line of chunk.toString('utf8').split('\n')) {
+        if (!line.trim()) continue;
+        const msg = JSON.parse(line);
+        if (msg.method === 'initialize') {
+          upOut.write(
+            `${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2024-11-05', capabilities: {}, instructions: '' } })}\n`,
+          );
+        } else if (msg.method === 'tools/call') {
+          upstreamTools.push({ id: msg.id, name: msg.params?.name, args: msg.params?.arguments });
+          if (msg.params?.name === 'get_window_state') {
+            upOut.write(
+              `${JSON.stringify({
+                jsonrpc: '2.0',
+                id: msg.id,
+                result: {
+                  content: [{ type: 'text', text: '{}' }],
+                  structuredContent: { pid: 86188, window_id: 87453, app_name: 'Calculator', snapshot_id: 's0000001a' },
+                },
+              })}\n`,
+            );
+          } else if (msg.params?.name === 'click') {
+            upOut.write(
+              `${JSON.stringify({
+                jsonrpc: '2.0',
+                id: msg.id,
+                result: { content: [{ type: 'text', text: '{"ok":true}' }], structuredContent: { ok: true } },
+              })}\n`,
+            );
+          } else if (msg.params?.name === 'get_agent_cursor_state') {
+            upOut.write(
+              `${JSON.stringify({
+                jsonrpc: '2.0',
+                id: msg.id,
+                result: {
+                  content: [{ type: 'text', text: '{}' }],
+                  structuredContent: {
+                    position: { x: 405, y: 583 },
+                    visual_state: { resolved_action: 'click' },
+                  },
+                },
+              })}\n`,
+            );
+          }
+        }
+      }
+    });
+
+    const activities = [];
+    const proxy = createMcpFilterProxy({
+      profile: 'desktop',
+      binaryPath: '/fake/cua-driver',
+      spawnFn: () => fakeChild,
+      inStream: clientIn,
+      outStream: clientOut,
+      errStream: new PassThrough(),
+      settingsStore,
+      onToolActivity: (ev) => activities.push(ev),
+    });
+
+    clientIn.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })}\n`);
+    clientIn.write(
+      `${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'get_window_state', arguments: { pid: 86188, session: 'calc-v' } } })}\n`,
+    );
+    await new Promise((r) => setTimeout(r, 25));
+
+    // AX element_token click -> proxy finishes click, forwards client response, then internally probes get_agent_cursor_state
+    clientIn.write(
+      `${JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'click', arguments: { element_token: 's0000001a:7', session: 'calc-v' } } })}\n`,
+    );
+    await new Promise((r) => setTimeout(r, 40));
+
+    assert.deepEqual(
+      clientMsgs.map((m) => m.id),
+      [1, 2, 3],
+      'Internal get_agent_cursor_state probe response must never leak to MCP client',
+    );
+    const cursorEvents = activities.filter((a) => a.phase === 'cursor');
+    assert.equal(cursorEvents.length, 1);
+    assert.equal(cursorEvents[0].tool, 'click');
+    assert.equal(cursorEvents[0].pid, 86188);
+    assert.equal(cursorEvents[0].windowId, 87453);
+    assert.deepEqual(cursorEvents[0].cursor, {
+      coordSpace: 'screen',
+      x: 405,
+      y: 583,
+      fromX: null,
+      fromY: null,
+      fromCoordSpace: '',
+      action: 'click',
+      button: 'left',
+    });
+
+    // Disabling pipVirtualCursor stops internal cursor probing completely
+    settingsStore.update({ pipVirtualCursor: false });
+    assert.equal(settingsStore.get().pipVirtualCursor, false);
+    const probesBefore = upstreamTools.filter((t) => t.name === 'get_agent_cursor_state').length;
+    clientIn.write(
+      `${JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'click', arguments: { element_token: 's0000001a:8', session: 'calc-v' } } })}\n`,
+    );
+    await new Promise((r) => setTimeout(r, 35));
+    assert.equal(
+      upstreamTools.filter((t) => t.name === 'get_agent_cursor_state').length,
+      probesBefore,
+      'Must skip get_agent_cursor_state probe when pipVirtualCursor is disabled',
+    );
+
+    proxy.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('createPipManager normalizes screen/window cursor coordinates, pushes cmd:cursor without polluting activityLog, and respects toggle', async () => {
+  const dir = makeTempDir();
+  try {
+    const settingsStore = createSettingsStore({ filePath: join(dir, 'settings.json') });
+    const { proc, sent } = createFakePipChild();
+    const fakeDiscovery = {
+      invalidate() {},
+      async getSnapshot() {
+        return {
+          windows: [
+            {
+              pid: 86188,
+              windowId: 87453,
+              appName: 'Calculator',
+              title: 'Calculator',
+              bounds: { x: 371, y: 372, width: 230, height: 408 },
+              isOnScreen: true,
+            },
+          ],
+        };
+      },
+    };
+    const mgr = createPipManager({
+      getServerInfo: () => ({ origin: 'http://127.0.0.1:55555', port: 55555, adminToken: 'adm' }),
+      settingsStore,
+      discovery: fakeDiscovery,
+      platform: 'darwin',
+      ensureBinary: () => ({ available: true, binaryPath: '/fake/agy-pip-helper' }),
+      spawnFn: () => proc,
+    });
+
+    await mgr.reportActivity({ tool: 'click', pid: 86188, windowId: 87453, app: 'Calculator', session: 'c1', phase: 'start' });
+    await mgr.reportActivity({ tool: 'click', pid: 86188, windowId: 87453, app: 'Calculator', session: 'c1', phase: 'finish' });
+    assert.equal(mgr.getActivityLog().length, 1);
+    assert.equal(mgr.getStatus().inflightCount, 0);
+    assert.equal(sent[0].virtualCursor, true);
+
+    // Exact center of bounds { x: 371, y: 372, width: 230, height: 408 } is (486, 576) -> (0.5, 0.5)
+    const curRes = await mgr.reportActivity({
+      tool: 'click',
+      pid: 86188,
+      windowId: 87453,
+      app: 'Calculator',
+      session: 'c1',
+      phase: 'cursor',
+      cursor: { coordSpace: 'screen', x: 486, y: 576, action: 'click', button: 'left' },
+    });
+    assert.equal(curRes.cursorUpdated, true);
+    assert.equal(mgr.getActivityLog().length, 1, 'phase:cursor must not add duplicate rows to activityLog');
+    assert.equal(mgr.getStatus().inflightCount, 0, 'phase:cursor must not mutate inflightCount');
+    const cursorCmd = sent.at(-1);
+    assert.equal(cursorCmd.cmd, 'cursor');
+    assert.equal(cursorCmd.nx, 0.5);
+    assert.equal(cursorCmd.ny, 0.5);
+    assert.equal(cursorCmd.sourceWidth, 230);
+    assert.equal(cursorCmd.sourceHeight, 408);
+    assert.equal(mgr.getStatus().cursor.nx, 0.5);
+    assert.deepEqual(mgr.getStatus().activeTargetBounds, { width: 230, height: 408 });
+
+    // Out-of-window screen coordinates are rejected cleanly without emitting a helper command
+    const countBeforeOob = sent.length;
+    const oobRes = await mgr.reportActivity({
+      tool: 'click',
+      pid: 86188,
+      windowId: 87453,
+      session: 'c1',
+      phase: 'cursor',
+      cursor: { coordSpace: 'screen', x: 9999, y: 9999, action: 'click' },
+    });
+    assert.equal(oobRes.cursorUpdated, false);
+    assert.equal(sent.length, countBeforeOob);
+
+    // Turning off pipVirtualCursor syncs config to Swift, clears status.cursor, and short-circuits cursor updates
+    settingsStore.update({ pipVirtualCursor: false });
+    assert.equal(mgr.syncConfig(), true);
+    assert.equal(sent.at(-1).cmd, 'config');
+    assert.equal(sent.at(-1).virtualCursor, false);
+    assert.equal(mgr.getStatus().virtualCursorEnabled, false);
+    assert.equal(mgr.getStatus().cursor, null);
+
+    const countBeforeDisabled = sent.length;
+    const disRes = await mgr.reportActivity({
+      tool: 'click',
+      pid: 86188,
+      windowId: 87453,
+      session: 'c1',
+      phase: 'cursor',
+      cursor: { coordSpace: 'screen', x: 486, y: 576, action: 'click' },
+    });
+    assert.equal(disRes.cursorUpdated, false);
+    assert.equal(disRes.reason, 'virtual_cursor_disabled');
+    assert.equal(sent.length, countBeforeDisabled);
+
+    mgr.destroy();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('pip.js renders virtual cursor with resizeAspect mapping, drag trail, click ripples, 3.8s fade, and toggle-off hide', async () => {
+  const rafQueue = [];
+  const { sandbox: sb, elements: el, timers } = createPipJsSandbox({
+    platform: 'darwin',
+    requestAnimationFrameImpl: (cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    },
+    fetchImpl: async (url) => {
+      if (String(url).includes('/api/settings')) return { ok: true, status: 200, json: async () => ({ ok: true, settings: { pipVirtualCursor: true } }) };
+      return { ok: true, status: 200, json: async () => ({ ok: true, pip: {}, windows: [] }) };
+    },
+  });
+
+  // Portrait source (230x408) letterboxed inside 276x184 viewport:
+  // vw = 184 * (230/408) = 103.725..., vx = (276 - vw)/2 = 86.137...; center (0.5, 0.5) -> (138, 92)
+  sb.__agyPipCursor({
+    seq: 1,
+    nx: 0.5,
+    ny: 0.5,
+    action: 'click',
+    button: 'left',
+    sourceWidth: 230,
+    sourceHeight: 408,
+    ts: Date.now(),
+  });
+  assert.equal(el.get('pip-agent-cursor').classList.contains('visible'), true);
+  assert.equal(el.get('pip-agent-cursor').classList.contains('clicking'), true);
+  assert.equal(el.get('pip-agent-cursor').style.transform, 'translate3d(138px, 92px, 0)');
+  assert.equal(el.get('pip-agent-ripple').classList.contains('active'), true);
+  assert.equal(el.get('pip-agent-ripple').style.props['--rx'], '138px');
+  assert.equal(el.get('pip-agent-ripple').style.props['--ry'], '92px');
+
+  // 3.8s idle auto-fade timer hides cursor cleanly
+  const fadeTimer = timers.find((t) => !t.cleared && t.ms === 3800);
+  assert.ok(fadeTimer, 'must schedule 3800ms idle fade timer');
+  fadeTimer.fn();
+  assert.equal(el.get('pip-agent-cursor').classList.contains('visible'), false);
+  assert.equal(el.get('pip-agent-cursor').classList.contains('clicking'), false);
+
+  // Right-click & double-click ripple variants
+  sb.__agyPipCursor({ seq: 2, nx: 0.25, ny: 0.25, action: 'right_click', button: 'right', sourceWidth: 230, sourceHeight: 408, ts: Date.now() });
+  assert.equal(el.get('pip-agent-ripple').classList.contains('right'), true);
+  sb.__agyPipCursor({ seq: 3, nx: 0.75, ny: 0.25, action: 'double_click', button: 'left', sourceWidth: 230, sourceHeight: 408, ts: Date.now() });
+  assert.equal(el.get('pip-agent-ripple').classList.contains('double'), true);
+  sb.__agyPipCursor({ seq: 4, nx: 0.5, ny: 0.75, action: 'scroll', button: 'left', sourceWidth: 230, sourceHeight: 408, ts: Date.now() });
+  assert.equal(el.get('pip-agent-ripple').classList.contains('soft'), true);
+
+  // Drag gesture draws dashed trail from start -> end and animates cursor on RAF
+  rafQueue.length = 0;
+  sb.__agyPipCursor({
+    seq: 5,
+    nx: 0.8,
+    ny: 0.8,
+    fromNx: 0.2,
+    fromNy: 0.2,
+    action: 'drag',
+    button: 'left',
+    sourceWidth: 230,
+    sourceHeight: 408,
+    ts: Date.now(),
+  });
+  assert.equal(el.get('pip-agent-trail').classList.contains('visible'), true);
+  assert.ok(Number(el.get('pip-agent-trail-line').attrs.x2) > Number(el.get('pip-agent-trail-line').attrs.x1));
+  assert.ok(Number(el.get('pip-agent-trail-line').attrs.y2) > Number(el.get('pip-agent-trail-line').attrs.y1));
+  assert.ok(rafQueue.length >= 1, 'drag should glide cursor to target on requestAnimationFrame');
+  rafQueue.shift()();
+  assert.equal(el.get('pip-agent-cursor').classList.contains('instant'), false);
+  const trailFade = timers.find((t) => !t.cleared && t.ms === 900);
+  assert.ok(trailFade);
+  trailFade.fn();
+  assert.equal(el.get('pip-agent-trail').classList.contains('visible'), false);
+
+  // Disabling virtualCursor via __agyPipSync immediately hides cursor and suppresses new events
+  sb.__agyPipSync({ virtualCursor: false });
+  assert.equal(el.get('pip-agent-cursor').classList.contains('visible'), false);
+  assert.equal(el.get('pip-agent-ripple').classList.contains('active'), false);
+  sb.__agyPipCursor({ seq: 6, nx: 0.5, ny: 0.5, action: 'click', sourceWidth: 230, sourceHeight: 408, ts: Date.now() });
+  assert.equal(el.get('pip-agent-cursor').classList.contains('visible'), false);
 });

@@ -34,6 +34,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   // Floating Always-on-Top PiP (Codex-style, ON by default, top-left corner, only while Antigravity is frontmost)
   autoPip: true,
   pipOnlyWhenHostActive: true,
+  pipVirtualCursor: true,
   pipCorner: 'top-left',
   pipSize: 'medium',
   pipAutoHideSec: 8,
@@ -229,6 +230,10 @@ export function sanitizeSettings(patch = {}, base = DEFAULT_SETTINGS) {
       typeof input.pipOnlyWhenHostActive === 'boolean'
         ? input.pipOnlyWhenHostActive
         : Boolean(current.pipOnlyWhenHostActive ?? DEFAULT_SETTINGS.pipOnlyWhenHostActive),
+    pipVirtualCursor:
+      typeof input.pipVirtualCursor === 'boolean'
+        ? input.pipVirtualCursor
+        : Boolean(current.pipVirtualCursor ?? DEFAULT_SETTINGS.pipVirtualCursor),
     pipCorner,
     pipSize,
     pipAutoHideSec: clampInt(

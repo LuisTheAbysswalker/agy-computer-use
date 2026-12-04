@@ -218,6 +218,88 @@ export function createPipManager({
   const activityLog = [];
   const activeStepStarts = new Map(); // `${runKey}:${tool}` -> startedAt ms
   let activityLogSeq = 0;
+  let cursorEventSeq = 0;
+
+  function normalizeCursorToWindow(rawCursor, bounds) {
+    if (!rawCursor || typeof rawCursor !== 'object' || !bounds) return null;
+    const bw = Number(bounds.width);
+    const bh = Number(bounds.height);
+    const bx = Number(bounds.x || 0);
+    const by = Number(bounds.y || 0);
+    if (!Number.isFinite(bw) || !Number.isFinite(bh) || bw < 16 || bh < 16) return null;
+
+    if (
+      rawCursor.x === null ||
+      rawCursor.x === undefined ||
+      rawCursor.x === '' ||
+      rawCursor.y === null ||
+      rawCursor.y === undefined ||
+      rawCursor.y === ''
+    ) {
+      return null;
+    }
+    const x = Number(rawCursor.x);
+    const y = Number(rawCursor.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+
+    const space = rawCursor.coordSpace === 'screen' ? 'screen' : 'window';
+    const rawNx = space === 'screen' ? (x - bx) / bw : x / bw;
+    const rawNy = space === 'screen' ? (y - by) / bh : y / bh;
+    if (rawNx < -0.05 || rawNx > 1.05 || rawNy < -0.05 || rawNy > 1.05) return null;
+
+    const nx = Math.round(Math.max(0, Math.min(1, rawNx)) * 10000) / 10000;
+    const ny = Math.round(Math.max(0, Math.min(1, rawNy)) * 10000) / 10000;
+
+    let fromNx = null;
+    let fromNy = null;
+    if (rawCursor.fromX !== null && rawCursor.fromX !== undefined && rawCursor.fromY !== null && rawCursor.fromY !== undefined) {
+      const fx = Number(rawCursor.fromX);
+      const fy = Number(rawCursor.fromY);
+      if (Number.isFinite(fx) && Number.isFinite(fy)) {
+        const fSpace = rawCursor.fromCoordSpace === 'screen' ? 'screen' : rawCursor.fromCoordSpace === 'window' ? 'window' : space;
+        const rfx = fSpace === 'screen' ? (fx - bx) / bw : fx / bw;
+        const rfy = fSpace === 'screen' ? (fy - by) / bh : fy / bh;
+        if (rfx >= -0.05 && rfx <= 1.05 && rfy >= -0.05 && rfy <= 1.05) {
+          fromNx = Math.round(Math.max(0, Math.min(1, rfx)) * 10000) / 10000;
+          fromNy = Math.round(Math.max(0, Math.min(1, rfy)) * 10000) / 10000;
+        }
+      }
+    }
+
+    return {
+      seq: ++cursorEventSeq,
+      nx,
+      ny,
+      fromNx,
+      fromNy,
+      action: String(rawCursor.action || 'click'),
+      button: String(rawCursor.button || 'left'),
+      sourceWidth: Math.round(bw),
+      sourceHeight: Math.round(bh),
+      ts: Date.now(),
+    };
+  }
+
+  function pushCursorToHelper(run) {
+    if (destroyed || !run?.lastCursor || platform !== 'darwin' || !proc) return false;
+    const s = settingsStore.get();
+    if (s.pipVirtualCursor === false) return false;
+    if (!visible || displayedRunKey !== run.runKey) return false;
+    const c = run.lastCursor;
+    return sendHelper({
+      cmd: 'cursor',
+      seq: c.seq,
+      nx: c.nx,
+      ny: c.ny,
+      fromNx: c.fromNx,
+      fromNy: c.fromNy,
+      action: c.action,
+      button: c.button,
+      sourceWidth: c.sourceWidth,
+      sourceHeight: c.sourceHeight,
+      ts: c.ts,
+    });
+  }
 
   function recordActivityLog({
     runKey = '',
@@ -769,6 +851,7 @@ export function createPipManager({
         fps: isAutoFps ? 60 : Number(s.defaultFps) || 30,
         autoFps: isAutoFps,
         onlyWhenHostActive: s.pipOnlyWhenHostActive !== false,
+        virtualCursor: s.pipVirtualCursor !== false,
         pinned,
         hostBundleId: 'com.google.antigravity',
         corner: s.pipCorner,
@@ -1043,6 +1126,7 @@ export function createPipManager({
     phase = 'instant',
     ended = false,
     source = 'mcp',
+    cursor = null,
   } = {}) {
     if (destroyed) return { autoPopped: false };
     const cleanSession = String(session || '').trim();
@@ -1077,10 +1161,15 @@ export function createPipManager({
       let strongConvId = explicitConvId;
       let strongBoundBy = explicitConvId ? 'explicit' : 'none';
 
+      if (phase === 'cursor' && settingsStore.get().pipVirtualCursor === false) {
+        return { autoPopped: false, cursorUpdated: false, reason: 'virtual_cursor_disabled' };
+      }
+
       if (!strongConvId && !isPassive && typeof resolveCallerConversation === 'function') {
         const preExisting = cleanSession ? findRunForSession(cleanSession, '') : null;
         const allowRetry =
           !isEnd &&
+          phase !== 'cursor' &&
           (!preExisting || BOUND_RANK[preExisting.conversationBoundBy || 'none'] < BOUND_RANK.transcript);
         const transcriptConv = await lookupTranscriptConversation(
           { tool, session: cleanSession, pid, windowId, app },
@@ -1115,6 +1204,21 @@ export function createPipManager({
           runKey = recentAuto ? recentAuto.runKey : `auto:${Math.floor(now / 60_000)}`;
           run = runs.get(runKey) || null;
         }
+      }
+
+      if (phase === 'cursor') {
+        if (!run || !cursor) {
+          return { autoPopped: false, cursorUpdated: false, runKey: run?.runKey || runKey };
+        }
+        const bounds = run.lastBounds || (await resolveTargetBounds(run.activeTarget));
+        if (bounds) run.lastBounds = bounds;
+        const normalized = normalizeCursorToWindow(cursor, bounds);
+        if (!normalized) {
+          return { autoPopped: false, cursorUpdated: false, runKey: run.runKey };
+        }
+        run.lastCursor = normalized;
+        pushCursorToHelper(run);
+        return { autoPopped: false, cursorUpdated: true, cursor: normalized, runKey: run.runKey };
       }
 
       if (isEnd) {
@@ -1156,6 +1260,7 @@ export function createPipManager({
               url,
               windowId: run.activeTarget?.windowId || 0,
               onlyWhenHostActive: s.pipOnlyWhenHostActive !== false,
+              virtualCursor: s.pipVirtualCursor !== false,
               pinned,
               corner: s.pipCorner,
               width: dims.width,
@@ -1265,6 +1370,15 @@ export function createPipManager({
         }
       }
 
+      if (cursor) {
+        const cBounds = resolvedBounds || run.lastBounds || (await resolveTargetBounds(run.activeTarget));
+        if (cBounds) run.lastBounds = cBounds;
+        const normalized = normalizeCursorToWindow(cursor, cBounds);
+        if (normalized) {
+          run.lastCursor = normalized;
+        }
+      }
+
       if (tool) {
         run.actionTool = tool;
         run.actionApp = run.activeTarget?.appName || app || '';
@@ -1321,6 +1435,9 @@ export function createPipManager({
       }
 
       const res = await displayRun(run, { manual: false, resolvedBounds });
+      if (cursor && run.lastCursor) {
+        pushCursorToHelper(run);
+      }
       return {
         autoPopped: Boolean(res.shown),
         conversationId: run.conversationId,
@@ -1369,9 +1486,14 @@ export function createPipManager({
       visible,
       expanded,
       pinned,
+      virtualCursorEnabled: s.pipVirtualCursor !== false,
       activeConversationId,
       displayedRunKey,
       activeTarget: scopedRun?.activeTarget || null,
+      activeTargetBounds: scopedRun?.lastBounds
+        ? { width: Math.round(scopedRun.lastBounds.width), height: Math.round(scopedRun.lastBounds.height) }
+        : null,
+      cursor: s.pipVirtualCursor !== false ? scopedRun?.lastCursor || null : null,
       actionLabel: scopedRun?.actionLabel || '',
       actionTool: scopedRun?.actionTool || '',
       actionApp: scopedRun?.actionApp || '',
@@ -1506,6 +1628,7 @@ export function createPipManager({
     sendHelper({
       cmd: 'config',
       onlyWhenHostActive: s.pipOnlyWhenHostActive !== false,
+      virtualCursor: s.pipVirtualCursor !== false,
       hostBundleId: 'com.google.antigravity',
     });
     return true;

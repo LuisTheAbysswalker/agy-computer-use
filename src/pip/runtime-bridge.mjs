@@ -26,6 +26,86 @@ export const GUI_ACTIVITY_TOOLS = new Set([
   'zoom',
 ]);
 
+export const CURSOR_ACTION_TOOLS = new Set([
+  'click',
+  'double_click',
+  'right_click',
+  'drag',
+  'scroll',
+  'type_text',
+  'set_value',
+  'run_steps',
+]);
+
+function parseFiniteCoord(val) {
+  if (val === null || val === undefined || val === '') return null;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : null;
+}
+
+export function extractCursorHintFromToolArgs(toolName, args = {}) {
+  if (!args || typeof args !== 'object') return null;
+  if (toolName === 'run_steps' && Array.isArray(args.steps)) {
+    for (let i = args.steps.length - 1; i >= 0; i -= 1) {
+      const step = args.steps[i];
+      if (!step || typeof step !== 'object') continue;
+      const stepTool = String(step.tool || step.action || step.name || '').trim();
+      const stepArgs =
+        (step.args && typeof step.args === 'object' && step.args) ||
+        (step.arguments && typeof step.arguments === 'object' && step.arguments) ||
+        step;
+      const nested = extractCursorHintFromToolArgs(stepTool || 'click', stepArgs);
+      if (nested) return nested;
+    }
+    return null;
+  }
+  if (!CURSOR_ACTION_TOOLS.has(toolName)) return null;
+  // Coordinates inside a zoomed crop are not full-window points; let get_agent_cursor_state supply post-translation screen coords.
+  if (args.from_zoom === true) return null;
+  const scope = String(args.scope || args.target?.kind || 'window').toLowerCase();
+  const coordSpace = scope === 'desktop' ? 'screen' : 'window';
+  const button =
+    toolName === 'right_click'
+      ? 'right'
+      : typeof args.button === 'string' && args.button
+        ? args.button
+        : 'left';
+
+  if (toolName === 'drag') {
+    const fromX = parseFiniteCoord(args.from_x);
+    const fromY = parseFiniteCoord(args.from_y);
+    const toX = parseFiniteCoord(args.to_x);
+    const toY = parseFiniteCoord(args.to_y);
+    if (toX !== null && toY !== null) {
+      return {
+        coordSpace,
+        x: toX,
+        y: toY,
+        fromX,
+        fromY,
+        action: 'drag',
+        button,
+      };
+    }
+    return null;
+  }
+
+  const x = parseFiniteCoord(args.x);
+  const y = parseFiniteCoord(args.y);
+  if (x !== null && y !== null) {
+    return {
+      coordSpace,
+      x,
+      y,
+      fromX: null,
+      fromY: null,
+      action: toolName,
+      button,
+    };
+  }
+  return null;
+}
+
 export function resolveRuntimeFilePath(options = {}) {
   const env = options.env || process.env;
   if (env.AGY_CU_RUNTIME_PATH && env.AGY_CU_RUNTIME_PATH.trim()) {
@@ -162,7 +242,8 @@ export function extractActivityFromToolCall(
     }
   }
 
-  return {
+  const cursorHint = extractCursorHintFromToolArgs(toolName, args);
+  const activity = {
     tool: toolName,
     pid,
     windowId,
@@ -172,6 +253,10 @@ export function extractActivityFromToolCall(
     phase: 'start',
     ended: false,
   };
+  if (cursorHint) {
+    activity.cursor = cursorHint;
+  }
+  return activity;
 }
 
 /**

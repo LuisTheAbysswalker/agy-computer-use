@@ -16,6 +16,24 @@
           <div class="pip-spinner"></div>
           <span id="pip-empty-text" data-i18n="pip.ui.connecting">连接实时画面…</span>
         </div>
+        <!-- Non-interactive AI agent virtual cursor & click ripple overlay -->
+        <div id="pip-agent-cursor-layer" class="pip-agent-cursor-layer" aria-hidden="true">
+          <svg id="pip-agent-trail" class="pip-agent-trail">
+            <line id="pip-agent-trail-line" class="pip-agent-trail-line" x1="0" y1="0" x2="0" y2="0" />
+          </svg>
+          <div id="pip-agent-ripple" class="pip-agent-ripple"></div>
+          <div id="pip-agent-cursor" class="pip-agent-cursor">
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path
+                d="M4.2 3.2L19.4 10.6L12.6 12.8L10.1 19.6L4.2 3.2Z"
+                fill="#ffffff"
+                stroke="rgba(15, 23, 42, 0.92)"
+                stroke-width="1.65"
+                stroke-linejoin="round"
+              />
+            </svg>
+          </div>
+        </div>
       </div>
 
       <!-- Minimal resting top-left indicator: tiny breathing dot at rest, smoothly peeks action text for 2.6s on action switch -->

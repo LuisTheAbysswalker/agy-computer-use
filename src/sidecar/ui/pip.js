@@ -25,6 +25,9 @@
     actionLabel: '',
     expanded: false,
     pinned: false,
+    virtualCursorEnabled: true,
+    cursorSourceSize: null,
+    agentCursor: null,
     paused: false,
     nativeStream: false,
     nativeFps: 60,
@@ -77,6 +80,11 @@
     stopGlyph: document.getElementById('pip-stop-glyph'),
     btnClose: document.getElementById('pip-close'),
     resizeGrip: document.getElementById('pip-resize-grip'),
+    agentCursorLayer: document.getElementById('pip-agent-cursor-layer'),
+    agentCursor: document.getElementById('pip-agent-cursor'),
+    agentRipple: document.getElementById('pip-agent-ripple'),
+    agentTrail: document.getElementById('pip-agent-trail'),
+    agentTrailLine: document.getElementById('pip-agent-trail-line'),
   };
 
   let frameAbort = null;
@@ -84,6 +92,10 @@
   let rafId = 0;
   let toastTimer = null;
   let actionPeekTimer = null;
+  let agentCursorFadeTimer = null;
+  let agentCursorClickTimer = null;
+  let agentTrailFadeTimer = null;
+  let lastAgentCursorSeq = 0;
   let lastPeekActionLabel = '';
   let panelHidden = false;
 
@@ -116,6 +128,173 @@
     const cls = `pip-dot${kind ? ` ${kind}` : ''}`;
     if (el.dot) el.dot.className = cls;
     if (el.peekDot) el.peekDot.className = cls;
+  }
+
+  function hideAgentCursor() {
+    clearTimeout(agentCursorFadeTimer);
+    clearTimeout(agentCursorClickTimer);
+    clearTimeout(agentTrailFadeTimer);
+    agentCursorFadeTimer = null;
+    agentCursorClickTimer = null;
+    agentTrailFadeTimer = null;
+    el.agentCursor?.classList?.remove('visible', 'clicking', 'instant');
+    el.agentRipple?.classList?.remove('active', 'double', 'right', 'soft');
+    el.agentTrail?.classList?.remove('visible');
+  }
+
+  function mapNormalizedCursorPoint(nx, ny) {
+    const rect = el.viewport?.getBoundingClientRect?.();
+    if (!rect || rect.width < 4 || rect.height < 4) return null;
+    const boxW = rect.width;
+    const boxH = rect.height;
+    const srcW = state.cursorSourceSize?.width || state.bitmap?.width || 0;
+    const srcH = state.cursorSourceSize?.height || state.bitmap?.height || 0;
+    let vw = boxW;
+    let vh = boxH;
+    let vx = 0;
+    let vy = 0;
+    if (srcW > 0 && srcH > 0) {
+      const srcAspect = srcW / srcH;
+      const boxAspect = boxW / boxH;
+      if (srcAspect > boxAspect) {
+        vh = boxW / srcAspect;
+        vy = (boxH - vh) / 2;
+      } else {
+        vw = boxH * srcAspect;
+        vx = (boxW - vw) / 2;
+      }
+    }
+    const rawX = vx + Math.max(0, Math.min(1, nx)) * vw;
+    const rawY = vy + Math.max(0, Math.min(1, ny)) * vh;
+    const zoom = state.expanded ? state.zoom : 1;
+    const panX = state.expanded ? state.panX : 0;
+    const panY = state.expanded ? state.panY : 0;
+    return {
+      x: Math.round((boxW / 2 + (rawX - boxW / 2) * zoom + panX) * 10) / 10,
+      y: Math.round((boxH / 2 + (rawY - boxH / 2) * zoom + panY) * 10) / 10,
+    };
+  }
+
+  function repositionAgentCursor({ instant = true } = {}) {
+    if (!state.virtualCursorEnabled || panelHidden || !state.agentCursor || !el.agentCursor) return;
+    if (!el.agentCursor.classList?.contains('visible')) return;
+    const pt = mapNormalizedCursorPoint(state.agentCursor.nx, state.agentCursor.ny);
+    if (!pt) return;
+    if (instant) el.agentCursor.classList.add('instant');
+    else el.agentCursor.classList.remove('instant');
+    if (el.agentCursor.style) {
+      el.agentCursor.style.transform = `translate3d(${pt.x}px, ${pt.y}px, 0)`;
+    }
+  }
+
+  function applyAgentCursorEvent(payload) {
+    if (!payload || typeof payload !== 'object') return;
+    if (!state.virtualCursorEnabled || panelHidden || !el.agentCursor) {
+      hideAgentCursor();
+      return;
+    }
+    const seq = Number(payload.seq || 0);
+    if (seq > 0 && seq <= lastAgentCursorSeq) return;
+    const ts = Number(payload.ts || 0);
+    if (ts > 0 && Date.now() - ts > 4_500) return;
+
+    const nx = Number(payload.nx);
+    const ny = Number(payload.ny);
+    if (!Number.isFinite(nx) || !Number.isFinite(ny)) return;
+
+    if (seq > 0) lastAgentCursorSeq = seq;
+    const sw = Number(payload.sourceWidth || 0);
+    const sh = Number(payload.sourceHeight || 0);
+    if (sw > 16 && sh > 16) {
+      state.cursorSourceSize = { width: sw, height: sh };
+    }
+    const action = String(payload.action || 'click');
+    const button = String(payload.button || 'left');
+    const fromNx = payload.fromNx !== null && payload.fromNx !== undefined ? Number(payload.fromNx) : null;
+    const fromNy = payload.fromNy !== null && payload.fromNy !== undefined ? Number(payload.fromNy) : null;
+    const nowMs = Date.now();
+    const prevCursor = state.agentCursor;
+    const isNearDupRipple =
+      Boolean(prevCursor) &&
+      prevCursor.action === action &&
+      nowMs - (prevCursor.at || 0) < 350 &&
+      Math.hypot(nx - prevCursor.nx, ny - prevCursor.ny) < 0.015;
+    state.agentCursor = { nx, ny, action, button, at: nowMs };
+
+    const targetPt = mapNormalizedCursorPoint(nx, ny);
+    if (!targetPt) return;
+
+    const wasVisible = Boolean(el.agentCursor.classList?.contains('visible'));
+    const hasDragFrom =
+      action === 'drag' &&
+      fromNx !== null &&
+      fromNy !== null &&
+      Number.isFinite(fromNx) &&
+      Number.isFinite(fromNy);
+
+    if (hasDragFrom) {
+      const fromPt = mapNormalizedCursorPoint(fromNx, fromNy);
+      if (fromPt && el.agentCursor.style) {
+        el.agentCursor.classList.add('instant', 'visible');
+        el.agentCursor.style.transform = `translate3d(${fromPt.x}px, ${fromPt.y}px, 0)`;
+        if (el.agentTrailLine && el.agentTrail) {
+          el.agentTrailLine.setAttribute?.('x1', String(fromPt.x));
+          el.agentTrailLine.setAttribute?.('y1', String(fromPt.y));
+          el.agentTrailLine.setAttribute?.('x2', String(targetPt.x));
+          el.agentTrailLine.setAttribute?.('y2', String(targetPt.y));
+          el.agentTrail.classList.add('visible');
+          clearTimeout(agentTrailFadeTimer);
+          agentTrailFadeTimer = setTimeout(() => el.agentTrail?.classList?.remove('visible'), 900);
+        }
+        requestAnimationFrame(() => {
+          el.agentCursor?.classList?.remove('instant');
+          if (el.agentCursor?.style) {
+            el.agentCursor.style.transform = `translate3d(${targetPt.x}px, ${targetPt.y}px, 0)`;
+          }
+        });
+      }
+    } else {
+      el.agentTrail?.classList?.remove('visible');
+      if (!wasVisible) {
+        el.agentCursor.classList.add('instant');
+      } else {
+        el.agentCursor.classList.remove('instant');
+      }
+      if (el.agentCursor.style) {
+        el.agentCursor.style.transform = `translate3d(${targetPt.x}px, ${targetPt.y}px, 0)`;
+      }
+      el.agentCursor.classList.add('visible');
+      if (!wasVisible) {
+        requestAnimationFrame(() => el.agentCursor?.classList?.remove('instant'));
+      }
+    }
+
+    // Tactile press & ripple effect (deduplicate when authoritative screen probe immediately confirms same point)
+    if (!isNearDupRipple) {
+      el.agentCursor.classList.add('clicking');
+      clearTimeout(agentCursorClickTimer);
+      agentCursorClickTimer = setTimeout(() => el.agentCursor?.classList?.remove('clicking'), 140);
+
+      if (el.agentRipple) {
+        el.agentRipple.classList.remove('active', 'double', 'right', 'soft');
+        el.agentRipple.style?.setProperty?.('--rx', `${targetPt.x}px`);
+        el.agentRipple.style?.setProperty?.('--ry', `${targetPt.y}px`);
+        if (action === 'double_click') el.agentRipple.classList.add('double');
+        if (action === 'right_click' || button === 'right') el.agentRipple.classList.add('right');
+        if (action === 'scroll' || action === 'type_text' || action === 'set_value') {
+          el.agentRipple.classList.add('soft');
+        }
+        void el.agentRipple.offsetWidth;
+        el.agentRipple.classList.add('active');
+      }
+    }
+
+    clearTimeout(agentCursorFadeTimer);
+    agentCursorFadeTimer = setTimeout(() => {
+      agentCursorFadeTimer = null;
+      el.agentCursor?.classList?.remove('visible', 'clicking');
+      el.agentTrail?.classList?.remove('visible');
+    }, 3_800);
   }
 
   let lastReportedCursor = '';
@@ -343,6 +522,7 @@
 
   function scheduleRender() {
     syncNativeTransform();
+    repositionAgentCursor({ instant: true });
     if (state.nativeStream) return;
     if (rafId) return;
     rafId = requestAnimationFrame(() => {
@@ -535,6 +715,8 @@
       state.jpegQuality = Number(s.jpegQuality) || 82;
       state.compactDim = Math.max(360, Number(s.compactDimension) || 680);
       state.expandedDim = Number(s.expandedDimension) || 1600;
+      state.virtualCursorEnabled = s.pipVirtualCursor !== false;
+      if (!state.virtualCursorEnabled) hideAgentCursor();
     } catch {
       // Keep defaults.
     }
@@ -555,6 +737,19 @@
       }
 
       const pipSt = data.pip || {};
+      if (typeof pipSt.virtualCursorEnabled === 'boolean') {
+        state.virtualCursorEnabled = pipSt.virtualCursorEnabled;
+        if (!state.virtualCursorEnabled) hideAgentCursor();
+      }
+      if (pipSt.activeTargetBounds?.width > 16 && pipSt.activeTargetBounds?.height > 16) {
+        state.cursorSourceSize = {
+          width: pipSt.activeTargetBounds.width,
+          height: pipSt.activeTargetBounds.height,
+        };
+      }
+      if (pipSt.cursor && state.virtualCursorEnabled) {
+        applyAgentCursorEvent(pipSt.cursor);
+      }
       if (typeof pipSt.nativeScreenCaptureAccess === 'boolean') {
         state.nativeScreenAccess = pipSt.nativeScreenCaptureAccess;
         syncUnlockGpuButton();
@@ -1009,6 +1204,10 @@
     }
   };
 
+  window.__agyPipCursor = function (payload) {
+    applyAgentCursorEvent(payload);
+  };
+
   window.__agyPipSync = function (opts = {}) {
     let unhidden = false;
     if (typeof opts.hidden === 'boolean') {
@@ -1018,10 +1217,15 @@
         clearTimeout(frameTimer);
         clearTimeout(hitRegionTimer);
         clearActionPeek();
+        hideAgentCursor();
         if (frameAbort) frameAbort.abort();
       } else if (wasHidden) {
         unhidden = true;
       }
+    }
+    if (typeof opts.virtualCursor === 'boolean') {
+      state.virtualCursorEnabled = opts.virtualCursor;
+      if (!state.virtualCursorEnabled) hideAgentCursor();
     }
     if (typeof opts.expanded === 'boolean') {
       const changed = opts.expanded !== state.expanded;
@@ -1050,6 +1254,10 @@
 
   window.__agyPipRefresh = function (opts = {}) {
     panelHidden = false;
+    if (typeof opts.virtualCursor === 'boolean') {
+      state.virtualCursorEnabled = opts.virtualCursor;
+      if (!state.virtualCursorEnabled) hideAgentCursor();
+    }
     if (typeof opts.expanded === 'boolean') {
       const changed = opts.expanded !== state.expanded;
       state.expanded = opts.expanded;

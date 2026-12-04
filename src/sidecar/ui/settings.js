@@ -505,6 +505,7 @@
     if ($('toggle-auto-pip-overview')) $('toggle-auto-pip-overview').checked = autoPip;
     if ($('set-auto-pip')) $('set-auto-pip').checked = autoPip;
     if ($('set-pip-only-host')) $('set-pip-only-host').checked = s.pipOnlyWhenHostActive !== false;
+    if ($('set-pip-virtual-cursor')) $('set-pip-virtual-cursor').checked = s.pipVirtualCursor !== false;
     if ($('pip-hero-badge')) {
       $('pip-hero-badge').textContent = autoPip ? 'ON' : 'OFF';
       $('pip-hero-badge').classList.toggle('off', !autoPip);
@@ -561,7 +562,7 @@
     const d = state.diagnostics;
     if (!d) return;
 
-    const verText = `v${d.version || BOOT.version || '0.3.7'}`;
+    const verText = `v${d.version || BOOT.version || '0.3.8'}`;
     if ($('nav-version')) $('nav-version').textContent = verText;
     if ($('about-version')) $('about-version').textContent = verText;
 
@@ -1334,6 +1335,9 @@
     $('set-pip-only-host')?.addEventListener('change', (ev) => {
       savePatch({ pipOnlyWhenHostActive: ev.target.checked });
     });
+    $('set-pip-virtual-cursor')?.addEventListener('change', (ev) => {
+      savePatch({ pipVirtualCursor: ev.target.checked });
+    });
     $('set-pip-corner')?.addEventListener('change', (ev) => {
       savePatch({ pipCorner: ev.target.value }, t('toast.pip_corner_updated'));
     });
@@ -1392,7 +1396,7 @@
       const blobUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = blobUrl;
-      a.download = `agy-computer-use-settings-v${BOOT.version || '0.3.7'}.json`;
+      a.download = `agy-computer-use-settings-v${BOOT.version || '0.3.8'}.json`;
       document.body.append(a);
       a.click();
       a.remove();

@@ -29,7 +29,7 @@
               <div class="cu-brand">
                 <img class="cu-brand-logo" src="/assets/logo.svg" alt="AGY Computer Use" />
                 <h1 class="cu-brand-title">Computer Use</h1>
-                <span id="nav-version" class="cu-version-pill">v0.3.7</span>
+                <span id="nav-version" class="cu-version-pill">v0.3.8</span>
                 <button type="button" id="nav-update-pill" class="cu-update-pill hidden"></button>
               </div>
             </div>
@@ -321,7 +321,7 @@
                           <path d="M9.5 2.5h4v4M13.5 2.5L7.5 8.5M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3" />
                         </svg>
                       </button>
-                      <span id="about-version" class="about-ver-pill">v0.3.7</span>
+                      <span id="about-version" class="about-ver-pill">v0.3.8</span>
                     </div>
                     <div id="update-detail" class="row-desc" data-i18n="ops.update.idle">
                       点击检查 GitHub 最新版本，更新完成后自动刷新 Antigravity。
@@ -407,6 +407,18 @@
                 </div>
                 <label class="switch">
                   <input type="checkbox" id="set-pip-only-host" checked />
+                  <span class="slider"></span>
+                </label>
+              </div>
+              <div class="row-item">
+                <div class="row-info">
+                  <div class="row-title" data-i18n="pip.virtual_cursor.title">在悬浮 PiP 内显示代理虚拟鼠标</div>
+                  <div class="row-desc" data-i18n="pip.virtual_cursor.desc">
+                    Agent 执行点击、拖拽或滚轮操作时在浮窗内叠加轻量虚拟指针与点击波纹（不抢占物理鼠标，空闲 3.8 秒自动淡隐）。
+                  </div>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="set-pip-virtual-cursor" checked />
                   <span class="slider"></span>
                 </label>
               </div>

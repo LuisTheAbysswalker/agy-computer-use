@@ -492,6 +492,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     private var nativePaused: Bool = false
     private var logicallyVisible: Bool = false
     private var onlyWhenHostActive: Bool = true
+    private var virtualCursorEnabled: Bool = true
     private var pinnedOverride: Bool = false
     private var hostBundleId: String = "com.google.antigravity"
     private var expanded: Bool = false
@@ -991,7 +992,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         let isHidden = !logicallyVisible || !panel.isVisible
-        notifyJs("window.__agyPipSync && window.__agyPipSync({ expanded: \(expanded ? "true" : "false"), pinned: \(pinnedOverride ? "true" : "false"), hidden: \(isHidden ? "true" : "false"), paused: \(nativePaused ? "true" : "false"), nativeStream: \(nativeStreamActive ? "true" : "false"), nativeFps: \(activeNativeFps) })")
+        notifyJs("window.__agyPipSync && window.__agyPipSync({ expanded: \(expanded ? "true" : "false"), pinned: \(pinnedOverride ? "true" : "false"), virtualCursor: \(virtualCursorEnabled ? "true" : "false"), hidden: \(isHidden ? "true" : "false"), paused: \(nativePaused ? "true" : "false"), nativeStream: \(nativeStreamActive ? "true" : "false"), nativeFps: \(activeNativeFps) })")
     }
 
     private func notifyJs(_ js: String) {
@@ -1105,6 +1106,9 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             if let onlyHost = msg["onlyWhenHostActive"] as? Bool {
                 onlyWhenHostActive = onlyHost
             }
+            if let vcVal = msg["virtualCursor"] as? Bool {
+                virtualCursorEnabled = vcVal
+            }
             if let pinVal = msg["pinned"] as? Bool {
                 pinnedOverride = pinVal
             }
@@ -1186,13 +1190,13 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
                     }
                 }
                 syncNativeStream(targetFrame: pendingCompactFrame)
-                notifyJs("window.__agyPipRefresh && window.__agyPipRefresh({ expanded: \(expanded ? "true" : "false"), pinned: \(pinnedOverride ? "true" : "false"), hidden: false\(pausedSyncArg), nativeStream: \(nativeStreamActive ? "true" : "false"), nativeFps: \(activeNativeFps) })")
+                notifyJs("window.__agyPipRefresh && window.__agyPipRefresh({ expanded: \(expanded ? "true" : "false"), pinned: \(pinnedOverride ? "true" : "false"), virtualCursor: \(virtualCursorEnabled ? "true" : "false"), hidden: false\(pausedSyncArg), nativeStream: \(nativeStreamActive ? "true" : "false"), nativeFps: \(activeNativeFps) })")
             } else {
                 stopNativeStream()
                 if panel.isVisible {
                     panel.orderOut(nil)
                 }
-                notifyJs("window.__agyPipSync && window.__agyPipSync({ expanded: \(expanded ? "true" : "false"), pinned: \(pinnedOverride ? "true" : "false"), hidden: true\(pausedSyncArg), nativeStream: false })")
+                notifyJs("window.__agyPipSync && window.__agyPipSync({ expanded: \(expanded ? "true" : "false"), pinned: \(pinnedOverride ? "true" : "false"), virtualCursor: \(virtualCursorEnabled ? "true" : "false"), hidden: true\(pausedSyncArg), nativeStream: false })")
             }
             emit([
                 "event": "shown",
@@ -1205,6 +1209,10 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             if let onlyHost = msg["onlyWhenHostActive"] as? Bool {
                 onlyWhenHostActive = onlyHost
             }
+            if let vcVal = msg["virtualCursor"] as? Bool {
+                virtualCursorEnabled = vcVal
+                notifyJs("window.__agyPipSync && window.__agyPipSync({ virtualCursor: \(virtualCursorEnabled ? "true" : "false") })")
+            }
             if let bid = msg["hostBundleId"] as? String, !bid.isEmpty {
                 hostBundleId = bid
             }
@@ -1213,6 +1221,13 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
                 notifyJs("window.__agyPipSync && window.__agyPipSync({ pinned: \(pinnedOverride ? "true" : "false") })")
             }
             syncHostActivationVisibility()
+
+        case "cursor":
+            guard virtualCursorEnabled, panel.isVisible else { return }
+            if let data = try? JSONSerialization.data(withJSONObject: msg, options: []),
+               let json = String(data: data, encoding: .utf8) {
+                notifyJs("window.__agyPipCursor && window.__agyPipCursor(\(json))")
+            }
 
         case "pin":
             let want = (msg["pinned"] as? Bool) ?? !pinnedOverride

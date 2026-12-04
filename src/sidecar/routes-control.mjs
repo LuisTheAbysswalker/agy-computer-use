@@ -339,7 +339,11 @@ export function createControlRouteHandler({
       if (prev.leftSidebarEntry !== next.leftSidebarEntry && hostInjector) {
         await hostInjector.setEnabled(next.leftSidebarEntry);
       }
-      if (pipManager && prev.pipOnlyWhenHostActive !== next.pipOnlyWhenHostActive) {
+      if (
+        pipManager &&
+        (prev.pipOnlyWhenHostActive !== next.pipOnlyWhenHostActive ||
+          prev.pipVirtualCursor !== next.pipVirtualCursor)
+      ) {
         pipManager.syncConfig?.();
       }
       if (
@@ -466,6 +470,7 @@ export function createControlRouteHandler({
         phase: typeof body.phase === 'string' ? body.phase : 'instant',
         ended: Boolean(body.ended),
         source: body.source === 'passive' ? 'passive' : 'mcp',
+        cursor: body.cursor && typeof body.cursor === 'object' ? body.cursor : null,
       });
       sendJson(res, 200, { ok: true, ...result, pip: getPipStatus() });
       return;
