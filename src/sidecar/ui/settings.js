@@ -39,6 +39,10 @@
     resetTimer: null,
     permsCollapsed: false,
     permsUserToggled: false,
+    driverCollapsed: true,
+    driverUserToggled: false,
+    opsCollapsed: true,
+    cursorCollapsed: true,
     refreshBusy: false,
     // Section III #11: Driver Runtime Cockpit & Virtual Cursor Workshop
     driverStatus: null,
@@ -83,8 +87,8 @@
   }
 
   function updateSectionHeader() {
-    $('section-title').textContent = t(`settings.tab.${state.tab}.title`);
-    $('section-desc').textContent = t(`settings.tab.${state.tab}.desc`);
+    if ($('section-title')) $('section-title').textContent = t(`settings.tab.${state.tab}.title`);
+    if ($('section-desc')) $('section-desc').textContent = t(`settings.tab.${state.tab}.desc`);
     document.title = t('settings.page_title');
   }
 
@@ -122,16 +126,34 @@
     setTimeout(() => el.classList.remove('row-highlight'), 1800);
   }
 
-  function renderPermissionsCollapse() {
-    const permCard = $('card-permissions');
-    const toggleBtn = $('btn-perm-toggle');
-    const toggleLabel = $('btn-perm-toggle-label');
-    if (!permCard) return;
-    permCard.classList.toggle('is-collapsed', Boolean(state.permsCollapsed));
-    if (toggleBtn) toggleBtn.setAttribute('aria-expanded', state.permsCollapsed ? 'false' : 'true');
+  function syncCollapsibleCard(cardId, btnId, labelId, collapsed, expandKey = 'common.expand', collapseKey = 'common.collapse') {
+    const card = $(cardId);
+    const toggleBtn = $(btnId);
+    const toggleLabel = $(labelId);
+    if (!card) return;
+    card.classList.toggle('is-collapsed', Boolean(collapsed));
+    if (toggleBtn) toggleBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
     if (toggleLabel) {
-      toggleLabel.textContent = state.permsCollapsed ? t('perm.summary.expand') : t('perm.summary.collapse');
+      toggleLabel.textContent = collapsed ? t(expandKey) : t(collapseKey);
     }
+  }
+
+  function renderPermissionsCollapse() {
+    syncCollapsibleCard(
+      'card-permissions',
+      'btn-perm-toggle',
+      'btn-perm-toggle-label',
+      state.permsCollapsed,
+      'perm.summary.expand',
+      'perm.summary.collapse',
+    );
+  }
+
+  function renderCollapsibleCards() {
+    renderPermissionsCollapse();
+    syncCollapsibleCard('card-driver-cockpit', 'btn-driver-toggle', 'btn-driver-toggle-label', state.driverCollapsed);
+    syncCollapsibleCard('card-ops', 'btn-ops-toggle', 'btn-ops-toggle-label', state.opsCollapsed);
+    syncCollapsibleCard('card-cursor-workshop', 'btn-cursor-toggle', 'btn-cursor-toggle-label', state.cursorCollapsed);
   }
 
   function classifyToolCategory(name) {
@@ -624,7 +646,7 @@
     const d = state.diagnostics;
     if (!d) return;
 
-    const verText = `v${d.version || BOOT.version || '0.3.23'}`;
+    const verText = `v${d.version || BOOT.version || '0.3.24'}`;
     if ($('nav-version')) $('nav-version').textContent = verText;
     if ($('about-version')) $('about-version').textContent = verText;
 
@@ -1306,6 +1328,11 @@
     const runningChannel = st?.channel?.current || activeChannel;
     const channelDiffers = available && activeChannel !== runningChannel;
     const showApply = available && (Boolean(st?.update?.hasUpdate) || channelDiffers);
+
+    if (!state.driverUserToggled && !loading) {
+      state.driverCollapsed = available && !showApply && !st?.update?.error;
+    }
+    syncCollapsibleCard('card-driver-cockpit', 'btn-driver-toggle', 'btn-driver-toggle-label', state.driverCollapsed);
 
     if (detailEl) {
       if (loading) {
@@ -1990,6 +2017,22 @@
       renderPermissionsCollapse();
     });
 
+    $('btn-driver-toggle')?.addEventListener('click', () => {
+      state.driverUserToggled = true;
+      state.driverCollapsed = !state.driverCollapsed;
+      syncCollapsibleCard('card-driver-cockpit', 'btn-driver-toggle', 'btn-driver-toggle-label', state.driverCollapsed);
+    });
+
+    $('btn-ops-toggle')?.addEventListener('click', () => {
+      state.opsCollapsed = !state.opsCollapsed;
+      syncCollapsibleCard('card-ops', 'btn-ops-toggle', 'btn-ops-toggle-label', state.opsCollapsed);
+    });
+
+    $('btn-cursor-toggle')?.addEventListener('click', () => {
+      state.cursorCollapsed = !state.cursorCollapsed;
+      syncCollapsibleCard('card-cursor-workshop', 'btn-cursor-toggle', 'btn-cursor-toggle-label', state.cursorCollapsed);
+    });
+
     // Clickable KPI quick-jump cards
     const handleKpiJump = (target) => {
       if (!target) return;
@@ -2013,6 +2056,11 @@
         if (state.diagnostics?.bridge?.binaryFound) {
           switchTab('overview', { preserveScroll: true });
           const cockpit = $('card-driver-cockpit');
+          if (state.driverCollapsed) {
+            state.driverUserToggled = true;
+            state.driverCollapsed = false;
+            syncCollapsibleCard('card-driver-cockpit', 'btn-driver-toggle', 'btn-driver-toggle-label', false);
+          }
           cockpit?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
           pulseHighlight(cockpit);
         } else {
@@ -2453,7 +2501,7 @@
       const blobUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = blobUrl;
-      a.download = `agy-computer-use-settings-v${BOOT.version || '0.3.23'}.json`;
+      a.download = `agy-computer-use-settings-v${BOOT.version || '0.3.24'}.json`;
       document.body.append(a);
       a.click();
       a.remove();
@@ -2544,6 +2592,7 @@
       renderUpdateState();
       renderDriverCockpit();
       renderCursorWorkshop();
+      renderCollapsibleCards();
     } finally {
       renderingLang = false;
     }
@@ -2575,6 +2624,7 @@
     // Ignore storage restrictions.
   }
   updateSectionHeader();
+  renderCollapsibleCards();
   wireEvents();
   if (IS_EMBEDDED_HOST) {
     try {

@@ -10,39 +10,23 @@
   </head>
   <body>
     <div class="cu-page">
-      <!-- Single-column centered sticky header (ZERO double sidebar!) -->
+      <!-- Single-column centered sticky header (clean borderless bar + underline tabs) -->
       <header id="page-header-wrap" class="cu-header-wrap">
         <div class="cu-header">
           <div class="cu-header-top">
-            <div class="cu-title-group">
-              <button
-                type="button"
-                id="btn-back-top"
-                class="cu-back-btn hidden"
-                data-i18n-title="settings.nav.close_title"
-              >
-                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
-                  <path d="M9.8 3.5L5.3 8l4.5 4.5" stroke-linecap="round" stroke-linejoin="round" />
-                </svg>
-                <span data-i18n="common.back_to_chat">返回对话</span>
-              </button>
-              <div class="cu-brand">
-                <img class="cu-brand-logo" src="/assets/logo.svg" alt="AGY Computer Use" />
-                <h1 class="cu-brand-title">Computer Use</h1>
-                <span id="nav-version" class="cu-version-pill">v0.3.23</span>
-                <button type="button" id="nav-update-pill" class="cu-update-pill hidden"></button>
-              </div>
+            <div class="cu-brand">
+              <img class="cu-brand-logo" src="/assets/logo.svg" alt="AGY Computer Use" />
+              <h1 class="cu-brand-title">Computer Use</h1>
+              <span id="nav-version" class="cu-version-text">v0.3.24</span>
+              <button type="button" id="nav-update-pill" class="cu-update-pill hidden"></button>
             </div>
 
             <div class="cu-header-actions">
               <span id="save-badge" class="save-badge hidden" data-i18n="common.save_badge">已保存</span>
-              <button type="button" id="btn-nav-pip" class="btn-primary" data-i18n="settings.nav.pop_pip">
-                弹出悬浮 PiP
-              </button>
               <button
                 type="button"
                 id="btn-refresh-diag"
-                class="btn-icon"
+                class="btn-icon btn-icon-ghost"
                 data-i18n-title="common.refresh"
                 aria-label="Refresh"
               >
@@ -53,51 +37,36 @@
               <button
                 type="button"
                 id="btn-close-header"
-                class="btn-close-pill hidden"
+                class="btn-icon btn-icon-ghost btn-close-icon hidden"
                 data-i18n-title="settings.nav.close_title"
+                aria-label="Close"
               >
                 <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
                   <path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6" stroke-linecap="round" />
                 </svg>
-                <span data-i18n="common.close">关闭</span>
-                <kbd class="kbd-cap">Esc</kbd>
               </button>
             </div>
           </div>
 
-          <div class="cu-header-nav">
-            <nav class="cu-tabs" role="tablist" aria-label="Settings sections">
-              <button type="button" class="nav-item active" data-tab="overview" role="tab" aria-selected="true">
-                <span data-i18n="settings.nav.overview">概览与诊断</span>
-              </button>
-              <button type="button" class="nav-item" data-tab="preview" role="tab" aria-selected="false">
-                <span data-i18n="settings.nav.preview">悬浮 PiP 与画质</span>
-              </button>
-              <button type="button" class="nav-item" data-tab="mcp" role="tab" aria-selected="false">
-                <span data-i18n="settings.nav.mcp">MCP 工具精简</span>
-              </button>
-              <button type="button" class="nav-item" data-tab="host" role="tab" aria-selected="false">
-                <span data-i18n="settings.nav.host">虚拟屏与宿主</span>
-              </button>
-            </nav>
-
-            <div class="lang-switch" id="header-lang-switch" role="group" aria-label="Language">
-              <button type="button" class="lang-pill" data-lang="auto" data-i18n="common.lang_auto">跟随系统</button>
-              <button type="button" class="lang-pill" data-lang="zh-CN" data-i18n="common.lang_zh">中文</button>
-              <button type="button" class="lang-pill" data-lang="en" data-i18n="common.lang_en">EN</button>
-            </div>
-          </div>
+          <nav class="cu-tabs" role="tablist" aria-label="Settings sections">
+            <button type="button" class="nav-item active" data-tab="overview" role="tab" aria-selected="true">
+              <span data-i18n="settings.nav.overview">概览与诊断</span>
+            </button>
+            <button type="button" class="nav-item" data-tab="preview" role="tab" aria-selected="false">
+              <span data-i18n="settings.nav.preview">悬浮 PiP 与画质</span>
+            </button>
+            <button type="button" class="nav-item" data-tab="mcp" role="tab" aria-selected="false">
+              <span data-i18n="settings.nav.mcp">MCP 工具精简</span>
+            </button>
+            <button type="button" class="nav-item" data-tab="host" role="tab" aria-selected="false">
+              <span data-i18n="settings.nav.host">虚拟屏与宿主</span>
+            </button>
+          </nav>
         </div>
       </header>
 
       <main id="main-scroll" class="cu-scroll">
         <div class="cu-body">
-          <div class="cu-section-intro">
-            <h2 id="section-title" class="section-title" data-i18n="settings.tab.overview.title">概览与诊断</h2>
-            <p id="section-desc" class="section-desc" data-i18n="settings.tab.overview.desc">
-              查看本地驱动运行状态、系统权限与实时截帧性能。
-            </p>
-          </div>
 
           <!-- TAB 1: Overview & Diagnostics -->
           <section id="tab-overview" class="tab-panel">
@@ -187,15 +156,15 @@
                   <button type="button" id="btn-grant-perms" class="btn-secondary" data-i18n="ops.perm.btn">
                     打开权限引导
                   </button>
-                  <button type="button" id="btn-perm-toggle" class="btn-ghost perm-toggle-btn" aria-expanded="true">
+                  <button type="button" id="btn-perm-toggle" class="btn-ghost collapse-toggle-btn" aria-expanded="true">
                     <span id="btn-perm-toggle-label" data-i18n="perm.summary.collapse">收起</span>
-                    <svg class="perm-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                    <svg class="collapse-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
                       <path d="M4 6l4 4 4-4" stroke-linecap="round" stroke-linejoin="round" />
                     </svg>
                   </button>
                 </div>
               </div>
-              <div id="perm-rows-body" class="perm-rows-body">
+              <div id="perm-rows-body" class="card-collapsible-body">
               <div class="row-item">
                 <div class="row-info">
                   <div class="row-title-inline">
@@ -251,9 +220,9 @@
               </div>
             </div>
 
-            <!-- cua-driver Runtime Cockpit Card (Section III #11) -->
-            <div id="card-driver-cockpit" class="card">
-              <div class="card-head">
+            <!-- cua-driver Runtime Cockpit Card (Section III #11, collapsed by default when healthy) -->
+            <div id="card-driver-cockpit" class="card is-collapsed">
+              <div class="card-head card-head-collapsible">
                 <div>
                   <div class="card-title-row">
                     <span class="card-title" data-i18n="settings.driver.title">cua-driver 运行时驾驶舱</span>
@@ -268,7 +237,7 @@
                   <button
                     type="button"
                     id="btn-driver-refresh"
-                    class="btn-icon"
+                    class="btn-icon only-when-expanded"
                     data-i18n-title="settings.driver.refresh"
                     aria-label="Refresh driver status"
                   >
@@ -276,8 +245,16 @@
                       <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6M13.5 2.5v2.9h-2.9" stroke-linecap="round" stroke-linejoin="round" />
                     </svg>
                   </button>
+                  <button type="button" id="btn-driver-toggle" class="btn-ghost collapse-toggle-btn" aria-expanded="false">
+                    <span id="btn-driver-toggle-label" data-i18n="common.expand">展开</span>
+                    <svg class="collapse-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                      <path d="M4 6l4 4 4-4" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                  </button>
                 </div>
               </div>
+
+              <div id="driver-cockpit-body" class="card-collapsible-body">
 
               <div id="driver-cockpit-loading" class="driver-banner hidden" data-i18n="settings.driver.loading">
                 正在读取驱动运行时状态…
@@ -407,28 +384,30 @@
                   <pre id="driver-diagnose-output" class="doctor-output driver-pre"></pre>
                 </details>
               </div>
+              </div>
             </div>
 
-            <div class="card">
-              <div class="card-head">
+            <div id="card-ops" class="card is-collapsed">
+              <div class="card-head card-head-collapsible">
                 <div>
                   <div class="card-title" data-i18n="ops.title">遥测与快速运维</div>
                   <div class="card-sub" data-i18n="ops.sub">
                     重载插件运行环境、管理匿名遥测与导出诊断信息。
                   </div>
                 </div>
-              </div>
-              <div class="row-item">
-                <div class="row-info">
-                  <div class="row-title" data-i18n="ops.reload.title">重载插件</div>
-                  <div class="row-desc" data-i18n="ops.reload.desc">
-                    重启 Sidecar、重置驱动连接与悬浮 PiP，并自动刷新 Antigravity 界面。
-                  </div>
+                <div class="inline-form">
+                  <button type="button" id="btn-reload-plugin" class="btn-secondary" data-i18n="ops.reload.btn">
+                    重载插件
+                  </button>
+                  <button type="button" id="btn-ops-toggle" class="btn-ghost collapse-toggle-btn" aria-expanded="false">
+                    <span id="btn-ops-toggle-label" data-i18n="common.expand">展开</span>
+                    <svg class="collapse-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                      <path d="M4 6l4 4 4-4" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                  </button>
                 </div>
-                <button type="button" id="btn-reload-plugin" class="btn-secondary" data-i18n="ops.reload.btn">
-                  重载插件
-                </button>
               </div>
+              <div id="ops-rows-body" class="card-collapsible-body">
               <div class="row-item">
                 <div class="row-info">
                   <div class="row-title" data-i18n="ops.tele.title">cua-driver 匿名遥测</div>
@@ -459,11 +438,11 @@
                   复制诊断 JSON
                 </button>
               </div>
+              </div>
             </div>
 
             <!-- About & Auto-Update Card -->
             <div id="card-about" class="about-section">
-              <div class="about-section-label" data-i18n="about.title">关于</div>
               <div class="card">
                 <div id="row-update-section" class="row-item about-project-row">
                   <div class="row-info">
@@ -480,7 +459,7 @@
                           <path d="M9.5 2.5h4v4M13.5 2.5L7.5 8.5M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3" />
                         </svg>
                       </button>
-                      <span id="about-version" class="about-ver-pill">v0.3.23</span>
+                      <span id="about-version" class="about-ver-pill">v0.3.24</span>
                     </div>
                     <div id="update-detail" class="row-desc" data-i18n="ops.update.idle">
                       点击检查 GitHub 最新版本，更新完成后自动刷新 Antigravity。
@@ -625,9 +604,9 @@
               </div>
             </div>
 
-            <!-- Virtual Cursor Workshop Card (Section III #11) -->
-            <div id="card-cursor-workshop" class="card">
-              <div class="card-head">
+            <!-- Virtual Cursor Workshop Card (Section III #11, collapsed by default to keep Tab 2 breathable) -->
+            <div id="card-cursor-workshop" class="card is-collapsed">
+              <div class="card-head card-head-collapsible">
                 <div>
                   <div class="card-title-row">
                     <span class="card-title" data-i18n="settings.cursor_workshop.title">虚拟鼠标外观工坊</span>
@@ -637,10 +616,20 @@
                     定制 cua-driver 原生虚拟光标的运动风格、节奏模型、粒子特效与外圈光晕。
                   </div>
                 </div>
-                <button type="button" id="btn-cursor-reset" class="btn-secondary" data-i18n="settings.cursor_workshop.reset">
-                  重置默认
-                </button>
+                <div class="inline-form">
+                  <button type="button" id="btn-cursor-reset" class="btn-secondary only-when-expanded" data-i18n="settings.cursor_workshop.reset">
+                    重置默认
+                  </button>
+                  <button type="button" id="btn-cursor-toggle" class="btn-ghost collapse-toggle-btn" aria-expanded="false">
+                    <span id="btn-cursor-toggle-label" data-i18n="common.expand">展开</span>
+                    <svg class="collapse-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                      <path d="M4 6l4 4 4-4" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                  </button>
+                </div>
               </div>
+
+              <div id="cursor-workshop-body" class="card-collapsible-body">
 
               <div id="cursor-workshop-banner" class="driver-banner driver-banner-warn hidden" data-i18n="settings.cursor_workshop.offline">
                 未检测到 cua-driver：虚拟鼠标外观工坊控件已锁定。
@@ -817,6 +806,7 @@
                   <span class="theme-chip theme-chip-muted" data-i18n="settings.cursor_workshop.themes_empty">暂未检测到光标主题</span>
                 </div>
               </div>
+              </div>
             </div>
 
             <div class="card">
@@ -868,6 +858,9 @@
                   <option value="png" data-i18n="stream.format.png">PNG（全流程无损）</option>
                 </select>
               </div>
+              <details id="stream-advanced-fold" class="stream-advanced-fold">
+                <summary data-i18n="stream.advanced_summary">进阶画质与分辨率参数（4 项）</summary>
+                <div class="stream-advanced-body">
               <div id="row-jpeg-quality" class="row-item">
                 <div class="row-info">
                   <div class="row-title" data-i18n="stream.quality.title">JPEG 压缩质量</div>
@@ -912,6 +905,8 @@
                   <span class="slider"></span>
                 </label>
               </div>
+                </div>
+              </details>
             </div>
           </section>
 
@@ -1024,6 +1019,17 @@
                 <div>
                   <div class="card-title" data-i18n="host.adv.title">Antigravity 宿主集成与高级设置</div>
                   <div class="card-sub" data-i18n="host.adv.sub">控制左侧栏原生入口与自定义驱动二进制路径。</div>
+                </div>
+              </div>
+              <div class="row-item">
+                <div class="row-info">
+                  <div class="row-title" data-i18n="host.lang.title">界面语言（Language）</div>
+                  <div class="row-desc" data-i18n="host.lang.desc">同步应用于设置页、右侧实时小窗与悬浮 PiP 浮窗。</div>
+                </div>
+                <div class="compact-segmented" id="header-lang-switch" role="group" aria-label="Language">
+                  <button type="button" class="compact-seg-btn lang-pill" data-lang="auto" data-i18n="common.lang_auto">跟随系统</button>
+                  <button type="button" class="compact-seg-btn lang-pill" data-lang="zh-CN" data-i18n="common.lang_zh">中文</button>
+                  <button type="button" class="compact-seg-btn lang-pill" data-lang="en" data-i18n="common.lang_en">EN</button>
                 </div>
               </div>
               <div class="row-item">

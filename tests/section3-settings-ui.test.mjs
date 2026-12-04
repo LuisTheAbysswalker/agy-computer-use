@@ -1278,7 +1278,7 @@ test('Settings UI/UX polish: no split dividers before subpanels, recessed well t
   const hasSubpanelMatches = [...html.matchAll(/class="row-item row-has-subpanel"/g)];
   assert.equal(hasSubpanelMatches.length, 2, 'self-test and diagnose header rows must both use .row-has-subpanel');
   assert.match(css, /\.row-item\.row-has-subpanel\s*\{[^}]*border-bottom:\s*0/);
-  assert.match(css, /\.driver-subpanel\s*\{[^}]*padding:\s*2px 18px 16px/);
+  assert.match(css, /\.driver-subpanel\s*\{[^}]*padding:\s*2px 20px 17px/);
 
   // 2. Recessed --s-well tokens and 2-column grids for effects + float/halo pair
   assert.match(css, /--s-well:/);
@@ -1458,4 +1458,34 @@ test('v0.3.23 host theme alignment: Settings & Aux Pane CSS inherit Antigravity 
   const settingsWithoutRoot = settingsCss.replace(/:root(?:\[data-theme="light"\])?\s*\{[\s\S]*?\}/g, '');
   assert.doesNotMatch(settingsWithoutRoot, /#38bdf8|#0284c7|#7dd3fc|#0369a1|rgba\(56,\s*189,\s*248/i);
   assert.doesNotMatch(settingsWithoutRoot, /rgba\(52,\s*211,\s*153|rgba\(251,\s*191,\s*36|rgba\(248,\s*113,\s*113/i);
+});
+
+test('v0.3.24 Settings header simplification, typography scale, and progressive disclosure', () => {
+  const html = readUi('settings.html');
+  const css = readUi('settings.css');
+
+  // 1. Streamlined borderless header: no duplicate Back button, no header PiP button, no duplicate section intro
+  assert.equal(html.includes('id="btn-back-top"'), false, 'duplicate back button must be removed');
+  assert.equal(html.includes('id="btn-nav-pip"'), false, 'duplicate header PiP button must be removed');
+  assert.equal(html.includes('class="cu-section-intro"'), false, 'duplicate section title header must be removed');
+  assert.match(html, /id="btn-close-header"[^>]*btn-close-icon/);
+
+  // Language switcher relocated into Tab 4 (#tab-host) instead of crowding the sticky header
+  const headerHtml = html.slice(0, html.indexOf('</header>'));
+  const tabHostHtml = html.slice(html.indexOf('id="tab-host"'));
+  assert.equal(headerHtml.includes('id="header-lang-switch"'), false, 'language switcher must not crowd top header');
+  assert.equal(tabHostHtml.includes('id="header-lang-switch"'), true, 'language switcher must live cleanly in Tab 4');
+
+  // 2. Upgraded readable typography scale aligned with Antigravity host (16px native shell)
+  assert.match(css, /html,\s*body\s*\{[\s\S]*?font-size:\s*15px;/);
+  assert.match(css, /\.row-title\s*\{[\s\S]*?font-size:\s*15px;/);
+  assert.match(css, /\.row-desc\s*\{[\s\S]*?font-size:\s*14px;/);
+  assert.match(css, /\.card-title\s*\{[\s\S]*?font-size:\s*16px;/);
+  assert.match(css, /\.nav-item\s*\{[\s\S]*?font-size:\s*15px;/);
+
+  // 3. Progressive disclosure: power-user cards default-collapsed & stream expert knobs folded
+  assert.match(html, /id="card-driver-cockpit"\s+class="card is-collapsed"/);
+  assert.match(html, /id="card-ops"\s+class="card is-collapsed"/);
+  assert.match(html, /id="card-cursor-workshop"\s+class="card is-collapsed"/);
+  assert.match(html, /<details id="stream-advanced-fold"/);
 });

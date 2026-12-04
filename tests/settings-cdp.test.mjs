@@ -542,7 +542,7 @@ test('settings language sanitization and clean UI without trycua/cua noise', asy
       assert.ok(fakeWin.AgyCuToolDocsZh.params.element_token.length > 10);
 
       const html = await (await fetch(`${srv.origin}/settings?token=adm`)).text();
-      assert.match(html, /id="btn-back-top"/);
+      assert.doesNotMatch(html, /id="btn-back-top"/);
       assert.match(html, /id="btn-close-header"/);
       assert.match(html, /id="header-lang-switch"/);
       assert.match(html, /src="\/assets\/tool-docs-zh\.js"/);

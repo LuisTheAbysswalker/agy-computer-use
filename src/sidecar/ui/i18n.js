@@ -7,6 +7,8 @@
       'common.save_badge': '已保存',
       'common.refresh': '刷新状态',
       'common.close': '关闭',
+      'common.expand': '展开',
+      'common.collapse': '收起',
       'common.back_to_chat': '返回对话',
       'common.hide': '隐藏',
       'common.copy': '复制',
@@ -195,6 +197,7 @@
       'stream.expanded_dim.2560': '2560 px（2.5K 原生级）',
       'stream.autofollow.title': '默认开启「自动跟随」',
       'stream.autofollow.desc': '优先自动锁定虚拟屏幕内的窗口，其次跟踪活跃后台窗口。',
+      'stream.advanced_summary': '进阶画质与分辨率参数（4 项）',
 
       // MCP tab
       'mcp.profile.title': '工具精简档位',
@@ -694,6 +697,8 @@
       'common.save_badge': 'Saved',
       'common.refresh': 'Refresh',
       'common.close': 'Close',
+      'common.expand': 'Expand',
+      'common.collapse': 'Collapse',
       'common.back_to_chat': 'Back to Chat',
       'common.hide': 'Hide',
       'common.copy': 'Copy',
@@ -882,6 +887,7 @@
       'stream.expanded_dim.2560': '2560 px (2.5K Native)',
       'stream.autofollow.title': 'Enable Auto-Follow by Default',
       'stream.autofollow.desc': 'Prioritizes windows inside virtual displays, then active background apps.',
+      'stream.advanced_summary': 'Advanced quality & resolution options (4)',
 
       // MCP tab
       'mcp.profile.title': 'Tool Filtering Profile',
