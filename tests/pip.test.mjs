@@ -1453,6 +1453,10 @@ test('macos-pip.swift guards resize mutations behind throttle gate and resets pa
     swiftSrc.includes('__agyPipPointerMove') && swiftSrc.includes('pushPointerMoveToJs('),
     'PipController must drive native pointer coordinates to __agyPipPointerMove so hover states and tooltips work in non-activating WKWebView',
   );
+  assert.ok(
+    swiftSrc.includes('hoverExitWatchdog') && swiftSrc.includes('handlePointerExitedPanel()'),
+    'PipController must run a hover-only mouseLocation watchdog to recover from dropped NSTrackingArea.mouseExited events',
+  );
 });
 
 function createPipJsSandbox({

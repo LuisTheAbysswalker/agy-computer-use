@@ -11,6 +11,10 @@
   const hudMeter = SHARED.createHudMeter();
   const ICONS = SHARED.ICONS;
   const NATIVE_HOST = window.webkit?.messageHandlers?.pipHost || null;
+  if (NATIVE_HOST) {
+    document.documentElement?.classList?.add('native-host');
+    document.getElementById('pip-shell')?.classList?.add('native-host');
+  }
 
   const state = {
     selected:

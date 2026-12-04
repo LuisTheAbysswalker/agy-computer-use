@@ -518,6 +518,48 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     private var lastJsPointerSentAt: TimeInterval = 0
     private var pendingJsPointerCss: CGPoint? = nil
     private var pendingJsPointerWork: DispatchWorkItem? = nil
+    private var hoverExitWatchdog: Timer? = nil
+
+    private func stopHoverExitWatchdog() {
+        hoverExitWatchdog?.invalidate()
+        hoverExitWatchdog = nil
+    }
+
+    private func startHoverExitWatchdog() {
+        guard hoverExitWatchdog == nil else { return }
+        // Non-activating NSPanel / WKWebView can drop NSTrackingArea.mouseExited on fast flicks,
+        // screenshot hotkeys, or frame animations. Poll mouseLocation at 120ms ONLY while hovered
+        // (zero timers at rest) so PiP is guaranteed to return to resting quiet state promptly.
+        let timer = Timer(timeInterval: 0.12, repeats: true) { [weak self] _ in
+            guard let self = self else { return }
+            if self.isUserDragging || self.isUserResizing { return }
+            guard let panel = self.panel, panel.isVisible,
+                  NSPointInRect(NSEvent.mouseLocation, panel.frame) else {
+                self.handlePointerExitedPanel()
+                return
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        hoverExitWatchdog = timer
+    }
+
+    private func markPointerInsidePanel() {
+        pointerInsidePanel = true
+        startHoverExitWatchdog()
+    }
+
+    private func handlePointerExitedPanel() {
+        stopHoverExitWatchdog()
+        cancelPendingJsPointer()
+        let wasInside = pointerInsidePanel
+        pointerInsidePanel = false
+        currentCursorKind = "default"
+        needsFreshCursorCommit = false
+        if wasInside {
+            NSCursor.arrow.set()
+            notifyJs("window.__agyPipHover && window.__agyPipHover(false)")
+        }
+    }
 
     private func cancelPendingJsPointer() {
         pendingJsPointerWork?.cancel()
@@ -645,6 +687,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
 
     private func resetCursorIfOwned() {
         let owned = pointerInsidePanel || isUserDragging || isUserResizing
+        stopHoverExitWatchdog()
         cancelPendingJsPointer()
         pointerInsidePanel = false
         isUserDragging = false
@@ -806,19 +849,16 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         let container = PipHoverContainerView(frame: NSRect(origin: .zero, size: frame.size))
         container.onHoverChange = { [weak self] inside in
             guard let self = self else { return }
-            self.pointerInsidePanel = inside
             if inside {
+                self.markPointerInsidePanel()
                 self.needsFreshCursorCommit = true
                 if self.currentCursorKind == "default" {
                     self.currentCursorKind = "grab"
                 }
+                self.notifyJs("window.__agyPipHover && window.__agyPipHover(true)")
             } else if !self.isUserDragging && !self.isUserResizing {
-                self.cancelPendingJsPointer()
-                self.currentCursorKind = "default"
-                self.needsFreshCursorCommit = false
-                NSCursor.arrow.set()
+                self.handlePointerExitedPanel()
             }
-            self.notifyJs("window.__agyPipHover && window.__agyPipHover(\(inside ? "true" : "false"))")
         }
         container.onMouseMovedInBounds = { [weak self] localPoint in
             self?.applyDesiredCursor(at: localPoint)
@@ -1309,13 +1349,13 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             pointerHitRects = parseHitRects(body["pointer"])
             resizeHitRects = parseHitRects(body["resize"])
             if let localPt = currentLocalMousePoint() {
-                pointerInsidePanel = true
+                markPointerInsidePanel()
                 applyDesiredCursor(at: localPt, forceCommit: true)
             }
         case "setCursor":
             if let kind = body["kind"] as? String {
                 if let localPt = currentLocalMousePoint() {
-                    pointerInsidePanel = true
+                    markPointerInsidePanel()
                     applyDesiredCursor(at: localPt, forceCommit: true)
                 } else {
                     currentCursorKind = kind
@@ -1358,13 +1398,11 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             dragMovedEnough = false
             let mouse = NSEvent.mouseLocation
             if NSPointInRect(mouse, panel.frame) {
-                pointerInsidePanel = true
+                markPointerInsidePanel()
                 currentCursorKind = "grab"
                 applyDesiredCursor(forceCommit: true)
             } else {
-                pointerInsidePanel = false
-                currentCursorKind = "default"
-                NSCursor.arrow.set()
+                handlePointerExitedPanel()
             }
         case "resizeStart":
             cancelPendingJsPointer()
@@ -1402,14 +1440,12 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             isUserResizing = false
             let mouse = NSEvent.mouseLocation
             if NSPointInRect(mouse, panel.frame) {
-                pointerInsidePanel = true
+                markPointerInsidePanel()
                 let localPt = NSPoint(x: mouse.x - panel.frame.origin.x, y: mouse.y - panel.frame.origin.y)
                 currentCursorKind = isPointInResizeGrip(localPt) ? "nwse-resize" : "grab"
                 applyDesiredCursor(at: localPt, forceCommit: true)
             } else {
-                pointerInsidePanel = false
-                currentCursorKind = "default"
-                NSCursor.arrow.set()
+                handlePointerExitedPanel()
             }
         case "drag":
             if let event = NSApp.currentEvent {

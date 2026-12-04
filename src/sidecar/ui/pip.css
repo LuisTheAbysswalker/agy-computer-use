@@ -38,7 +38,7 @@ body {
   transition: box-shadow 0.16s ease;
 }
 
-.pip-shell:hover::after,
+.pip-shell:not(.native-host):hover::after,
 .pip-shell.is-hovered::after {
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.24);
 }
@@ -151,7 +151,7 @@ html.native-stream body,
   margin-left: 5px;
 }
 
-.pip-shell:hover .pip-status-chip,
+.pip-shell:not(.native-host):hover .pip-status-chip,
 .pip-shell.is-hovered .pip-status-chip,
 .pip-shell.controls-pinned .pip-status-chip {
   opacity: 0;
@@ -169,15 +169,15 @@ html.native-stream body,
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 8px 10px 14px;
-  background: linear-gradient(to bottom, rgba(7, 9, 14, 0.74) 0%, rgba(7, 9, 14, 0.28) 62%, transparent 100%);
+  padding: 8px 10px 16px;
+  background: linear-gradient(to bottom, rgba(7, 9, 14, 0.84) 0%, rgba(7, 9, 14, 0.44) 66%, transparent 100%);
   opacity: 0;
   transform: translateY(-2px);
   transition: opacity 0.16s ease, transform 0.16s ease;
   pointer-events: none;
 }
 
-.pip-shell:hover .pip-top-scrim,
+.pip-shell:not(.native-host):hover .pip-top-scrim,
 .pip-shell.is-hovered .pip-top-scrim,
 .pip-shell.controls-pinned .pip-top-scrim {
   opacity: 1;
@@ -252,7 +252,7 @@ html.native-stream body,
   pointer-events: none;
 }
 
-.pip-shell:hover .pip-hover-controls,
+.pip-shell:not(.native-host):hover .pip-hover-controls,
 .pip-shell.is-hovered .pip-hover-controls,
 .pip-shell.controls-pinned .pip-hover-controls {
   opacity: 1;
@@ -288,7 +288,7 @@ html.native-stream body,
   transition: background 0.12s ease, box-shadow 0.12s ease, color 0.12s ease, transform 0.1s ease;
 }
 
-.pip-btn:hover,
+html:not(.native-host) .pip-btn:hover,
 .pip-btn.is-hover {
   background: rgba(255, 255, 255, 0.22);
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.2);
@@ -322,7 +322,7 @@ html.native-stream body,
   transition: opacity 0.12s ease, transform 0.12s ease;
 }
 
-.pip-btn[data-tip]:hover::after,
+html:not(.native-host) .pip-btn[data-tip]:hover::after,
 .pip-btn.is-hover[data-tip]::after {
   opacity: 1;
   transform: translateX(-50%) translateY(0);
@@ -333,7 +333,7 @@ html.native-stream body,
   transform: translateY(2px);
 }
 
-.pip-btn:first-child[data-tip]:hover::after,
+html:not(.native-host) .pip-btn:first-child[data-tip]:hover::after,
 .pip-btn:first-child.is-hover[data-tip]::after {
   transform: translateY(0);
 }
@@ -344,7 +344,7 @@ html.native-stream body,
   transform: translateY(2px);
 }
 
-.pip-btn:last-child[data-tip]:hover::after,
+html:not(.native-host) .pip-btn:last-child[data-tip]:hover::after,
 .pip-btn:last-child.is-hover[data-tip]::after {
   transform: translateY(0);
 }
@@ -368,7 +368,7 @@ html.native-stream body,
   color: #7dd3fc;
 }
 
-.pip-btn.active:hover,
+html:not(.native-host) .pip-btn.active:hover,
 .pip-btn.active.is-hover {
   background: rgba(56, 189, 248, 0.4);
   box-shadow: inset 0 0 0 1px rgba(186, 230, 253, 0.72);
@@ -381,7 +381,7 @@ html.native-stream body,
   color: #fcd34d;
 }
 
-.pip-btn.paused:hover,
+html:not(.native-host) .pip-btn.paused:hover,
 .pip-btn.paused.is-hover {
   background: rgba(251, 191, 36, 0.38);
   box-shadow: inset 0 0 0 1px rgba(253, 224, 71, 0.72);
@@ -397,7 +397,7 @@ html.native-stream body,
     left: 0;
     transform: translateY(2px);
   }
-  #pip-expand[data-tip]:hover::after,
+  html:not(.native-host) #pip-expand[data-tip]:hover::after,
   #pip-expand.is-hover[data-tip]::after {
     transform: translateY(0);
   }
@@ -407,7 +407,7 @@ html.native-stream body,
   color: #fda4af;
 }
 
-.pip-btn-danger:hover,
+html:not(.native-host) .pip-btn-danger:hover,
 .pip-btn-danger.is-hover {
   background: rgba(239, 68, 68, 0.36);
   box-shadow: inset 0 0 0 1px rgba(248, 113, 113, 0.6);
@@ -421,7 +421,7 @@ html.native-stream body,
   color: #ffffff;
 }
 
-.pip-btn-danger.armed:hover,
+html:not(.native-host) .pip-btn-danger.armed:hover,
 .pip-btn-danger.armed.is-hover {
   background: rgba(220, 38, 38, 0.96);
   box-shadow: inset 0 0 0 1px rgba(254, 226, 226, 0.85);
@@ -441,7 +441,7 @@ html.native-stream body,
   transition: opacity 0.16s ease;
 }
 
-.pip-shell.expanded:hover .pip-expanded-hint,
+.pip-shell.expanded:not(.native-host):hover .pip-expanded-hint,
 .pip-shell.expanded.is-hovered .pip-expanded-hint {
   opacity: 1;
 }
@@ -466,8 +466,8 @@ html.native-stream body,
   font-size: 10px;
   white-space: nowrap;
   flex-shrink: 0;
-  color: rgba(203, 213, 225, 0.86);
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.78);
+  color: rgba(241, 245, 249, 0.94);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.88);
 }
 
 .pip-toast {
@@ -507,7 +507,7 @@ html.native-stream body,
   transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
-.pip-zoom-pill:hover,
+html:not(.native-host) .pip-zoom-pill:hover,
 .pip-zoom-pill.is-hover {
   background: rgba(56, 189, 248, 0.32);
   border-color: rgba(125, 211, 252, 0.68);
@@ -534,7 +534,7 @@ html.native-stream body,
   transition: background 0.14s ease, color 0.14s ease;
 }
 
-.pip-unlock-btn:hover,
+html:not(.native-host) .pip-unlock-btn:hover,
 .pip-unlock-btn.is-hover {
   background: rgba(56, 189, 248, 0.34);
   border-color: rgba(125, 211, 252, 0.72);
@@ -562,12 +562,12 @@ html.native-stream body,
   transition: color 0.14s ease, background 0.14s ease;
 }
 
-.pip-shell:hover .pip-resize-grip,
+.pip-shell:not(.native-host):hover .pip-resize-grip,
 .pip-shell.is-hovered .pip-resize-grip {
   color: rgba(248, 250, 252, 0.64);
 }
 
-.pip-resize-grip:hover,
+html:not(.native-host) .pip-resize-grip:hover,
 .pip-resize-grip.is-hover,
 .pip-resize-grip.resizing {
   color: #ffffff;
