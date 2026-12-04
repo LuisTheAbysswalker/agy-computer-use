@@ -3,7 +3,7 @@
   "args": ["main.mjs"],
   "restart_policy": "on-failure",
   "display_name": "AGY Computer Use",
-  "description": "Codex-style live desktop & virtual-display preview monitor for background Computer Use agents powered by cua-driver.",
+  "description": "Codex-style 60fps native macOS floating PiP (auto-pop, Smart Rescue, ghost opacity, H.264 recording, virtual cursor), right split live console, X-Ray AX picker & full-width Settings powered by cua-driver.",
   "has_web_ui": true,
   "agent_permissions": {
     "allows_user_interactions": false

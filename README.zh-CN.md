@@ -5,8 +5,8 @@
 <h1 align="center">AGY Computer Use</h1>
 
 <p align="center">
-  <strong>Google Antigravity 一体化桌面操控插件 —— 基于开源 <a href="https://github.com/trycua/cua"><code>cua-driver</code>（<code>trycua/cua</code>）</a> 直接封装而成。</strong><br/>
-  零第三方 npm 依赖 · 精简去冗余 MCP 代理（省 38%–71% Schema）· 仿 Codex 自动置顶悬浮 PiP（默认开启）· 极简侧栏伴随视图与全宽设置页
+  <strong>Google Antigravity 桌面操控与仿 Codex 60fps 悬浮 PiP 旗舰插件 —— 基于开源 <a href="https://github.com/trycua/cua"><code>cua-driver</code></a> 构建。</strong><br/>
+  零第三方 npm 依赖 · 60fps 原生悬浮 PiP（自动弹出 / 智能捞回 / 静息半透明 / 1080p MP4 录屏 / 虚拟光标）· 虚拟屏 &amp; X-Ray 控件拾取 · 精简 MCP 代理（省 38%–71% Token）
 </p>
 
 <p align="center">
@@ -78,39 +78,30 @@
 
 **AGY Computer Use** 在开源 `trycua/cua` 基础上将两者完整封装为一个 Antigravity 插件：
 
-### 1. 精简桌面 MCP 代理（`mcp_config.json` + `src/mcp/`）
-- **跨平台自动寻址**：自动定位本机 `cua-driver`（支持 macOS / Windows / Linux），无需写死个人路径；若启动时未安装，后续装好会自动热发现。
-- **工具分档瘦身**（通过 `AGY_CU_TOOL_PROFILE` 切换）：
+### 1. 旗舰亮点：仿 Codex 60 fps 原生悬浮 PiP 小窗（macOS 原生，默认开启）（`src/pip/`）
+- **原生非激活 `NSPanel`、60 fps GPU 硬件流与隐私隔离 1080p MP4 录屏**：使用 Swift + Cocoa + `ScreenCaptureKit` + `WKWebView` 原生构建（后台异步预编译并按哈希缓存）——无 Dock 图标（`.accessory`）、跨全屏/多桌面空间置顶（`.canJoinAllSpaces`），零拷贝 `IOSurface` GPU 直出最高 **60 fps**，放大/拖拽缩放与跨屏移入虚拟屏时自动重建流畅无闪烁，**绝不抢占当前键鼠焦点**。内置 **60 fps 隐私隔离单窗口 1080p H.264 MP4 录制**，直接输出至 `~/Movies/AGY Computer Use/`（失焦自动保活，切换窗口或退出前安全封口）。
+- **智能捞回、原生 `NSMenu`、静息半透明与弹性交互**：内置**智能捞回（Smart Rescue）**（点击 `#pip-focus` 自动把虚拟屏窗口拉回主屏并聚焦）、原生 `NSMenu` 窗口切换与右键菜单、空闲态**静息半透明（`0.55`）**、**四角磁吸贴靠**与仿 Codex **内容橡皮筋弹性回弹**，同时支持一键跨应用置顶、无损 PNG 截图复制与光标中心滚轮缩放。
+- **默认 `Auto` 自适应帧率与主内容区动态锚定**：默认按引擎最高流畅度起跑（macOS GPU 60 fps），温控升温、低电量或静止画面自动平滑降档省电，画面一动立即满速回弹；默认锚定在 Antigravity 主对话区左上角（不遮挡侧栏与顶栏），随主窗移动缩放实时重新锚定并记住手动拖拽位置。
+- **多会话隔离、浏览器工具归因与跨平台兜底**：MCP 代理按保序队列成对上报 `start`/`finish` 活动，精准解析 `pid`、`window_id`、`element_token`、`desktop+browser` `target_id` 与中英文应用别名；Windows/Linux 或无 Swift 环境自动兜底展开右侧分屏控制台。
+
+### 2. 精简桌面 MCP 代理与实时热同步（`mcp_config.json` + `src/mcp/`）
+- **跨平台自动寻址与热重启**：自动定位本机 `cua-driver`（macOS / Windows / Linux），修改自定义驱动路径时自动热重启上游进程。
+- **4 档工具瘦身（支持 `notifications/tools/list_changed` 热同步）**：
   - `desktop` *（默认）*：**33 个核心桌面工具（约 132 KB，裁剪 37.8% Schema）**——裁掉浏览器冲突工具、已废弃接口与光效调参工具，完整保留后台窗口操控、无障碍树、批量执行（`run_steps` / `run_script`）、原生菜单（`invoke_menu`）与 macOS 虚拟屏（`agent_display`）。
-  - `desktop+browser`：**45 个工具**——在 `desktop` 核心之上额外开放 **12 个真实 `cua-driver` 浏览器自动化工具**（`page`、`get_browser_state`、`browser_prepare`、`browser_navigate`、`browser_motion_policy`、`browser_click`、`browser_type`、`browser_select`、`browser_dialog`、`browser_set_input_files`、`browser_download`、`browser_pointer`），适合需要直接经由 `cua-driver` 操控浏览器窗口的场景。
+  - `desktop+browser`：**45 个工具**——额外开放 **12 个真实 `cua-driver` 浏览器自动化工具**（`page`、`get_browser_state`、`browser_*`），完整支持窗口与会话归因。
   - `minimal`：**16 个极简核心工具（约 62 KB，裁剪 70.6% Schema）**，极致省 Token。
-  - `full`：**透传全部 63 个上游 `cua-driver` 工具**。
-  - 支持 `AGY_CU_EXTRA_TOOLS` / `AGY_CU_DISABLE_TOOLS`（逗号分隔）按需增删单个工具。
-- **高可靠与 Fail-Closed 安全过滤**：
-  - 字节级 NDJSON 帧解析（`src/shared/ndjson.mjs`），杜绝大帧字符串反复拷贝。
-  - 档位外或非法工具调用直接在本地拦截；上游进程意外退出时自动拉起并透明重做 MCP `initialize` 握手；未安装驱动时优雅返回安装指引，不导致宿主崩溃循环。
+  - `full`：**透传全部 63 个上游 `cua-driver` 工具**，并支持按工具粒度自定义覆写。
+- **高可靠与 Fail-Closed 安全过滤**：字节级 NDJSON 帧解析、档位外调用本地拦截、上游异常退出自动拉起并透明重做 MCP 握手。
 
-### 2. 仿 Codex 自动弹出置顶悬浮 PiP 小窗（macOS 原生，默认开启）（`src/pip/`）
-- **原生非激活 `NSPanel`、60 fps GPU 硬件流与隐私隔离单窗口 MP4 录屏**：使用 Swift + Cocoa + `ScreenCaptureKit` + `WKWebView` 原生构建（后台异步预编译并按哈希缓存）——无 Dock 图标（`.accessory`）、跨全屏/多桌面空间置顶（`.canJoinAllSpaces`），零拷贝 `IOSurface` GPU 直出最高 **60 fps**，放大/拖拽缩放时原地热更新配置零黑屏闪烁，**绝不抢占当前键鼠焦点**。内置 **60 fps 隐私隔离单窗口 MP4 录制**，直接输出至 `~/Movies/AGY Computer Use/`（焦点切换期间不断流，切换窗口或退出前自动安全封装收尾）。
-- **原生菜单、智能捞回、静息半透明与弹性交互**：内置原生 `NSMenu` 窗口切换器与右键菜单、**智能捞回（Smart Rescue）**（点击 `#pip-focus` 自动把虚拟屏里的窗口拉回主屏并前置聚焦）、空闲态**静息半透明（Resting Ghost Opacity，`0.55`）**、**四角磁吸贴靠**与仿 Codex **内容橡皮筋弹性回弹**，同时支持一键跨应用置顶、无损 PNG 截图复制与光标中心滚轮缩放。
-- **默认 `Auto` 自适应帧率调控**：默认按当前引擎最高流畅度运行（macOS 原生 GPU 流起跑 60 fps，通用回退流满速追帧），在温控升温、低电量模式、采集延迟升高或静止画面（连续 `304`）时平滑自动降档省电，画面一动立即回弹满速（也可手动锁定 `60 / 30 / 15 / 10 / 6 / 3 fps`）。
-- **锚定在 Antigravity 主内容区**：默认停靠主对话区域左上角（不遮挡左侧栏与顶栏），随窗口移动、缩放与多屏自动适配，手动拖拽后记住位置，切换角落立即平滑归位。
-- **精准目标追踪、多会话隔离与最近操作时间线**：内置 MCP 代理成对上报 `start`/`finish` 在途状态，解析 `pid`、`window_id`、`element_token` 快照句柄、`run_steps` 嵌套步骤以及中英文应用别名（如 `Calculator` ↔ `计算器`），并结合显式 `conversation_id` 与带缓存的本地会话日志精确归因，同时记录不含文本与画面的隐私安全最近操作时间线。
-- **跨平台自动兜底**：在 Windows / Linux（或 macOS 缺少 Swift 编译环境）下，自动兜底展开 Antigravity 右侧分屏控制台（同一任务最多兜底拉起一次，无 CDP 时手动点击退回独立大窗）。
+### 3. 跟随宿主主题的右侧分屏控制台、X-Ray 控件拾取与独立高清大窗（`sidecars/live_pane` + `src/sidecar/`）
+- **实时继承 Antigravity 主题、活跃会话管理与 SSE 审计时间线**：动态继承宿主 `--background` / `--primary` / `--card-border` / `--success` / `--warning` / `--error` 配色——提供待命卡片（一键弹 PiP / 独立大窗、虚拟屏开关、两段式急停）、Admin 专属**活跃会话管理**与两段式单会话撤销、**SSE 实时推送**与 `autoFollow` 秒切目标、16 帧**胶片带** + 按需 40 条时间线，并支持隐私脱敏导出 **`run_steps` 与原生 15 工具 `cua_script` 沙箱脚本**。
+- **四端统一虚拟光标与灯箱 X-Ray 控件透视（"Point & Prompt"）**：PiP、右侧分屏、高清灯箱与独立 `/viewer` 四端同步呈现 Agent 虚拟光标与点击反馈；展开 `1600px` 高清灯箱后可开启 **X-Ray 无障碍控件拾取**，悬停预览控件框、点击一键复制结构化定位提示词。
+- **零干扰极速实时流与只读独立大窗（`⤢`，`/viewer`）**：复用单条 `cua-driver mcp` 管道，默认 JPEG（`q=82`，比 PNG **小 3.5×–4.3×**）、单飞微缓存、SHA-1 ETag `304` 去重、空闲轮询指数退避，以及最小权限 `viewerToken` 只读隔离。
 
-### 3. 原生风格右侧分屏控制台与双层高清视图（`sidecars/live_pane` + `src/sidecar/`）
-- **贴合原生质感、活跃会话管理与 SSE 审计时间线**：空闲时展示清爽的待命卡片（一键弹 PiP / 独立大窗、macOS 虚拟屏开关、两段式急停）、**活跃会话管理**（仅管理员可见，支持按会话两段式精准撤销）、基于 **SSE 实时事件流** 的可折叠**最近操作记录**审计胶片时间线与隐私脱敏 **`run_steps` / `run_script` 一键导出**，以及支持快速筛选的窗口列表（悬停提供**前置激活**、**移入虚拟屏 / 移回主屏**与**一键弹 PiP**），折叠态零后台截帧定时器。
-- **跨端统一虚拟光标与灯箱 X-Ray 控件拾取（"Point & Prompt"）**：**统一虚拟光标叠加层**在 PiP、右侧分屏、高清灯箱与独立高清 `/viewer` 四端同步呈现 Agent 光标轨迹与点击反馈；点击画面展开高清灯箱（`1600px`，支持 `Space` / `+`/`-`/`0` / `C` / `S` 快捷键、无损 PNG 下载与剪贴板一键复制）后，可开启 **X-Ray 无障碍控件透视（Point & Prompt）**，悬停预览实时控件框、点击一键复制结构化定位提示词。
-- **零干扰极速实时流**：复用单条常驻 `cua-driver mcp` 管道，全程 `display_only: true` + `include_accessibility_tree: false`，默认 JPEG 流（`q=82`，单帧体积比 PNG **缩小 3.5×–4.3×**），配合单飞 + 微缓存合并、SHA-1 ETag `304` 去重、点击灯箱 `1600px` 真高清放大与按需无损 **PNG** 抓拍。
-- **只读独立高清大窗（`⤢`，`/viewer`）**：使用最小权限隔离的只读 `viewerToken`（地址栏自动清除 + `HttpOnly; SameSite=Strict` 刷新 Cookie 维持重载可用，API 严格要求 Header Token 并对诊断、会话与时间线接口强制 Admin 权限隔离）。
-
-### 4. 原生左侧栏单栏设置、诊断与一键更新（`src/cdp/` + `/settings`）
-- **原生单栏大屏设置**：当 Antigravity 开启本地调试端口时，以零宿主重排开销与轻量心跳同步零冲突挂载单色 **Computer Use** 入口，点击展开单栏吸顶设置大屏，支持可点击快捷跳转 KPI 卡片与 **中英双语自动实时同步**。
-- **`cua-driver` 运行时驾驶舱**：实时查看本地驱动版本、切换 `stable` / `nightly` 发布通道、在线应用驱动升级、按需触发**四项端到端自检**（权限 / 读屏 / 指针 / 后台打字），并一键采集含 TCC 权限归属的**深度排错报告**（`cua-driver diagnose`）。
-- **虚拟鼠标外观工坊**：直接在设置页定制 `cua-driver` 原生虚拟光标的**运动风格（Style）**、**节奏模型（Timing）**、**粒子与光晕特效（Effects）**、**动作徽章（Badges）**，并只读查看本地已安装的**光标主题（Themes）**。
-- **内置插件非阻塞自动更新与一键重载**：支持异步检查更新与原地热更新（兼容 `git clone` 脏工作区保护及限流校验的 AGY Market 压缩包安装）、配置 JSON 导出/导入、恢复默认两段式防误触确认，以及一键**重载插件**热重启 Sidecar 并通过 CDP 自动刷新 Antigravity。
-- **无调试端口无缝回退**：即使未开启 CDP 调试端口，点击右侧控制台顶栏的 **`⚙`** 图标也能直接打开完全一致的设置页。
-- **共享原子配置（`settings.json`）与交互式 MCP 工具明细卡片**：配置保存在 `~/.gemini/antigravity/plugin_data/agy-computer-use/settings.json`，**Sidecar 与 MCP 代理实时共享热读取**——可视化切换全部 4 个工具档位（`minimal` 16 / `desktop` 33 / `desktop+browser` 45 / `full` 63），支持搜索与状态筛选标签（`全部 / 已启用 / 已关闭 / 自定义`）浏览全部 63 个工具卡片与独立开关，点击卡片弹窗查看完整中文文档与结构化参数表；支持配置 `Auto` 帧率、PiP、虚拟屏、遥测、权限引导与诊断导出。
+### 4. 极简宿主主题设置大屏、驱动驾驶舱与虚拟鼠标工坊（`src/cdp/` + `/settings`）
+- **无框极简吸顶与原生字号比例**：在 Antigravity 左侧栏挂载单色 **Computer Use** 入口，打开与宿主主题/字号一致的单栏设置大屏（极简下划线 Tab、可点击跳转 KPI、低频模块按需折叠、中英双语实时同步）。
+- **`cua-driver` 运行时驾驶舱与虚拟鼠标工坊**：查看本地驱动版本、切换 `stable` / `nightly` 通道、在线升级并自动重连 MCP 桥接、一键运行**四项端到端自检**与 **TCC 归属深度排错**，并可定制原生虚拟光标的**运动风格、节奏、特效、徽章与主题**。
+- **内置安全自更新、可视化 63 工具目录与无 CDP 回退**：支持重定向/符号链接/脏工作区 fail-closed 校验的异步热更新、录屏期自动延后热重载、JSON 配置备份导入导出、63 工具可视化筛选与独立开关，无 CDP 时点 **`⚙`** 自动回退独立窗口。
 
 ---
 

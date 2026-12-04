@@ -1,9 +1,9 @@
 {
   "name": "agy-computer-use",
-  "version": "0.3.25",
+  "version": "0.3.26",
   "private": false,
   "type": "module",
-  "description": "AGY Computer Use — All-in-one Google Antigravity plugin packaged directly on top of open-source cua-driver (trycua/cua): lean desktop MCP proxy + Codex-style live desktop & virtual-display preview Sidecar.",
+  "description": "AGY Computer Use — Native 60fps floating PiP (auto-pop, zero focus hijack, Smart Rescue, ghost opacity, H.264 recording, virtual cursor), virtual displays, X-Ray AX picker & lean desktop MCP proxy on cua-driver.",
   "license": "MIT",
   "homepage": "https://github.com/LuisTheAbysswalker/agy-computer-use#readme",
   "repository": {

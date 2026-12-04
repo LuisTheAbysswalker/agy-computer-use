@@ -1,18 +1,18 @@
 ---
 name: agy-computer-use
-description: Operate native desktop applications in the background (or inside a macOS virtual display) via AGY Computer Use's lean desktop MCP server, and open the Codex-style live preview Sidecar panel in Antigravity's right Aux Pane. Use whenever the user asks to control a native GUI app, open the live computer-use preview, watch an agent automate desktop apps, or check Computer Use permissions.
+description: Operate native desktop applications in the background (or inside a macOS virtual display) via AGY Computer Use's lean desktop MCP server, featuring a Codex-style 60fps native macOS floating PiP (auto-pop, zero focus hijack, Smart Rescue, ghost opacity, 1080p MP4 recording, virtual cursor), right Aux Pane live preview with X-Ray AX Picker, and host-themed Settings. Use whenever the user asks to control a native GUI app, open the live computer-use preview, watch an agent automate desktop apps, or check Computer Use permissions.
 ---
 
 # AGY Computer Use (`agy-computer-use`)
 
-`agy-computer-use` is packaged directly on top of the open-source [`cua-driver` (`trycua/cua`)](https://github.com/trycua/cua) runtime and bundles two tightly integrated capabilities:
+`agy-computer-use` is built on the open-source [`cua-driver` (`trycua/cua`)](https://github.com/trycua/cua) runtime and bundles two tightly integrated capabilities:
 
-1. **Lean Desktop MCP (`agy-computer-use_desktop`)**: Curated tool profiles (`AGY_CU_TOOL_PROFILE`, hot-read from `~/.gemini/antigravity/plugin_data/agy-computer-use/settings.json` with per-tool overrides via `AGY_CU_EXTRA_TOOLS` / `AGY_CU_DISABLE_TOOLS`) that also notify the local Sidecar on GUI tool activity:
+1. **Flagship Auto-Popup 60fps Floating PiP & Host-Themed Companion Pane**: On macOS, a native non-activating Codex-style `NSPanel` floating PiP automatically pops up when GUI tools run (`autoPip: true` by default), never steals focus, and auto-hides when idle — featuring 60fps zero-copy ScreenCaptureKit streaming, 1080p single-window H.264 MP4 recording, Smart Rescue (`#pip-focus`), native `NSMenu` window switcher, Resting Ghost Opacity, magnetic corner snap & rubber-band bounce-back, unified virtual cursor, and per-chat isolation. Users can also open the right Aux Pane (Active Sessions, SSE audit timeline, `run_steps`/`cua_script` exporter, Lightbox X-Ray AX Picker) or the left-sidebar **Computer Use** Settings canvas (`cua-driver` Runtime Cockpit & Virtual Cursor Workshop).
+2. **Lean Desktop MCP (`agy-computer-use_desktop`)**: Curated tool profiles (`AGY_CU_TOOL_PROFILE`, hot-synced via `notifications/tools/list_changed` from `~/.gemini/antigravity/plugin_data/agy-computer-use/settings.json` with per-tool overrides via `AGY_CU_EXTRA_TOOLS` / `AGY_CU_DISABLE_TOOLS`):
    - `desktop` *(default, 33 tools)* — core desktop automation (-38% schema; strips browser-conflicting, deprecated, and cursor-knob tools).
-   - `desktop+browser` *(45 tools)* — `desktop` core + 12 real `cua-driver` browser tools (`page`, `get_browser_state`, `browser_*`) when driving browsers directly via `cua-driver`.
+   - `desktop+browser` *(45 tools)* — `desktop` core + 12 real `cua-driver` browser tools (`page`, `get_browser_state`, `browser_*`) with full `target_id` attribution.
    - `minimal` *(16 tools)* — ultra-lean core (-71% schema).
    - `full` *(63 tools)* — all upstream `cua-driver` tools unchanged.
-2. **Auto-Popup Always-on-Top Floating PiP & Minimal Companion Pane**: On macOS, a native non-activating Codex-style floating PiP window automatically pops up when GUI tools run (`autoPip: true` by default in Settings), never steals focus, and auto-hides when idle (with Smart Rescue `#pip-focus`, native `NSMenu` window switcher, Resting Ghost Opacity, and 60fps window MP4 recording). Users can also open the right Aux Pane companion (Active Sessions, SSE audit timeline, X-Ray AX Picker) or the left-sidebar **Computer Use** Settings page (`cua-driver` Runtime Cockpit & Virtual Cursor Workshop).
 
 ## Opening the Live Preview Panel
 

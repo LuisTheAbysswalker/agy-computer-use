@@ -1,12 +1,27 @@
 {
   "name": "agy-computer-use",
   "displayName": "AGY Computer Use",
-  "description": "All-in-one Computer Use plugin for Google Antigravity packaged directly on top of open-source cua-driver (trycua/cua) — lean desktop MCP proxy (-38% to -71% schema bloat) + Codex-style live desktop & virtual-display preview Sidecar.",
-  "version": "0.3.25",
+  "description": "Native 60fps floating PiP (auto-pop, zero focus hijack, Smart Rescue, ghost opacity, H.264 recording, virtual cursor), virtual displays, X-Ray AX picker & lean desktop MCP (-38% to -71% tokens) on cua-driver.",
+  "version": "0.3.26",
   "logo": "assets/logo.png",
   "author": {
-    "name": "lu"
+    "name": "LuisTheAbysswalker",
+    "url": "https://github.com/LuisTheAbysswalker"
   },
+  "homepage": "https://github.com/LuisTheAbysswalker/agy-computer-use",
+  "repository": "https://github.com/LuisTheAbysswalker/agy-computer-use",
+  "license": "MIT",
+  "keywords": [
+    "antigravity",
+    "computer-use",
+    "floating-pip",
+    "screen-recording",
+    "virtual-display",
+    "x-ray",
+    "cua-driver",
+    "desktop-automation",
+    "mcp"
+  ],
   "suggestedPrompts": [
     "Open the AGY Computer Use live preview pane",
     "Run Calculator in the background inside a virtual display and compute 17 × 23",
