@@ -1059,6 +1059,11 @@ test('buildHostClientScript mounts into vertical sidebar-navigation-items and sk
   assert.equal(r238.mountedInNavList, true, 'Computer Use must mount inside vertical sidebar-navigation-items');
   assert.equal(r238.leakedIntoRow, false, 'Computer Use must NEVER mount inside horizontal group/plugin-row wrapper');
   assert.match(r238.styleText, /:not\(:has\(a\[href="\/customizations"\]\)\)/);
+  assert.match(
+    r238.styleText,
+    /\[data-agy-cu-root="sidebar-nav"\]\{order:5\}/,
+    'Sidebar nav entry must declare declarative CSS flex order:5 (between native order:0 items and lower order:10 sections) so React hydration order never jumps it to the top',
+  );
 
   // 2. Fallback layout without data-testid: walks up past horizontal flex-row wrapper to vertical parent
   const rFallback = runMountScenario({ withNavTestId: false, wrapHorizontal: true });

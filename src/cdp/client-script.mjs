@@ -1,7 +1,7 @@
 // Self-contained, namespaced DOM script injected into Antigravity's Hub renderer via CDP (`src/cdp/client-script.mjs`).
 // Zero React/router private-symbol monkey-patching — coexists cleanly with agy-powertools and host upgrades.
 
-export const HOST_SCRIPT_REV = 15;
+export const HOST_SCRIPT_REV = 16;
 
 // Monochrome Material-Symbols-style 16x16 desktop + pointer icon matching Antigravity's native sidebar aesthetic.
 const COMPACT_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true" style="flex-shrink:0"><path d="M340-140v-60h110v-80H180q-33 0-56.5-23.5T100-360v-380q0-33 23.5-56.5T180-820h600q33 0 56.5 23.5T860-740v380q0 33-23.5 56.5T780-280H510v80h110v60H340ZM180-340h600q8 0 14-6t6-14v-380q0-8-6-14t-14-6H180q-8 0-14 6t-6 14v380q0 8 6 14t14 6Zm210-310 215 112-86 24-28 86-101-222Z"/></svg>`;
@@ -168,7 +168,7 @@ export function buildHostClientScript({
     rev: HOST_SCRIPT_REV,
     port: Number(port),
     token: String(token || ''),
-    version: String(version || '0.3.17'),
+    version: String(version || '0.3.18'),
     pluginId: String(pluginId),
     sidecarId: String(sidecarId),
     displayName: String(displayName),
@@ -486,6 +486,9 @@ export function buildHostClientScript({
         'div:has(> [data-agy-cu-root="' +
         NAV_ATTR +
         '"]) > :not([data-agy-cu-root]):not(:has(a[href="/customizations"])):has(> section, > div, > ul, > nav) { order: 10; }' +
+        '[data-agy-cu-root="' +
+        NAV_ATTR +
+        '"]{order:5}' +
         '@keyframes agyCuSpin{to{transform:rotate(360deg)}}' +
         '.agy-cu-sidebar-update-pill{margin-left:auto;flex:none;display:inline-flex;align-items:center;height:16px;padding:0 6px;border-radius:9999px;font-size:10px;line-height:1;font-weight:var(--agy-fw-semibold,600);white-space:nowrap;cursor:pointer;background:color-mix(in srgb,var(--primary,#8b5cf6) 15%,transparent);color:var(--primary,#a78bfa);border:1px solid color-mix(in srgb,var(--primary,#8b5cf6) 28%,transparent);transition:background 120ms ease,border-color 120ms ease}' +
         '.agy-cu-sidebar-update-pill:hover{background:color-mix(in srgb,var(--primary,#8b5cf6) 24%,transparent);border-color:color-mix(in srgb,var(--primary,#8b5cf6) 42%,transparent)}';
