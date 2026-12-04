@@ -1,7 +1,7 @@
 // Self-contained, namespaced DOM script injected into Antigravity's Hub renderer via CDP (`src/cdp/client-script.mjs`).
 // Zero React/router private-symbol monkey-patching — coexists cleanly with agy-powertools and host upgrades.
 
-export const HOST_SCRIPT_REV = 13;
+export const HOST_SCRIPT_REV = 14;
 
 // Monochrome Material-Symbols-style 16x16 desktop + pointer icon matching Antigravity's native sidebar aesthetic.
 const COMPACT_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true" style="flex-shrink:0"><path d="M340-140v-60h110v-80H180q-33 0-56.5-23.5T100-360v-380q0-33 23.5-56.5T180-820h600q33 0 56.5 23.5T860-740v380q0 33-23.5 56.5T780-280H510v80h110v60H340ZM180-340h600q8 0 14-6t6-14v-380q0-8-6-14t-14-6H180q-8 0-14 6t-6 14v380q0 8 6 14t14 6Zm210-310 215 112-86 24-28 86-101-222Z"/></svg>`;
@@ -168,7 +168,7 @@ export function buildHostClientScript({
     rev: HOST_SCRIPT_REV,
     port: Number(port),
     token: String(token || ''),
-    version: String(version || '0.3.8'),
+    version: String(version || '0.3.9'),
     pluginId: String(pluginId),
     sidecarId: String(sidecarId),
     displayName: String(displayName),
@@ -356,13 +356,35 @@ export function buildHostClientScript({
       return 'http://127.0.0.1:' + CFG.port + '/settings?' + qs;
     }
 
+    function isHorizontalFlexRow(el) {
+      if (!el || typeof getComputedStyle !== 'function') return false;
+      try {
+        const cs = getComputedStyle(el);
+        const disp = String(cs.display || '');
+        const dir = String(cs.flexDirection || '');
+        return (disp === 'flex' || disp === 'inline-flex') && (dir === 'row' || dir === 'row-reverse');
+      } catch {
+        return false;
+      }
+    }
+
     function findSidebarAnchor() {
       const customLink = document.querySelector('a[href="/customizations"]');
-      const container =
-        customLink?.parentElement ||
+      // Prefer Antigravity's vertical navigation list ([data-testid="sidebar-navigation-items"]):
+      // in Antigravity 2.38.0+, a[href="/customizations"] sits inside a horizontal group/plugin-row flex-row wrapper.
+      const navList =
+        customLink?.closest?.('[data-testid="sidebar-navigation-items"]') ||
         document.querySelector('[data-testid="sidebar-navigation-items"]');
-      if (!container) return null;
-      return { container };
+      if (navList && !isHorizontalFlexRow(navList)) {
+        return { container: navList };
+      }
+      // Fallback for older/future layouts without that testid: walk up past any horizontal flex-row wrapper.
+      let cur = customLink?.parentElement || null;
+      for (let depth = 0; cur && depth < 4; depth += 1) {
+        if (!isHorizontalFlexRow(cur)) return { container: cur };
+        cur = cur.parentElement;
+      }
+      return navList ? { container: navList } : null;
     }
 
     function findMainContentHost() {
@@ -450,10 +472,11 @@ export function buildHostClientScript({
       const style = document.createElement('style');
       style.dataset.agyCuRoot = STYLE_ATTR;
       // Plugin-agnostic structural CSS + native-harmonious sidebar update badge (matching Antigravity & Powertools).
+      // Explicitly exclude rows containing a[href="/customizations"] so Antigravity 2.38.0+ group/plugin-row never reorders below nav items.
       style.textContent =
         'div:has(> [data-agy-cu-root="' +
         NAV_ATTR +
-        '"]) > :not([data-agy-cu-root]):has(> section, > div, > ul, > nav) { order: 10; }' +
+        '"]) > :not([data-agy-cu-root]):not(:has(a[href="/customizations"])):has(> section, > div, > ul, > nav) { order: 10; }' +
         '.agy-cu-sidebar-update-pill{margin-left:auto;flex:none;display:inline-flex;align-items:center;height:16px;padding:0 6px;border-radius:9999px;font-size:10px;line-height:1;font-weight:var(--agy-fw-semibold,600);white-space:nowrap;cursor:pointer;background:color-mix(in srgb,var(--primary,#8b5cf6) 15%,transparent);color:var(--primary,#a78bfa);border:1px solid color-mix(in srgb,var(--primary,#8b5cf6) 28%,transparent);transition:background 120ms ease,border-color 120ms ease}' +
         '.agy-cu-sidebar-update-pill:hover{background:color-mix(in srgb,var(--primary,#8b5cf6) 24%,transparent);border-color:color-mix(in srgb,var(--primary,#8b5cf6) 42%,transparent)}';
       (document.head || document.documentElement).appendChild(style);
@@ -486,7 +509,7 @@ export function buildHostClientScript({
         ? 'AGY Computer Use 设置与诊断'
         : 'AGY Computer Use Settings & Diagnostics';
       navBtn.className =
-        'flex w-full items-center justify-start h-8 min-w-0 gap-1.5 px-2 py-1 rounded-lg text-secondary-foreground hover:bg-sidebar-muted hover:text-foreground transition-colors duration-150 cursor-pointer border-0 bg-transparent';
+        'flex w-full items-center justify-start min-w-0 gap-2 px-2.5 py-1.5 rounded-lg text-foreground hover:bg-sidebar-muted transition-colors duration-150 cursor-pointer border-0 bg-transparent';
       navBtn.innerHTML = CFG.iconSvg + '<span data-agy-cu-label="1" class="truncate">Computer Use</span>';
 
       updatePillEl = document.createElement('span');
@@ -626,7 +649,10 @@ export function buildHostClientScript({
       if (!(target instanceof Element)) return;
       if (target.closest('[data-agy-cu-root]')) return;
       const anchor = findSidebarAnchor();
-      const sidebarRoot = anchor?.container?.closest('aside, nav, [data-testid*="sidebar"]') || anchor?.container?.parentElement;
+      const sidebarRoot =
+        anchor?.container?.closest('aside, nav, .bg-sidebar') ||
+        anchor?.container?.parentElement?.parentElement ||
+        anchor?.container?.parentElement;
       if (sidebarRoot && sidebarRoot.contains(target) && target.closest('a, button, [role="button"]')) {
         closeSettings();
       }

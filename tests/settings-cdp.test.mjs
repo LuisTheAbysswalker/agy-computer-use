@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
+import vm from 'node:vm';
 import {
   buildContentBoundsProbeScript,
   buildHostClientScript,
@@ -474,7 +475,7 @@ test('CDP host injector reads DevToolsActivePort, mounts hub targets, opens sett
     const mountScript = evals.find((e) => e.expression.includes('data-agy-cu-root'))?.expression || '';
     assert.match(mountScript, /viewBox=\\"0 -960 960 960\\"/);
     assert.match(mountScript, /fill=\\"currentColor\\"/);
-    assert.match(mountScript, /:has\(> section, > div, > ul, > nav\)/);
+    assert.match(mountScript, /:not\(:has\(a\[href="\/customizations"\]\)\):has\(> section, > div, > ul, > nav\)/);
     assert.match(mountScript, /agy-cu-sidebar-update-pill/);
     assert.doesNotMatch(mountScript, /data-agy-powertools-root/);
     assert.match(mountScript, /isOverlayActuallyVisible/);
@@ -912,4 +913,161 @@ test('CDP host injector uses lightweight heartbeat on steady-state syncs and re-
     await injector.stop();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('buildHostClientScript mounts into vertical sidebar-navigation-items and skips Antigravity 2.38+ horizontal plugin-row wrappers', () => {
+  function runMountScenario({ withNavTestId, wrapHorizontal }) {
+    const headChildren = [];
+    const makeNode = (tag, { testid = '', href = '', display = 'block', flexDirection = 'row', textContent = '' } = {}) => {
+      const node = {
+        tagName: tag.toUpperCase(),
+        parentElement: null,
+        children: [],
+        dataset: {},
+        style: {},
+        className: '',
+        textContent,
+        innerHTML: '',
+        _display: display,
+        _flexDirection: flexDirection,
+        _testid: testid,
+        _href: href,
+        get isConnected() {
+          return Boolean(this.parentElement);
+        },
+        appendChild(child) {
+          child.parentElement = this;
+          this.children.push(child);
+          return child;
+        },
+        remove() {
+          if (this.parentElement) {
+            this.parentElement.children = this.parentElement.children.filter((c) => c !== this);
+            this.parentElement = null;
+          }
+        },
+        setAttribute() {},
+        getAttribute(name) {
+          if (name === 'data-testid') return this._testid || null;
+          if (name === 'href') return this._href || null;
+          return null;
+        },
+        addEventListener() {},
+        removeEventListener() {},
+        getBoundingClientRect: () => ({ left: 8, top: 120, width: 240, height: 35 }),
+        querySelector() {
+          return null;
+        },
+        closest(sel) {
+          let cur = this;
+          while (cur) {
+            if (sel === '[data-testid="sidebar-navigation-items"]' && cur._testid === 'sidebar-navigation-items') {
+              return cur;
+            }
+            cur = cur.parentElement;
+          }
+          return null;
+        },
+      };
+      return node;
+    };
+
+    const sidebarRoot = makeNode('div', { display: 'flex', flexDirection: 'column' });
+    const navList = makeNode('div', {
+      testid: withNavTestId ? 'sidebar-navigation-items' : '',
+      display: 'flex',
+      flexDirection: 'column',
+    });
+    sidebarRoot.appendChild(navList);
+
+    const customLink = makeNode('a', { href: '/customizations', display: 'flex', flexDirection: 'row', textContent: '插件' });
+    let pluginRow = null;
+    if (wrapHorizontal) {
+      pluginRow = makeNode('div', { display: 'flex', flexDirection: 'row' });
+      pluginRow.appendChild(customLink);
+      navList.appendChild(pluginRow);
+    } else {
+      navList.appendChild(customLink);
+    }
+
+    const head = {
+      appendChild(el) {
+        headChildren.push(el);
+        return el;
+      },
+    };
+    const docEl = { className: 'dark', lang: 'zh-CN', getAttribute: () => 'dark' };
+    const intervals = [];
+    const sandbox = {
+      location: { pathname: '/c/test', search: '', protocol: 'https:' },
+      navigator: { language: 'zh-CN', languages: ['zh-CN'] },
+      localStorage: { getItem: () => null },
+      Element: function Element() {},
+      MutationObserver: class {
+        observe() {}
+        disconnect() {}
+      },
+      getComputedStyle: (el) => ({
+        display: el?._display || 'block',
+        flexDirection: el?._flexDirection || 'row',
+        position: 'static',
+        backgroundColor: 'rgb(20, 22, 30)',
+        getPropertyValue: () => '',
+      }),
+      document: {
+        documentElement: docEl,
+        head,
+        body: sidebarRoot,
+        visibilityState: 'visible',
+        createElement: (tag) => makeNode(tag),
+        querySelector: (sel) => {
+          if (sel === 'a[href="/customizations"]') return customLink;
+          if (sel === '[data-testid="sidebar-navigation-items"]') return withNavTestId ? navList : null;
+          if (sel.startsWith('style[data-agy-cu-root=')) return headChildren[0] || null;
+          return null;
+        },
+        querySelectorAll: () => [],
+        addEventListener() {},
+        removeEventListener() {},
+      },
+      addEventListener() {},
+      removeEventListener() {},
+      requestAnimationFrame: () => 0,
+      cancelAnimationFrame() {},
+      setTimeout: () => 0,
+      clearTimeout() {},
+      setInterval: (fn) => {
+        intervals.push(fn);
+        return intervals.length;
+      },
+      clearInterval() {},
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+
+    const script = buildHostClientScript({ port: 54321, token: 'tok', version: '0.3.9' });
+    const res = vm.runInContext(script, vm.createContext(sandbox));
+    const mountedNode = navList.children.find((c) => c.dataset?.agyCuRoot === 'sidebar-nav') || null;
+    const leakedIntoRow = pluginRow ? pluginRow.children.some((c) => c.dataset?.agyCuRoot === 'sidebar-nav') : false;
+    sandbox.__agyComputerUseHost?.dispose?.();
+    return { res, mountedInNavList: Boolean(mountedNode), leakedIntoRow, styleText: headChildren[0]?.textContent || '' };
+  }
+
+  // 1. Antigravity 2.38.0+: horizontal group/plugin-row inside [data-testid="sidebar-navigation-items"]
+  const r238 = runMountScenario({ withNavTestId: true, wrapHorizontal: true });
+  assert.equal(r238.res.status, 'mounted');
+  assert.equal(r238.mountedInNavList, true, 'Computer Use must mount inside vertical sidebar-navigation-items');
+  assert.equal(r238.leakedIntoRow, false, 'Computer Use must NEVER mount inside horizontal group/plugin-row wrapper');
+  assert.match(r238.styleText, /:not\(:has\(a\[href="\/customizations"\]\)\)/);
+
+  // 2. Fallback layout without data-testid: walks up past horizontal flex-row wrapper to vertical parent
+  const rFallback = runMountScenario({ withNavTestId: false, wrapHorizontal: true });
+  assert.equal(rFallback.res.status, 'mounted');
+  assert.equal(rFallback.mountedInNavList, true, 'Fallback walker must skip horizontal flex-row wrapper');
+  assert.equal(rFallback.leakedIntoRow, false);
+
+  // 3. Legacy Antigravity <= 2.37.0: direct child of vertical container
+  const r237 = runMountScenario({ withNavTestId: true, wrapHorizontal: false });
+  assert.equal(r237.res.status, 'mounted');
+  assert.equal(r237.mountedInNavList, true);
 });
