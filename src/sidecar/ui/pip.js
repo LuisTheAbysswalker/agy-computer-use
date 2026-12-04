@@ -53,6 +53,9 @@
     canvas: document.getElementById('pip-canvas'),
     empty: document.getElementById('pip-empty'),
     emptyText: document.getElementById('pip-empty-text'),
+    statusChip: document.getElementById('pip-status-chip'),
+    peekDot: document.getElementById('pip-peek-dot'),
+    peekLabel: document.getElementById('pip-peek-label'),
     dot: document.getElementById('pip-dot'),
     label: document.getElementById('pip-label'),
     hint: document.getElementById('pip-hint'),
@@ -76,6 +79,8 @@
   let frameTimer = null;
   let rafId = 0;
   let toastTimer = null;
+  let actionPeekTimer = null;
+  let lastPeekActionLabel = '';
   let panelHidden = false;
 
   function showMiniToast(msg) {
@@ -86,9 +91,27 @@
     toastTimer = setTimeout(() => el.toast.classList.add('hidden'), 1800);
   }
 
+  function clearActionPeek() {
+    clearTimeout(actionPeekTimer);
+    actionPeekTimer = null;
+    el.statusChip?.classList.remove('is-peeking');
+  }
+
+  function triggerActionPeek(text) {
+    if (!el.statusChip || panelHidden || !text) return;
+    if (el.peekLabel) el.peekLabel.textContent = text;
+    el.statusChip.classList.add('is-peeking');
+    clearTimeout(actionPeekTimer);
+    actionPeekTimer = setTimeout(() => {
+      actionPeekTimer = null;
+      el.statusChip?.classList.remove('is-peeking');
+    }, 2600);
+  }
+
   function setDot(kind) {
-    if (!el.dot) return;
-    el.dot.className = `pip-dot${kind ? ` ${kind}` : ''}`;
+    const cls = `pip-dot${kind ? ` ${kind}` : ''}`;
+    if (el.dot) el.dot.className = cls;
+    if (el.peekDot) el.peekDot.className = cls;
   }
 
   let lastReportedCursor = '';
@@ -137,7 +160,7 @@
       ? btnNodes
       : [el.btnPin, el.btnSnap, el.btnExpand, el.btnPause, el.btnStop, el.btnClose];
     for (const btn of visibleButtons) {
-      const r = collectRect(btn, 0);
+      const r = collectRect(btn, 1);
       if (r) pointer.push(r);
     }
     const zoomRect = collectRect(el.zoomBadge, 2);
@@ -233,13 +256,17 @@
   }
 
   function updateLabel() {
-    if (!el.label) return;
+    const displayText = state.actionLabel || state.appName || 'Computer Use';
+    if (el.label) el.label.textContent = displayText;
+    if (el.peekLabel) el.peekLabel.textContent = displayText;
     if (state.actionLabel) {
-      el.label.textContent = state.actionLabel;
-    } else if (state.appName) {
-      el.label.textContent = state.appName;
-    } else {
-      el.label.textContent = 'Computer Use';
+      if (state.actionLabel !== lastPeekActionLabel) {
+        lastPeekActionLabel = state.actionLabel;
+        triggerActionPeek(state.actionLabel);
+      }
+    } else if (lastPeekActionLabel) {
+      lastPeekActionLabel = '';
+      clearActionPeek();
     }
   }
 
@@ -986,6 +1013,7 @@
       if (panelHidden) {
         clearTimeout(frameTimer);
         clearTimeout(hitRegionTimer);
+        clearActionPeek();
         if (frameAbort) frameAbort.abort();
       } else if (wasHidden) {
         unhidden = true;

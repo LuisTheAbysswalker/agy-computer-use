@@ -1525,6 +1525,9 @@ function createPipJsSandbox({
     'pip-canvas',
     'pip-empty',
     'pip-empty-text',
+    'pip-status-chip',
+    'pip-peek-dot',
+    'pip-peek-label',
     'pip-dot',
     'pip-label',
     'pip-hint',
@@ -1891,4 +1894,32 @@ test('pip.js synchronizes paused state across hide/re-show and falls back cleanl
 
   sbHover.__agyPipHover(false);
   assert.equal(elHover.get('pip-resize-grip').classList.contains('is-hover'), false);
+
+  // Part 9: Transient action peek expands #pip-status-chip on action change and auto-collapses after 2.6s
+  let peekAction = 'Clicking · Calculator';
+  const { elements: elPeek, timers: timersPeek } = createPipJsSandbox({
+    platform: 'darwin',
+    fetchImpl: async (url) => {
+      if (String(url).includes('/api/settings')) return { ok: true, status: 200, json: async () => ({ ok: true, settings: {} }) };
+      if (String(url).includes('/api/state')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            pip: { actionLabel: peekAction },
+            windows: [{ pid: 42, windowId: 99, appName: 'Calculator' }],
+          }),
+        };
+      }
+      return { ok: false, status: 500 };
+    },
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(elPeek.get('pip-status-chip').classList.contains('is-peeking'), true);
+  assert.equal(elPeek.get('pip-peek-label').textContent, 'Clicking · Calculator');
+  const peekTimer = timersPeek.find((tm) => !tm.cleared && tm.ms === 2600);
+  assert.ok(peekTimer, 'action switch must schedule a 2600ms auto-collapse timer');
+  peekTimer.fn();
+  assert.equal(elPeek.get('pip-status-chip').classList.contains('is-peeking'), false);
 });

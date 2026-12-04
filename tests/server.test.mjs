@@ -508,8 +508,8 @@ test('Sidecar preserves non-zero doctor output, coalesces concurrent listTools, 
     ]);
 
     const pipBtnIdx = pipCss.indexOf('.pip-btn {');
-    const pipMediaIdx = pipCss.indexOf('@media (max-width: 240px)');
-    assert.ok(pipBtnIdx > 0 && pipMediaIdx > pipBtnIdx, 'pip.css @media (max-width: 240px) MUST appear after .pip-btn');
+    const pipMediaIdx = pipCss.indexOf('@media (max-width: 248px)');
+    assert.ok(pipBtnIdx > 0 && pipMediaIdx > pipBtnIdx, 'pip.css @media (max-width: 248px) MUST appear after .pip-btn');
 
     const zhBlock = i18nJs.slice(i18nJs.indexOf("'zh-CN': {"), i18nJs.indexOf('en: {'));
     const enBlock = i18nJs.slice(i18nJs.indexOf('en: {'), i18nJs.indexOf('let currentPref'));

@@ -603,8 +603,13 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
                 return "pointer"
             }
             if pointerHitRects.isEmpty {
-                let barW: CGFloat = bounds.width <= 240 ? 116 : 168
-                let fallbackBar = CGRect(x: max(0, bounds.width - barW - 8), y: 6, width: barW, height: 34)
+                let barW: CGFloat = bounds.width <= 248 ? 110 : 168
+                let fallbackBar = CGRect(
+                    x: max(0, (bounds.width - barW) / 2),
+                    y: max(0, bounds.height - 44),
+                    width: barW,
+                    height: 36
+                )
                 if fallbackBar.contains(cssPt) {
                     return "pointer"
                 }

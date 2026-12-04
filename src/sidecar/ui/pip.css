@@ -101,43 +101,104 @@ html.native-stream body,
   to { transform: rotate(360deg); }
 }
 
-/* Subtle resting top-left pill */
-.pip-badge {
+/* Minimal resting status chip: whisper-quiet 18px breathing dot at rest,
+   smoothly peeks action text for 2.6s whenever the Agent switches actions. */
+.pip-status-chip {
   position: absolute;
-  top: 9px;
-  left: 9px;
-  max-width: calc(100% - 20px);
+  top: 8px;
+  left: 8px;
+  z-index: 16;
+  max-width: calc(100% - 16px);
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5.5px;
+  border-radius: 999px;
+  background: rgba(11, 14, 21, 0.34);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: rgba(248, 250, 252, 0.94);
+  font-size: 10.5px;
+  font-weight: 550;
+  letter-spacing: -0.01em;
+  pointer-events: none;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+  transition: opacity 0.16s ease, transform 0.16s ease, padding 0.22s ease, background 0.22s ease, border-color 0.22s ease;
+}
+
+.pip-status-chip.is-peeking {
+  height: 22px;
+  padding: 0 9px 0 7px;
+  background: rgba(11, 14, 21, 0.64);
+  border-color: rgba(255, 255, 255, 0.16);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.32);
+}
+
+.pip-peek-label {
+  max-width: 0;
+  opacity: 0;
+  margin-left: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: max-width 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease, margin-left 0.2s ease;
+}
+
+.pip-status-chip.is-peeking .pip-peek-label {
+  max-width: 210px;
+  opacity: 1;
+  margin-left: 5px;
+}
+
+.pip-shell:hover .pip-status-chip,
+.pip-shell.is-hovered .pip-status-chip,
+.pip-shell.controls-pinned .pip-status-chip {
+  opacity: 0;
+  transform: translateY(-2px);
+}
+
+/* Hover-only whisper-thin top scrim (zero heavy box/border — keeps app titlebar & tabs clean) */
+.pip-top-scrim {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 18;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px 14px;
+  background: linear-gradient(to bottom, rgba(7, 9, 14, 0.74) 0%, rgba(7, 9, 14, 0.28) 62%, transparent 100%);
+  opacity: 0;
+  transform: translateY(-2px);
+  transition: opacity 0.16s ease, transform 0.16s ease;
+  pointer-events: none;
+}
+
+.pip-shell:hover .pip-top-scrim,
+.pip-shell.is-hovered .pip-top-scrim,
+.pip-shell.controls-pinned .pip-top-scrim {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.pip-top-status {
+  min-width: 0;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 9px;
-  border-radius: 999px;
-  background: rgba(11, 14, 21, 0.64);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  font-size: 11px;
-  font-weight: 550;
-  letter-spacing: -0.01em;
   color: #f8fafc;
-  pointer-events: none;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
-  transition: opacity 0.16s ease, max-width 0.16s ease;
-}
-
-.pip-shell:hover .pip-badge,
-.pip-shell.is-hovered .pip-badge,
-.pip-shell.expanded .pip-badge {
-  max-width: calc(100% - 190px);
-}
-
-.pip-shell.controls-pinned .pip-badge {
-  max-width: calc(100% - 228px);
+  font-size: 11px;
+  font-weight: 560;
+  letter-spacing: -0.01em;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.78);
 }
 
 .pip-dot {
-  width: 7px;
-  height: 7px;
+  width: 6.5px;
+  height: 6.5px;
   border-radius: 50%;
   background: #94a3b8;
   flex-shrink: 0;
@@ -168,26 +229,26 @@ html.native-stream body,
   text-overflow: ellipsis;
 }
 
-/* Hover-only translucent controls (Codex style) */
+/* Hover-only Apple PiP-style bottom-center floating translucent control island */
 .pip-hover-controls {
   position: absolute;
-  top: 8px;
-  right: 8px;
+  left: 50%;
+  bottom: 10px;
   z-index: 25;
   display: inline-flex;
   align-items: center;
   gap: 0;
-  padding: 2px;
-  border-radius: 10px;
-  background: rgba(11, 14, 21, 0.84);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  padding: 3px;
+  border-radius: 999px;
+  background: rgba(11, 14, 21, 0.8);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
   border: 1px solid rgba(255, 255, 255, 0.16);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.44);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.08);
   cursor: default;
   opacity: 0;
-  transform: translateY(-3px);
-  transition: opacity 0.16s ease, transform 0.16s ease;
+  transform: translateX(-50%) translateY(4px);
+  transition: opacity 0.16s ease, transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
   pointer-events: none;
 }
 
@@ -195,8 +256,17 @@ html.native-stream body,
 .pip-shell.is-hovered .pip-hover-controls,
 .pip-shell.controls-pinned .pip-hover-controls {
   opacity: 1;
-  transform: translateY(0);
+  transform: translateX(-50%) translateY(0);
   pointer-events: auto;
+}
+
+.pip-controls-sep {
+  width: 1px;
+  height: 12px;
+  margin: 0 2px;
+  background: rgba(255, 255, 255, 0.14);
+  flex-shrink: 0;
+  pointer-events: none;
 }
 
 .pip-btn {
@@ -207,11 +277,11 @@ html.native-stream body,
   min-width: 26px;
   height: 26px;
   padding: 0 4px;
-  border-radius: 7px;
+  border-radius: 999px;
   border: 1.5px solid transparent;
   background: transparent;
   background-clip: padding-box;
-  color: rgba(226, 232, 240, 0.88);
+  color: rgba(226, 232, 240, 0.9);
   font-size: 11px;
   font-weight: 600;
   cursor: pointer !important;
@@ -233,8 +303,8 @@ html.native-stream body,
 .pip-btn[data-tip]::after {
   content: attr(data-tip);
   position: absolute;
-  top: calc(100% + 7px);
-  right: 0;
+  bottom: calc(100% + 8px);
+  left: 50%;
   z-index: 40;
   padding: 3px 7px;
   border-radius: 6px;
@@ -247,7 +317,7 @@ html.native-stream body,
   white-space: nowrap;
   box-shadow: 0 6px 16px rgba(0, 0, 0, 0.48);
   opacity: 0;
-  transform: translateY(-2px);
+  transform: translateX(-50%) translateY(2px);
   pointer-events: none;
   transition: opacity 0.12s ease, transform 0.12s ease;
 }
@@ -255,13 +325,28 @@ html.native-stream body,
 .pip-btn[data-tip]:hover::after,
 .pip-btn.is-hover[data-tip]::after {
   opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+.pip-btn:first-child[data-tip]::after {
+  left: 0;
+  transform: translateY(2px);
+}
+
+.pip-btn:first-child[data-tip]:hover::after,
+.pip-btn:first-child.is-hover[data-tip]::after {
   transform: translateY(0);
 }
 
-.pip-btn:nth-child(1)[data-tip]::after,
-.pip-btn:nth-child(2)[data-tip]::after {
-  left: 0;
-  right: auto;
+.pip-btn:last-child[data-tip]::after {
+  left: auto;
+  right: 0;
+  transform: translateY(2px);
+}
+
+.pip-btn:last-child[data-tip]:hover::after,
+.pip-btn:last-child.is-hover[data-tip]::after {
+  transform: translateY(0);
 }
 
 .pip-btn-glyph {
@@ -303,17 +388,18 @@ html.native-stream body,
   color: #ffffff;
 }
 
-@media (max-width: 240px) {
-  .pip-btn.pip-btn-secondary {
+@media (max-width: 248px) {
+  .pip-btn.pip-btn-secondary,
+  .pip-controls-sep.pip-btn-secondary {
     display: none;
   }
-  .pip-shell:hover .pip-badge,
-  .pip-shell.is-hovered .pip-badge,
-  .pip-shell.expanded .pip-badge {
-    max-width: calc(100% - 138px);
+  #pip-expand[data-tip]::after {
+    left: 0;
+    transform: translateY(2px);
   }
-  .pip-shell.controls-pinned .pip-badge {
-    opacity: 0;
+  #pip-expand[data-tip]:hover::after,
+  #pip-expand.is-hover[data-tip]::after {
+    transform: translateY(0);
   }
 }
 
@@ -329,8 +415,8 @@ html.native-stream body,
 }
 
 .pip-btn-danger.armed {
-  padding: 0 7px;
-  background: rgba(239, 68, 68, 0.84);
+  padding: 0 8px;
+  background: rgba(239, 68, 68, 0.86);
   box-shadow: inset 0 0 0 1px rgba(254, 202, 202, 0.68);
   color: #ffffff;
 }
@@ -341,34 +427,27 @@ html.native-stream body,
   box-shadow: inset 0 0 0 1px rgba(254, 226, 226, 0.85);
 }
 
-.pip-hover-foot {
+.pip-expanded-hint {
   position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
+  left: 12px;
+  bottom: 14px;
   z-index: 15;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: nowrap;
-  white-space: nowrap;
-  padding: 14px 26px 7px 10px;
-  background: linear-gradient(to top, rgba(8, 10, 16, 0.88), transparent);
+  max-width: calc(50% - 104px);
   font-size: 10.5px;
-  color: #cbd5e1;
+  color: rgba(226, 232, 240, 0.78);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.78);
   opacity: 0;
-  transition: opacity 0.16s ease;
   pointer-events: none;
+  transition: opacity 0.16s ease;
 }
 
-.pip-shell:hover .pip-hover-foot,
-.pip-shell.is-hovered .pip-hover-foot {
+.pip-shell.expanded:hover .pip-expanded-hint,
+.pip-shell.expanded.is-hovered .pip-expanded-hint {
   opacity: 1;
 }
 
 #pip-hint {
-  min-width: 0;
+  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -384,15 +463,17 @@ html.native-stream body,
 .pip-meta {
   font-family: ui-monospace, "SF Mono", Menlo, monospace;
   font-variant-numeric: tabular-nums;
+  font-size: 10px;
   white-space: nowrap;
   flex-shrink: 0;
-  color: #94a3b8;
+  color: rgba(203, 213, 225, 0.86);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.78);
 }
 
 .pip-toast {
   position: absolute;
   left: 50%;
-  bottom: 30px;
+  bottom: 48px;
   transform: translateX(-50%);
   z-index: 35;
   padding: 4px 10px;

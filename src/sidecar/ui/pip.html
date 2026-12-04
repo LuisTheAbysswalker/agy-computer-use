@@ -18,13 +18,42 @@
         </div>
       </div>
 
-      <!-- Always-subtle floating top-left live status badge (Codex aesthetic) -->
-      <div id="pip-badge" class="pip-badge">
-        <span id="pip-dot" class="pip-dot"></span>
-        <span id="pip-label" class="pip-label">Computer Use</span>
+      <!-- Minimal resting top-left indicator: tiny breathing dot at rest, smoothly peeks action text for 2.6s on action switch -->
+      <div id="pip-status-chip" class="pip-status-chip" aria-hidden="true">
+        <span id="pip-peek-dot" class="pip-dot"></span>
+        <span id="pip-peek-label" class="pip-peek-label">Computer Use</span>
       </div>
 
-      <!-- Hover-only ultra-minimal floating glass controls -->
+      <!-- Hover-only whisper-thin top scrim (zero heavy box/border — keeps app titlebar & tabs clean) -->
+      <div class="pip-top-scrim">
+        <div class="pip-top-status">
+          <span id="pip-dot" class="pip-dot"></span>
+          <span id="pip-label" class="pip-label">Computer Use</span>
+        </div>
+        <span class="pip-meta-wrap">
+          <button
+            type="button"
+            id="pip-zoom-badge"
+            class="pip-zoom-pill hidden"
+            data-i18n-title="pip.ui.zoom_reset_tip"
+            title="点击还原 100%"
+            aria-label="Reset zoom"
+          >100%</button>
+          <button
+            type="button"
+            id="pip-unlock-gpu"
+            class="pip-unlock-btn hidden"
+            data-i18n="pip.ui.unlock_gpu"
+            data-i18n-title="pip.ui.unlock_gpu_title"
+            title="开启 macOS 屏幕录制权限即可解锁 60 fps 原生 GPU 画面"
+          >
+            解锁 60fps
+          </button>
+          <span id="pip-meta" class="pip-meta">--</span>
+        </span>
+      </div>
+
+      <!-- Hover-only Apple-style bottom-center floating glass control island -->
       <div class="pip-hover-controls">
         <button id="pip-pin" type="button" class="pip-btn pip-btn-secondary" data-tip-key="pip.ui.tip_pin" data-tip="跨应用置顶" aria-label="Pin across apps">
           <span id="pip-pin-glyph" class="pip-btn-glyph" aria-hidden="true">
@@ -36,6 +65,7 @@
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 5.4a1.4 1.4 0 0 1 1.4-1.4h1.6l.9-1.3h3.8l.9 1.3h1.6a1.4 1.4 0 0 1 1.4 1.4v6.2a1.4 1.4 0 0 1-1.4 1.4H3.6a1.4 1.4 0 0 1-1.4-1.4V5.4z"/><circle cx="8" cy="8.5" r="2.3"/></svg>
           </span>
         </button>
+        <span class="pip-controls-sep pip-btn-secondary" aria-hidden="true"></span>
         <button id="pip-expand" type="button" class="pip-btn" data-tip-key="pip.ui.tip_expand" data-tip="放大" aria-label="Expand or restore">
           <span id="pip-expand-glyph" class="pip-btn-glyph" aria-hidden="true">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M9.8 2.6h3.6v3.6M6.2 13.4H2.6V9.8M13.2 2.8L9.2 6.8M2.8 13.2l4-4" /></svg>
@@ -61,30 +91,9 @@
       <!-- Transient mini toast inside PiP -->
       <div id="pip-toast" class="pip-toast hidden" role="status"></div>
 
-      <!-- Subtle hover footer hint -->
-      <div class="pip-hover-foot">
+      <!-- Quiet bottom-left gesture hint (shown only in expanded hover mode) -->
+      <div class="pip-expanded-hint">
         <span id="pip-hint" data-i18n="pip.ui.hint_compact">拖拽 · 双击放大</span>
-        <span class="pip-meta-wrap">
-          <button
-            type="button"
-            id="pip-zoom-badge"
-            class="pip-zoom-pill hidden"
-            data-i18n-title="pip.ui.zoom_reset_tip"
-            title="点击还原 100%"
-            aria-label="Reset zoom"
-          >100%</button>
-          <button
-            type="button"
-            id="pip-unlock-gpu"
-            class="pip-unlock-btn hidden"
-            data-i18n="pip.ui.unlock_gpu"
-            data-i18n-title="pip.ui.unlock_gpu_title"
-            title="开启 macOS 屏幕录制权限即可解锁 60 fps 原生 GPU 画面"
-          >
-            解锁 60fps
-          </button>
-          <span id="pip-meta" class="pip-meta">--</span>
-        </span>
       </div>
 
       <!-- Bottom-right corner resize grip with native nwse-resize cursor -->
