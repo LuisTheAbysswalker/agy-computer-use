@@ -42,6 +42,9 @@
 
   const BOOT = window.__AGY_CU_BOOT__ || {};
   const IS_VIEWER = BOOT.mode === 'viewer';
+  const IS_PLUGIN_SCHEME =
+    String(window.location?.protocol || '').toLowerCase() === 'plugin:' ||
+    String(window.location?.href || '').toLowerCase().startsWith('plugin://');
   let activeConversationId = new URLSearchParams(window.location.search).get('conversationId') || '';
 
   const TOKEN = SHARED.readAndScrubToken(BOOT);
@@ -151,6 +154,7 @@
     revokeArmed: false,
     revokeTimer: null,
     sseConnected: false,
+    sseSuperseded: false,
     sseBackoffMs: SSE_RECONNECT_BASE_MS,
     recording: {
       active: false,
@@ -287,6 +291,8 @@
   let toastTimer = null;
   let sseSource = null;
   let sseReconnectTimer = null;
+  let paneResizeObserver = null;
+  let lastPaneVisible = true;
   let stateHintTimer = null;
   let recDurationTimer = null;
   let activityFocusTimer = null;
@@ -2250,10 +2256,34 @@
     state.agentActive = recentlyActive;
   }
 
+  function isPaneLayoutVisible() {
+    if (unloaded || document.hidden) return false;
+    if (!IS_VIEWER) {
+      if (
+        typeof window.innerWidth === 'number' &&
+        typeof window.innerHeight === 'number' &&
+        (window.innerWidth <= 0 || window.innerHeight <= 0)
+      ) {
+        return false;
+      }
+      const docEl = document.documentElement;
+      if (
+        docEl &&
+        typeof docEl.clientWidth === 'number' &&
+        typeof docEl.clientHeight === 'number' &&
+        (docEl.clientWidth <= 0 || docEl.clientHeight <= 0)
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   function buildEventsUrl() {
     const qs = new URLSearchParams();
     if (TOKEN) qs.set('token', TOKEN);
     if (activeConversationId) qs.set('conversationId', activeConversationId);
+    if (IS_PLUGIN_SCHEME) qs.set('transport', 'plugin');
     const suffix = qs.toString();
     return suffix ? `/api/events?${suffix}` : '/api/events';
   }
@@ -2490,12 +2520,12 @@
     clearTimeout(sseReconnectTimer);
     sseReconnectTimer = null;
     const ES = typeof EventSource === 'function' ? EventSource : window.EventSource;
-    if (unloaded || document.hidden || typeof ES !== 'function') return;
+    if (unloaded || state.sseSuperseded || !isPaneLayoutVisible() || typeof ES !== 'function') return;
     const delay = Math.min(SSE_RECONNECT_MAX_MS, Math.max(SSE_RECONNECT_BASE_MS, state.sseBackoffMs));
     state.sseBackoffMs = Math.min(SSE_RECONNECT_MAX_MS, delay * 2);
     sseReconnectTimer = setTimeout(() => {
       sseReconnectTimer = null;
-      if (!unloaded && !document.hidden) {
+      if (!unloaded && !state.sseSuperseded && isPaneLayoutVisible()) {
         connectEventSource();
       }
     }, delay);
@@ -2503,8 +2533,13 @@
 
   function connectEventSource() {
     if (unloaded) return;
+    if (!isPaneLayoutVisible()) {
+      closeEventSource();
+      return;
+    }
     const ES = typeof EventSource === 'function' ? EventSource : window.EventSource;
     if (typeof ES !== 'function') return;
+    state.sseSuperseded = false;
     closeEventSource();
 
     let source = null;
@@ -2518,6 +2553,7 @@
 
     const markConnected = () => {
       if (sseSource !== source || unloaded) return;
+      state.sseSuperseded = false;
       state.sseConnected = true;
       state.sseBackoffMs = SSE_RECONNECT_BASE_MS;
       syncSseIndicator();
@@ -2551,11 +2587,21 @@
       if (sseSource !== source || unloaded) return;
       handleSseStateHint(parseSseData(ev));
     });
+    source.addEventListener?.('superseded', () => {
+      if (sseSource !== source || unloaded) return;
+      // Another newer plugin:// pane reclaimed the limited HTTP/1.1 SSE slot; gracefully fall back to polling
+      // without tight reconnect loops until this pane becomes actively focused/visible again.
+      state.sseSuperseded = true;
+      closeEventSource();
+      scheduleStatePoll();
+    });
     source.addEventListener?.('error', () => {
       if (sseSource !== source || unloaded) return;
       closeEventSource();
       scheduleStatePoll();
-      scheduleSseReconnect();
+      if (!state.sseSuperseded) {
+        scheduleSseReconnect();
+      }
     });
   }
 
@@ -3510,26 +3556,69 @@
       }
     });
 
-    document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) {
-        void pollState();
-        scheduleStatePoll();
-        if (!state.sseConnected && !sseSource) {
-          state.sseBackoffMs = SSE_RECONNECT_BASE_MS;
-          connectEventSource();
-        }
-        requestHostContext();
-        requestHostTheme();
-        if (!state.paused && (IS_VIEWER || state.previewOpen)) {
-          scheduleNextFrame(20);
+    lastPaneVisible = isPaneLayoutVisible();
+    const syncPaneVisibility = ({ forceReconnect = false } = {}) => {
+      if (unloaded) return;
+      const visible = isPaneLayoutVisible();
+      const becameVisible = visible && !lastPaneVisible;
+      lastPaneVisible = visible;
+      if (visible) {
+        if (becameVisible || forceReconnect) {
+          state.sseSuperseded = false;
+          void pollState();
+          scheduleStatePoll();
+          if (!state.sseConnected && !sseSource) {
+            state.sseBackoffMs = SSE_RECONNECT_BASE_MS;
+            connectEventSource();
+          }
+          requestHostContext();
+          requestHostTheme();
+          if (!state.paused && (IS_VIEWER || state.previewOpen)) {
+            scheduleNextFrame(20);
+          }
         }
       } else {
+        closeEventSource();
+        stopFrameLoop();
         hideAllVirtualCursors();
+      }
+    };
+
+    document.addEventListener('visibilitychange', () => {
+      syncPaneVisibility({ forceReconnect: !document.hidden });
+    });
+
+    window.addEventListener('resize', () => {
+      syncPaneVisibility();
+    });
+
+    window.addEventListener('focus', () => {
+      if (state.sseSuperseded && isPaneLayoutVisible() && !sseSource) {
+        syncPaneVisibility({ forceReconnect: true });
       }
     });
 
+    if (!IS_VIEWER && typeof ResizeObserver === 'function' && document.documentElement) {
+      try {
+        paneResizeObserver = new ResizeObserver(() => {
+          syncPaneVisibility();
+        });
+        paneResizeObserver.observe(document.documentElement);
+      } catch {
+        paneResizeObserver = null;
+      }
+    }
+
     window.addEventListener('beforeunload', () => {
       unloaded = true;
+      if (paneResizeObserver) {
+        try {
+          paneResizeObserver.disconnect();
+        } catch {
+          // Ignore teardown errors.
+        }
+        paneResizeObserver = null;
+      }
       stopFrameLoop();
       closeEventSource();
       stopRecDurationTimer();
@@ -3574,7 +3663,7 @@
     pollTimer = setTimeout(async () => {
       pollTimer = null;
       if (unloaded) return;
-      if (!document.hidden) {
+      if (isPaneLayoutVisible()) {
         await pollState();
       }
       if (!unloaded) scheduleStatePoll();
@@ -3654,7 +3743,9 @@
     .then(() => (unloaded ? null : pollState({ force: true })))
     .then(() => {
       if (unloaded) return;
-      connectEventSource();
+      if (!sseSource && !state.sseSuperseded) {
+        connectEventSource();
+      }
       if (IS_VIEWER || state.previewOpen) scheduleNextFrame(30);
       scheduleStatePoll();
     });

@@ -151,6 +151,7 @@ export async function createLivePaneServer(options = {}) {
 
   const eventHub = createEventHub({
     maxClients: options.maxSseClients,
+    maxPluginClients: options.maxPluginSseClients,
     heartbeatMs: options.sseHeartbeatMs,
     getDefaultConversationId: () => pipManager?.getStatus?.().activeConversationId || '',
   });
@@ -1047,6 +1048,10 @@ export async function createLivePaneServer(options = {}) {
             bridge: bridge.getStatus(),
             permissions: snapRes?.permissions || null,
             captureStats: capture.getStats(),
+            sse: {
+              total: eventHub.getClientCount(),
+              plugin: eventHub.getPluginClientCount(),
+            },
             cdp: hostInjector ? hostInjector.getStatus() : { enabled: current.leftSidebarEntry, mounted: false },
             pip: getPipStatus(),
             updateNotice: updateCoordinator.getLatestNotice(),

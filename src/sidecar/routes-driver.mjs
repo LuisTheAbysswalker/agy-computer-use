@@ -178,15 +178,29 @@ export function createDriverRouteHandler({
     return promise;
   }
 
+  function detectSseTransport(req, url) {
+    const param = String(url?.searchParams?.get('transport') || '').trim().toLowerCase();
+    if (param === 'plugin') return 'plugin';
+    if (param === 'http') return 'http';
+    const origin = String(req?.headers?.origin || '').trim().toLowerCase();
+    const referer = String(req?.headers?.referer || '').trim().toLowerCase();
+    if (origin.startsWith('plugin://') || referer.startsWith('plugin://')) {
+      return 'plugin';
+    }
+    return 'http';
+  }
+
   async function handleGet(req, res, url, pathname) {
     if (pathname === '/api/events') {
       const isAdmin = auth.isAdmin(req, url);
       const conversationId = String(url.searchParams.get('conversationId') || '').trim().slice(0, 128);
+      const transport = detectSseTransport(req, url);
       const recStatus = getRecordingStatus();
       const pipStatus = getPipStatus({ conversationId: conversationId || null });
       const attached = eventHub.attach(req, res, {
         conversationId,
         isAdmin,
+        transport,
         initialPayload: {
           pip: isAdmin || typeof redactPipForViewer !== 'function' ? pipStatus : redactPipForViewer(pipStatus),
           recording: isAdmin ? recStatus : { active: Boolean(recStatus?.active) },

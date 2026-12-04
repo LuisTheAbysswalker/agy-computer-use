@@ -1,6 +1,7 @@
 // Authenticated Server-Sent Events (SSE) broadcast hub for real-time Sidecar updates (`src/sidecar/events.mjs`).
 
 export const MAX_SSE_CLIENTS = 24;
+export const MAX_PLUGIN_SSE_CLIENTS = 2;
 export const RESERVED_ADMIN_SSE_SLOTS = 4;
 export const SSE_HEARTBEAT_MS = 15_000;
 export const MAX_CONSECUTIVE_SSE_DROPS = 32;
@@ -33,6 +34,7 @@ function scrubSensitivePayload(value, depth = 0) {
 
 export function createEventHub({
   maxClients = MAX_SSE_CLIENTS,
+  maxPluginClients = MAX_PLUGIN_SSE_CLIENTS,
   adminReservedSlots = null,
   heartbeatMs = SSE_HEARTBEAT_MS,
   maxConsecutiveDrops = MAX_CONSECUTIVE_SSE_DROPS,
@@ -42,6 +44,10 @@ export function createEventHub({
     Number.isInteger(Number(maxClients)) && Number(maxClients) > 0
       ? Number(maxClients)
       : MAX_SSE_CLIENTS;
+  const safeMaxPluginClients =
+    Number.isInteger(Number(maxPluginClients)) && Number(maxPluginClients) > 0
+      ? Math.min(safeMaxClients, Number(maxPluginClients))
+      : Math.min(safeMaxClients, MAX_PLUGIN_SSE_CLIENTS);
   const safeMaxDrops =
     Number.isInteger(Number(maxConsecutiveDrops)) && Number(maxConsecutiveDrops) > 0
       ? Number(maxConsecutiveDrops)
@@ -90,6 +96,44 @@ export function createEventHub({
     }
   }
 
+  function evictClient(client, reason = 'superseded') {
+    if (!client || client.closed) return;
+    const res = client.res;
+    try {
+      if (!client.draining && res && !res.writableEnded && !res.destroyed) {
+        const frame = `id: ${++eventSeq}\nevent: superseded\ndata: ${JSON.stringify({ reason })}\n\n`;
+        res.write(frame);
+      }
+    } catch {
+      // Ignore write failures while evicting a stale client.
+    }
+    removeClient(client);
+    try {
+      if (res && !res.writableEnded && !res.destroyed) {
+        res.end();
+      }
+    } catch {
+      // Ignore teardown errors.
+    }
+    // Guarantee socket release even if an intermediate proxy (e.g. plugin://) stalls half-open.
+    const forceCloseTimer = setTimeout(() => {
+      try {
+        if (res && !res.destroyed) res.destroy();
+      } catch {
+        // Ignore teardown errors.
+      }
+    }, 50);
+    forceCloseTimer.unref?.();
+  }
+
+  function getPluginClients() {
+    const list = [];
+    for (const c of clients) {
+      if (c.transport === 'plugin') list.push(c);
+    }
+    return list;
+  }
+
   function writeClientChunk(client, chunk) {
     const res = client?.res;
     if (!client || client.closed || !res || res.writableEnded || res.destroyed) {
@@ -127,8 +171,38 @@ export function createEventHub({
     heartbeatTimer.unref?.();
   }
 
-  function attach(req, res, { conversationId = '', isAdmin = true, initialPayload = null } = {}) {
-    if (closed || clients.size >= safeMaxClients) {
+  function attach(req, res, { conversationId = '', isAdmin = true, transport = 'http', initialPayload = null } = {}) {
+    if (closed) {
+      return {
+        accepted: false,
+        status: 503,
+        code: 'TOO_MANY_STREAMS',
+        error: 'Too many active SSE streams',
+      };
+    }
+
+    const cleanConvId = String(conversationId || '').trim().slice(0, 128);
+    const clientTransport = transport === 'plugin' ? 'plugin' : 'http';
+
+    // Chromium limits HTTP/1.1 connections per origin (including Antigravity's plugin:// scheme) to 6.
+    // Enforce a strict cap (default 2) on plugin:// SSE streams with same-conversation replacement + FIFO
+    // eviction so stale/leaked proxy sockets can never starve /settings or normal API requests.
+    if (clientTransport === 'plugin') {
+      if (cleanConvId) {
+        for (const existing of getPluginClients()) {
+          if (existing.conversationId === cleanConvId) {
+            evictClient(existing, 'replaced');
+          }
+        }
+      }
+      const remainingPlugin = getPluginClients();
+      while (remainingPlugin.length >= safeMaxPluginClients) {
+        const oldest = remainingPlugin.shift();
+        evictClient(oldest, 'plugin_pool_cap');
+      }
+    }
+
+    if (clients.size >= safeMaxClients) {
       return {
         accepted: false,
         status: 503,
@@ -153,7 +227,6 @@ export function createEventHub({
       }
     }
 
-    const cleanConvId = String(conversationId || '').trim().slice(0, 128);
     res.socket?.setNoDelay?.(true);
     res.socket?.setTimeout?.(0);
     res.writeHead(200, {
@@ -171,6 +244,7 @@ export function createEventHub({
       res,
       conversationId: cleanConvId,
       isAdmin: adminClient,
+      transport: clientTransport,
       closed: false,
       draining: false,
       consecutiveDrops: 0,
@@ -304,10 +378,19 @@ export function createEventHub({
     return clients.size;
   }
 
+  function getPluginClientCount() {
+    let n = 0;
+    for (const c of clients) {
+      if (c.transport === 'plugin') n += 1;
+    }
+    return n;
+  }
+
   return {
     attach,
     broadcast,
     closeAll,
     getClientCount,
+    getPluginClientCount,
   };
 }
