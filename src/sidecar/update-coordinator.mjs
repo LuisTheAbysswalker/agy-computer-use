@@ -82,6 +82,13 @@ export function createUpdateCoordinator({
         });
         if (applyRes.updated) {
           try {
+            if (hostInjector && typeof hostInjector.prepareForReload === 'function') {
+              await hostInjector.prepareForReload();
+            }
+          } catch {
+            // Best-effort stale DOM cleanup before reload.
+          }
+          try {
             if (hostInjector && typeof hostInjector.reloadHostTargets === 'function') {
               await hostInjector.reloadHostTargets({ ignoreCache: true });
             }

@@ -1071,3 +1071,173 @@ test('buildHostClientScript mounts into vertical sidebar-navigation-items and sk
   assert.equal(r237.res.status, 'mounted');
   assert.equal(r237.mountedInNavList, true);
 });
+
+test('buildHostClientScript self-heals white 404 settings iframe, handshakes ready, and reopens seamlessly on port change', () => {
+  const headChildren = [];
+  const winListeners = new Map();
+  const scheduled = [];
+  let timerSeq = 0;
+
+  const makeNode = (tag, { href = '', testid = '', rect = { top: 44, width: 800, height: 600 }, display = 'flex', flexDirection = 'column' } = {}) => {
+    const children = [];
+    const attrs = {};
+    const listeners = new Map();
+    if (href) attrs.href = href;
+    if (testid) attrs['data-testid'] = testid;
+    const node = {
+      tagName: tag.toUpperCase(),
+      children,
+      parentElement: null,
+      isConnected: true,
+      dataset: {},
+      style: {},
+      className: '',
+      textContent: '',
+      innerHTML: '',
+      contentWindow: { postMessage() {} },
+      _display: display,
+      _flexDirection: flexDirection,
+      _listeners: listeners,
+      getAttribute: (k) => attrs[k] ?? null,
+      setAttribute: (k, v) => {
+        attrs[k] = String(v);
+      },
+      getBoundingClientRect: () => rect,
+      appendChild(child) {
+        child.parentElement = node;
+        child.isConnected = true;
+        children.push(child);
+        return child;
+      },
+      remove() {
+        node.isConnected = false;
+        if (node.parentElement) {
+          const idx = node.parentElement.children.indexOf(node);
+          if (idx >= 0) node.parentElement.children.splice(idx, 1);
+        }
+      },
+      closest() {
+        return null;
+      },
+      querySelector() {
+        return null;
+      },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      removeEventListener() {},
+    };
+    return node;
+  };
+
+  const navList = makeNode('div', { testid: 'sidebar-navigation-items' });
+  const customLink = makeNode('a', { href: '/customizations', rect: { top: 60, width: 180, height: 28 } });
+  navList.appendChild(customLink);
+  const mainHost = makeNode('main', { rect: { top: 44, width: 960, height: 720 } });
+  const body = makeNode('body');
+  body.appendChild(navList);
+  body.appendChild(mainHost);
+
+  const sandbox = {
+    location: { pathname: '/c/conv-1', search: '', protocol: 'https:' },
+    navigator: { language: 'zh-CN', languages: ['zh-CN'] },
+    localStorage: { getItem: () => null },
+    Element: function Element() {},
+    MutationObserver: class {
+      observe() {}
+      disconnect() {}
+    },
+    getComputedStyle: (el) => ({
+      display: el?._display || 'block',
+      flexDirection: el?._flexDirection || 'column',
+      position: 'static',
+      backgroundColor: 'rgb(20, 22, 30)',
+      getPropertyValue: () => '',
+    }),
+    document: {
+      documentElement: { className: 'dark', lang: 'zh-CN', getAttribute: () => 'dark' },
+      head: { appendChild: (el) => (headChildren.push(el), el) },
+      body,
+      visibilityState: 'visible',
+      createElement: (tag) => makeNode(tag),
+      querySelector: (sel) => {
+        if (sel === 'a[href="/customizations"]') return customLink;
+        if (sel === '[data-testid="sidebar-navigation-items"]') return navList;
+        if (sel.startsWith('style[data-agy-cu-root=')) return headChildren[0] || null;
+        return null;
+      },
+      querySelectorAll: (sel) => {
+        if (sel === 'main') return [mainHost];
+        return [];
+      },
+      addEventListener() {},
+      removeEventListener() {},
+    },
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, []);
+      winListeners.get(type).push(fn);
+    },
+    removeEventListener(type, fn) {
+      const list = winListeners.get(type);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    },
+    requestAnimationFrame: () => 0,
+    cancelAnimationFrame() {},
+    setTimeout: (fn, ms) => {
+      const id = ++timerSeq;
+      scheduled.push({ id, fn, ms, cleared: false });
+      return id;
+    },
+    clearTimeout: (id) => {
+      const t = scheduled.find((item) => item.id === id);
+      if (t) t.cleared = true;
+    },
+    setInterval: () => 1,
+    clearInterval() {},
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  const ctx = vm.createContext(sandbox);
+
+  // 1. Open settings on old port: iframe MUST remain opacity:0 under dark status shell until agy-cu-settings-ready
+  vm.runInContext(buildHostClientScript({ port: 50001, token: 'tok-old', version: '0.3.16' }), ctx);
+  assert.equal(sandbox.__agyComputerUseHost.openSettings(), true);
+  const overlay1 = mainHost.children.find((c) => c.dataset?.agyCuRoot === 'settings-overlay');
+  assert.ok(overlay1);
+  const iframe1 = overlay1.children.find((c) => c.tagName === 'IFRAME');
+  const status1 = overlay1.children.find((c) => c.dataset?.agyCuOverlayStatus === '1');
+  assert.ok(iframe1 && status1);
+  assert.match(iframe1.src, /plugin:\/\/agy-computer-use--live_pane-50001\/settings\?token=tok-old/);
+  assert.equal(iframe1.style.opacity, '0', 'iframe must stay hidden while loading so 0-byte 404 never flashes pure white');
+  assert.equal(status1.style.display, 'flex');
+
+  // 2. Simulate Electron 0-byte 404 load without settings-ready handshake -> triggers automatic retry with _r=1
+  for (const fn of iframe1._listeners.get('load') || []) fn();
+  const activeTimers = scheduled.filter((t) => !t.cleared);
+  assert.ok(activeTimers.length > 0, 'load without settings-ready must schedule self-healing retry check');
+  activeTimers[activeTimers.length - 1].fn(); // fires grace watchdog -> schedules retry #1
+  const retryTimer = scheduled.filter((t) => !t.cleared).at(-1);
+  assert.ok(retryTimer, 'watchdog must schedule automatic retry attempt #1');
+  retryTimer.fn();
+  assert.match(iframe1.src, /&_r=1_/, 'retry #1 must reload iframe with cache-busting query');
+
+  // 3. New Sidecar mounts on new port 50002 while overlay is still open -> seamlessly reopens on new port!
+  vm.runInContext(buildHostClientScript({ port: 50002, token: 'tok-new', version: '0.3.17' }), ctx);
+  assert.equal(sandbox.__agyComputerUseHost.isOpen(), true, 'new Sidecar mount must seamlessly reopen open Settings overlay');
+  const overlay2 = mainHost.children.find((c) => c.dataset?.agyCuRoot === 'settings-overlay');
+  const iframe2 = overlay2.children.find((c) => c.tagName === 'IFRAME');
+  const status2 = overlay2.children.find((c) => c.dataset?.agyCuOverlayStatus === '1');
+  assert.match(iframe2.src, /plugin:\/\/agy-computer-use--live_pane-50002\/settings\?token=tok-new/);
+
+  // 4. settings.js posts agy-cu-settings-ready -> reveals iframe and hides loading shell
+  for (const fn of winListeners.get('message') || []) {
+    fn({ data: { type: 'agy-cu-settings-ready', version: '0.3.17' }, source: iframe2.contentWindow });
+  }
+  assert.equal(iframe2.style.opacity, '1', 'iframe must become visible once settings-ready handshake arrives');
+  assert.equal(status2.style.display, 'none', 'loading shell must hide once settings-ready handshake arrives');
+
+  sandbox.__agyComputerUseHost?.dispose?.();
+});

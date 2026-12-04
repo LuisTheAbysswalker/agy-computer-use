@@ -186,6 +186,7 @@ export function createHostSidebarInjector({
   let isEnabled = Boolean(enabled);
   let stopped = false;
   let pollTimer = null;
+  let startupRetryTimers = [];
   let inFlight = null;
   let currentUpdateNotice = null;
   let hasExplicitUpdateNotice = false;
@@ -578,9 +579,29 @@ export function createHostSidebarInjector({
     return sync();
   }
 
+  function clearStartupRetryTimers() {
+    for (const t of startupRetryTimers) clearTimeout(t);
+    startupRetryTimers = [];
+  }
+
   function start() {
     if (stopped) return;
-    void sync();
+    clearStartupRetryTimers();
+    const initialSync = sync();
+    if (pollIntervalMs > 0) {
+      // Fast post-restart/post-reload mount ramp: if the first sync ran while Antigravity Hub was still
+      // reloading after Page.reload or plugin respawn, retry quickly instead of waiting a full 8s poll tick.
+      void initialSync.then((st) => {
+        if (stopped || !isEnabled || st?.mounted) return;
+        for (const delayMs of [550, 1400, 2800]) {
+          const t = setTimeout(() => {
+            if (!stopped && isEnabled && !state.mounted) void sync();
+          }, delayMs);
+          t.unref?.();
+          startupRetryTimers.push(t);
+        }
+      });
+    }
     if (!pollTimer && pollIntervalMs > 0) {
       pollTimer = setInterval(() => {
         if (!stopped && isEnabled) void sync();
@@ -591,6 +612,7 @@ export function createHostSidebarInjector({
 
   async function stop() {
     stopped = true;
+    clearStartupRetryTimers();
     if (pollTimer) {
       clearInterval(pollTimer);
       pollTimer = null;
@@ -599,6 +621,22 @@ export function createHostSidebarInjector({
       await evaluateOnHubTargets('try { globalThis.__agyComputerUseHost?.dispose?.(); } catch {}');
     } catch {
       // Best-effort DOM cleanup on shutdown.
+    }
+    state.mounted = false;
+  }
+
+  async function prepareForReload() {
+    // Pause polling and clear stale DOM/overlay bound to this dying sidecar port before triggering Page.reload,
+    // preventing a dying process from re-injecting an obsolete port/update badge into the freshly reloading Hub.
+    clearStartupRetryTimers();
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    try {
+      await evaluateOnHubTargets('try { globalThis.__agyComputerUseHost?.dispose?.(); } catch {}');
+    } catch {
+      // Best-effort DOM cleanup before reload.
     }
     state.mounted = false;
   }
@@ -615,6 +653,7 @@ export function createHostSidebarInjector({
     setUpdateNotice,
     openSettingsInHost,
     openAuxPaneInHost,
+    prepareForReload,
     reloadHostTargets,
     getHostContentBounds,
     getActiveConversationId,

@@ -1572,6 +1572,17 @@ test('macos-pip.swift guards resize mutations behind throttle gate and resets pa
       swiftSrc.includes('lastConfiguredCorner'),
     'dragEnd must magnetically snap near corners, update lastCorner, clear userHasDragged, and keep lastConfiguredCorner separate so subsequent show commands do not yank the snapped corner back',
   );
+  // 9. Codex-style content-area rubber-band drag & spring bounce-back (skipped only when cross-app pinned)
+  assert.ok(
+    swiftSrc.includes('private func activeContentBounceBounds(for size: NSSize) -> NSRect?') &&
+      swiftSrc.includes('guard !pinnedOverride, let anchor = lastAnchorRect else { return nil }') &&
+      swiftSrc.includes('private func applyContentRubberBand(') &&
+      swiftSrc.includes('private func clampPanelFrame(') &&
+      swiftSrc.includes('CAMediaTimingFunction(controlPoints: 0.22, 1.24, 0.36, 1.0)') &&
+      dragEndBlock.includes('restrictToAnchor: true') &&
+      dragEndBlock.includes('emit(["event": "bounced"])'),
+    'macos-pip.swift must apply rubber-band drag resistance outside lastAnchorRect and spring-bounce back inside on release (both compact & expanded) while preserving free cross-app drag when pinned',
+  );
 });
 
 function createPipJsSandbox({

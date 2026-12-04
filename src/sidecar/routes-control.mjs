@@ -701,6 +701,13 @@ export function createControlRouteHandler({
       });
       const timer = setTimeout(async () => {
         try {
+          if (hostInjector && typeof hostInjector.prepareForReload === 'function') {
+            await hostInjector.prepareForReload();
+          }
+        } catch {
+          // Best-effort cleanup of stale port DOM before reload.
+        }
+        try {
           if (reloadHost && hostInjector && typeof hostInjector.reloadHostTargets === 'function') {
             await hostInjector.reloadHostTargets({ ignoreCache: true });
           }
@@ -712,7 +719,7 @@ export function createControlRouteHandler({
         } catch {
           // Ignore shutdown callback errors.
         }
-      }, 400);
+      }, 300);
       timer.unref?.();
       return;
     }
@@ -753,6 +760,13 @@ export function createControlRouteHandler({
       if (applyRes.updated && autoRefresh) {
         const timer = setTimeout(async () => {
           try {
+            if (hostInjector && typeof hostInjector.prepareForReload === 'function') {
+              await hostInjector.prepareForReload();
+            }
+          } catch {
+            // Best-effort cleanup of stale port DOM before reload.
+          }
+          try {
             if (hostInjector && typeof hostInjector.reloadHostTargets === 'function') {
               await hostInjector.reloadHostTargets({ ignoreCache: true });
             }
@@ -764,7 +778,7 @@ export function createControlRouteHandler({
           } catch {
             // Ignore shutdown callback errors.
           }
-        }, 500);
+        }, 350);
         timer.unref?.();
       }
       return;

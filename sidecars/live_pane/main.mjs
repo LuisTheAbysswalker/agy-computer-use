@@ -84,18 +84,24 @@ if (isDirectRun()) {
 
   instance = await createLivePaneServer({
     enableHostInjector: true,
+    deferHostInjectorStart: true,
     enablePipManager: true,
     enableRuntimeFile: true,
     onUpdateApplied: () => {
       console.log('[agy-computer-use/live_pane] update applied; exiting cleanly for Antigravity reload');
-      setTimeout(() => shutdown(1), 250).unref?.();
+      setTimeout(() => shutdown(1), 50).unref?.();
     },
     onReloadRequested: () => {
       console.log('[agy-computer-use/live_pane] manual plugin reload requested; exiting cleanly for Antigravity respawn');
-      setTimeout(() => shutdown(1), 250).unref?.();
+      setTimeout(() => shutdown(1), 50).unref?.();
     },
   });
   console.log(`[agy-computer-use/live_pane] listening on ${instance.origin} (pid=${process.pid})`);
+  // Start CDP sidebar injection shortly AFTER emitting the listening line so Antigravity registers the
+  // new plugin:// sidecar port before the sidebar button points to it.
+  setTimeout(() => {
+    if (!shuttingDown) instance?.startHostInjector?.();
+  }, 180).unref?.();
 
   let pendingStamp = '';
   let stableCount = 0;

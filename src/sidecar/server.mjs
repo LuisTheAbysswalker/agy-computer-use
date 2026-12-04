@@ -848,7 +848,9 @@ export async function createLivePaneServer(options = {}) {
     if (process.platform === 'darwin' && typeof pipManager?.prewarmBinaryAsync === 'function' && options.enablePipManager === true) {
       void pipManager.prewarmBinaryAsync().catch(() => {});
     }
-    hostInjector?.start();
+    if (options.deferHostInjectorStart !== true) {
+      hostInjector?.start();
+    }
   }
 
   function close() {
@@ -911,6 +913,7 @@ export async function createLivePaneServer(options = {}) {
     capture,
     settingsStore,
     hostInjector,
+    startHostInjector: () => hostInjector?.start?.(),
     pipManager,
     ownedDisplayIds,
     close,

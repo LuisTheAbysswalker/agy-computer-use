@@ -1092,6 +1092,21 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         if pinnedOverride == next { return }
         pinnedOverride = next
         syncHostActivationVisibility()
+        if !pinnedOverride, panel.isVisible, !isUserDragging, !isUserResizing,
+           let contentBounds = activeContentBounceBounds(for: panel.frame.size) {
+            let clampedOrigin = clampOrigin(panel.frame.origin, size: panel.frame.size, inside: contentBounds, margin: 16.0)
+            if hypot(panel.frame.origin.x - clampedOrigin.x, panel.frame.origin.y - clampedOrigin.y) >= 1.0 {
+                let targetFrame = clampFrame(NSRect(origin: clampedOrigin, size: panel.frame.size))
+                if !expanded && userHasDragged {
+                    savedCompactOrigin = targetFrame.origin
+                }
+                animatePanelFrame(
+                    targetFrame,
+                    duration: 0.28,
+                    timing: CAMediaTimingFunction(controlPoints: 0.22, 1.24, 0.36, 1.0)
+                )
+            }
+        }
         notifyJs("window.__agyPipSync && window.__agyPipSync({ pinned: \(pinnedOverride ? "true" : "false") })")
         emit([
             "event": "pinned",
@@ -1267,7 +1282,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         guard panel.isVisible else { return }
         let targetFrame: NSRect
         if userHasDragged, let orig = savedCompactOrigin {
-            targetFrame = clampFrame(NSRect(origin: orig, size: compactSize))
+            targetFrame = clampPanelFrame(NSRect(origin: orig, size: compactSize))
         } else {
             targetFrame = computeFrame(size: compactSize, corner: lastCorner, anchorRect: lastAnchorRect)
         }
@@ -1307,7 +1322,64 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         let matchesDefaultAnchor: Bool
     }
 
-    private func computeMagneticCornerSnap(for currentFrame: NSRect, threshold: CGFloat = 44.0) -> CornerSnapResult? {
+    private func activeContentBounceBounds(for size: NSSize) -> NSRect? {
+        guard !pinnedOverride, let anchor = lastAnchorRect else { return nil }
+        guard anchor.width >= size.width + 24, anchor.height >= size.height + 24 else { return nil }
+        return anchor
+    }
+
+    private func clampOrigin(_ origin: NSPoint, size: NSSize, inside bounds: NSRect, margin: CGFloat) -> NSPoint {
+        let minX = bounds.minX + margin
+        let maxX = bounds.maxX - size.width - margin
+        let minY = bounds.minY + margin
+        let maxY = bounds.maxY - size.height - margin
+        let cx = minX <= maxX ? max(minX, min(maxX, origin.x)) : bounds.midX - size.width / 2
+        let cy = minY <= maxY ? max(minY, min(maxY, origin.y)) : bounds.midY - size.height / 2
+        return NSPoint(x: round(cx), y: round(cy))
+    }
+
+    private func rubberBandAxis(_ value: CGFloat, minVal: CGFloat, maxVal: CGFloat, maxOvershoot: CGFloat = 96.0) -> CGFloat {
+        if minVal > maxVal {
+            let center = (minVal + maxVal) / 2
+            let d = value - center
+            let damp = (1.0 - 1.0 / (abs(d) / 140.0 + 1.0)) * maxOvershoot
+            return center + (d >= 0 ? damp : -damp)
+        }
+        if value < minVal {
+            let d = minVal - value
+            return minVal - (1.0 - 1.0 / (d / 140.0 + 1.0)) * maxOvershoot
+        }
+        if value > maxVal {
+            let d = value - maxVal
+            return maxVal + (1.0 - 1.0 / (d / 140.0 + 1.0)) * maxOvershoot
+        }
+        return value
+    }
+
+    private func applyContentRubberBand(origin: NSPoint, size: NSSize, bounds: NSRect, margin: CGFloat = 16.0) -> NSPoint {
+        let minX = bounds.minX + margin
+        let maxX = bounds.maxX - size.width - margin
+        let minY = bounds.minY + margin
+        let maxY = bounds.maxY - size.height - margin
+        return NSPoint(
+            x: round(rubberBandAxis(origin.x, minVal: minX, maxVal: maxX)),
+            y: round(rubberBandAxis(origin.y, minVal: minY, maxVal: maxY))
+        )
+    }
+
+    private func clampPanelFrame(_ rect: NSRect, enforceContentBounds: Bool = true) -> NSRect {
+        if enforceContentBounds, let contentBounds = activeContentBounceBounds(for: rect.size) {
+            let inBounds = clampOrigin(rect.origin, size: rect.size, inside: contentBounds, margin: 16.0)
+            return clampFrame(NSRect(origin: inBounds, size: rect.size))
+        }
+        return clampFrame(rect)
+    }
+
+    private func computeMagneticCornerSnap(
+        for currentFrame: NSRect,
+        threshold: CGFloat = 44.0,
+        restrictToAnchor: Bool = false
+    ) -> CornerSnapResult? {
         let corners = ["top-left", "top-right", "bottom-left", "bottom-right"]
         func bestCorner(inAnchor anchorRect: NSRect?, visibleScreen: NSRect?, matchesDefault: Bool) -> CornerSnapResult? {
             var best: CornerSnapResult? = nil
@@ -1334,6 +1406,9 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         if let anchor = lastAnchorRect {
             if let anchorSnap = bestCorner(inAnchor: anchor, visibleScreen: nil, matchesDefault: true) {
                 return anchorSnap
+            }
+            if restrictToAnchor {
+                return nil
             }
             let screenVis = screenVisibleFrame(for: currentFrame)
             return bestCorner(inAnchor: nil, visibleScreen: screenVis, matchesDefault: false)
@@ -1463,7 +1538,8 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             if !expanded {
                 let targetFrame: NSRect
                 if userHasDragged, let orig = savedCompactOrigin {
-                    targetFrame = clampFrame(NSRect(origin: orig, size: compactSize))
+                    targetFrame = clampPanelFrame(NSRect(origin: orig, size: compactSize))
+                    savedCompactOrigin = targetFrame.origin
                 } else {
                     targetFrame = computeFrame(size: compactSize, corner: lastCorner, anchorRect: lastAnchorRect)
                 }
@@ -1608,7 +1684,8 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             targetFrame = clampFrame(NSRect(x: cx, y: cy, width: w, height: h))
         } else {
             if userHasDragged, let orig = savedCompactOrigin {
-                targetFrame = clampFrame(NSRect(origin: orig, size: compactSize))
+                targetFrame = clampPanelFrame(NSRect(origin: orig, size: compactSize))
+                savedCompactOrigin = targetFrame.origin
             } else {
                 targetFrame = computeFrame(size: compactSize, corner: lastCorner, anchorRect: lastAnchorRect)
             }
@@ -1702,6 +1779,10 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             cancelPendingJsPointer()
             isUserDragging = true
             dragMovedEnough = false
+            // Settle any in-flight spring/snap animator cleanly at the panel's current position before dragging.
+            withProgrammaticMove {
+                panel.setFrame(panel.frame, display: true)
+            }
             dragStartMouse = NSEvent.mouseLocation
             dragStartOrigin = panel.frame.origin
             currentCursorKind = "grabbing"
@@ -1713,7 +1794,12 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             let dy = cur.y - dragStartMouse.y
             if !dragMovedEnough && hypot(dx, dy) < 3.0 { return }
             dragMovedEnough = true
-            let nextOrigin = NSPoint(x: round(dragStartOrigin.x + dx), y: round(dragStartOrigin.y + dy))
+            var nextOrigin = NSPoint(x: round(dragStartOrigin.x + dx), y: round(dragStartOrigin.y + dy))
+            // Codex-style content-area rubber-band resistance when dragged outside Antigravity's main content pane
+            // (skipped when cross-app pinned so users can freely position PiP on another app/monitor).
+            if let contentBounds = activeContentBounceBounds(for: panel.frame.size) {
+                nextOrigin = applyContentRubberBand(origin: nextOrigin, size: panel.frame.size, bounds: contentBounds, margin: 16.0)
+            }
             let clamped = clampFrame(NSRect(origin: nextOrigin, size: panel.frame.size))
             withProgrammaticMove {
                 panel.setFrameOrigin(clamped.origin)
@@ -1733,38 +1819,93 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
                     self.handlePointerExitedPanel()
                 }
             }
-            if wasDragging && didMove && !expanded {
+            if wasDragging && didMove {
                 let currentFrame = panel.frame
-                if let snap = computeMagneticCornerSnap(for: currentFrame) {
-                    lastCorner = snap.corner
-                    if snap.matchesDefaultAnchor {
-                        userHasDragged = false
-                        savedCompactOrigin = nil
+                let springTiming = CAMediaTimingFunction(controlPoints: 0.22, 1.24, 0.36, 1.0)
+                if !expanded {
+                    if let contentBounds = activeContentBounceBounds(for: currentFrame.size) {
+                        let inBoundsOrigin = clampOrigin(currentFrame.origin, size: currentFrame.size, inside: contentBounds, margin: 16.0)
+                        let clampedInAnchor = clampFrame(NSRect(origin: inBoundsOrigin, size: currentFrame.size))
+                        let pulledOutside = hypot(
+                            currentFrame.origin.x - clampedInAnchor.origin.x,
+                            currentFrame.origin.y - clampedInAnchor.origin.y
+                        ) >= 1.0
+                        if let snap = computeMagneticCornerSnap(for: clampedInAnchor, restrictToAnchor: true) {
+                            lastCorner = snap.corner
+                            userHasDragged = false
+                            savedCompactOrigin = nil
+                            emit(["event": "snapped", "corner": snap.corner, "bounced": pulledOutside])
+                            let dist = hypot(currentFrame.origin.x - snap.frame.origin.x, currentFrame.origin.y - snap.frame.origin.y)
+                            if dist >= 1.0 {
+                                animatePanelFrame(
+                                    snap.frame,
+                                    duration: pulledOutside ? 0.28 : 0.16,
+                                    timing: pulledOutside ? springTiming : CAMediaTimingFunction(name: .easeOut),
+                                    completion: refreshCursorAfterDrag
+                                )
+                                break
+                            } else {
+                                withProgrammaticMove { panel.setFrame(snap.frame, display: true) }
+                            }
+                        } else if pulledOutside {
+                            savedCompactOrigin = clampedInAnchor.origin
+                            userHasDragged = true
+                            emit(["event": "bounced"])
+                            animatePanelFrame(
+                                clampedInAnchor,
+                                duration: 0.28,
+                                timing: springTiming,
+                                completion: refreshCursorAfterDrag
+                            )
+                            break
+                        } else {
+                            savedCompactOrigin = currentFrame.origin
+                            userHasDragged = true
+                        }
+                    } else if let snap = computeMagneticCornerSnap(for: currentFrame) {
+                        lastCorner = snap.corner
+                        if snap.matchesDefaultAnchor {
+                            userHasDragged = false
+                            savedCompactOrigin = nil
+                        } else {
+                            userHasDragged = true
+                            savedCompactOrigin = snap.frame.origin
+                        }
+                        let dist = hypot(
+                            currentFrame.origin.x - snap.frame.origin.x,
+                            currentFrame.origin.y - snap.frame.origin.y
+                        )
+                        emit(["event": "snapped", "corner": snap.corner])
+                        if dist >= 1.0 {
+                            animatePanelFrame(
+                                snap.frame,
+                                duration: 0.16,
+                                timing: CAMediaTimingFunction(name: .easeOut),
+                                completion: refreshCursorAfterDrag
+                            )
+                            break
+                        } else {
+                            withProgrammaticMove {
+                                panel.setFrame(snap.frame, display: true)
+                            }
+                        }
                     } else {
+                        savedCompactOrigin = currentFrame.origin
                         userHasDragged = true
-                        savedCompactOrigin = snap.frame.origin
                     }
-                    let dist = hypot(
-                        currentFrame.origin.x - snap.frame.origin.x,
-                        currentFrame.origin.y - snap.frame.origin.y
-                    )
-                    emit(["event": "snapped", "corner": snap.corner])
-                    if dist >= 1.0 {
+                } else if let contentBounds = activeContentBounceBounds(for: currentFrame.size) {
+                    let inBoundsOrigin = clampOrigin(currentFrame.origin, size: currentFrame.size, inside: contentBounds, margin: 16.0)
+                    let clampedInAnchor = clampFrame(NSRect(origin: inBoundsOrigin, size: currentFrame.size))
+                    if hypot(currentFrame.origin.x - clampedInAnchor.origin.x, currentFrame.origin.y - clampedInAnchor.origin.y) >= 1.0 {
+                        emit(["event": "bounced"])
                         animatePanelFrame(
-                            snap.frame,
-                            duration: 0.16,
-                            timing: CAMediaTimingFunction(name: .easeOut),
+                            clampedInAnchor,
+                            duration: 0.28,
+                            timing: springTiming,
                             completion: refreshCursorAfterDrag
                         )
                         break
-                    } else {
-                        withProgrammaticMove {
-                            panel.setFrame(snap.frame, display: true)
-                        }
                     }
-                } else {
-                    savedCompactOrigin = currentFrame.origin
-                    userHasDragged = true
                 }
             }
             refreshCursorAfterDrag()

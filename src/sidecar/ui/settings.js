@@ -562,7 +562,7 @@
     const d = state.diagnostics;
     if (!d) return;
 
-    const verText = `v${d.version || BOOT.version || '0.3.16'}`;
+    const verText = `v${d.version || BOOT.version || '0.3.17'}`;
     if ($('nav-version')) $('nav-version').textContent = verText;
     if ($('about-version')) $('about-version').textContent = verText;
 
@@ -1396,7 +1396,7 @@
       const blobUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = blobUrl;
-      a.download = `agy-computer-use-settings-v${BOOT.version || '0.3.16'}.json`;
+      a.download = `agy-computer-use-settings-v${BOOT.version || '0.3.17'}.json`;
       document.body.append(a);
       a.click();
       a.remove();
@@ -1508,6 +1508,16 @@
   I18N?.applyDom();
   updateSectionHeader();
   wireEvents();
+  if (IS_EMBEDDED_HOST) {
+    try {
+      window.parent?.postMessage(
+        { type: 'agy-cu-settings-ready', version: String(BOOT.version || '') },
+        '*',
+      );
+    } catch {
+      // Ignore cross-frame messaging errors.
+    }
+  }
   loadAll().then(() => {
     if (state.settings?.autoCheckUpdates !== false) {
       void runUpdateCheck({ force: false, silent: true });

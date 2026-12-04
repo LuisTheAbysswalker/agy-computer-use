@@ -1,7 +1,7 @@
 // Self-contained, namespaced DOM script injected into Antigravity's Hub renderer via CDP (`src/cdp/client-script.mjs`).
 // Zero React/router private-symbol monkey-patching — coexists cleanly with agy-powertools and host upgrades.
 
-export const HOST_SCRIPT_REV = 14;
+export const HOST_SCRIPT_REV = 15;
 
 // Monochrome Material-Symbols-style 16x16 desktop + pointer icon matching Antigravity's native sidebar aesthetic.
 const COMPACT_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true" style="flex-shrink:0"><path d="M340-140v-60h110v-80H180q-33 0-56.5-23.5T100-360v-380q0-33 23.5-56.5T180-820h600q33 0 56.5 23.5T860-740v380q0 33-23.5 56.5T780-280H510v80h110v60H340ZM180-340h600q8 0 14-6t6-14v-380q0-8-6-14t-14-6H180q-8 0-14 6t-6 14v380q0 8 6 14t14 6Zm210-310 215 112-86 24-28 86-101-222Z"/></svg>`;
@@ -168,7 +168,7 @@ export function buildHostClientScript({
     rev: HOST_SCRIPT_REV,
     port: Number(port),
     token: String(token || ''),
-    version: String(version || '0.3.16'),
+    version: String(version || '0.3.17'),
     pluginId: String(pluginId),
     sidecarId: String(sidecarId),
     displayName: String(displayName),
@@ -184,6 +184,7 @@ export function buildHostClientScript({
       if (CFG.updateNotice) prev.setUpdateNotice?.(CFG.updateNotice);
       return { status: 'already_mounted', version: CFG.version, rev: CFG.rev };
     }
+    const prevWasOpen = Boolean(prev?.isOpen?.());
     try { prev?.dispose?.(); } catch {}
 
     const NAV_ATTR = 'sidebar-nav';
@@ -206,7 +207,14 @@ export function buildHostClientScript({
     let updateNotice = CFG.updateNotice || null;
     let pendingFocusUpdate = false;
     let overlayEl = null;
+    let overlayStatusEl = null;
     let iframeEl = null;
+    let iframeReady = false;
+    let iframePort = 0;
+    let iframeRetryCount = 0;
+    let iframeWatchdogTimer = null;
+    let iframeRetryTimer = null;
+    let iframeLoadToken = 0;
     let mainHostEl = null;
     let mainHostOrigPosition = '';
     let lastPath = location.pathname + location.search;
@@ -340,7 +348,7 @@ export function buildHostClientScript({
       }
     }
 
-    function resolveSettingsIframeUrl() {
+    function resolveSettingsIframeUrl(retryAttempt = 0) {
       const hasPluginIframes = [...document.querySelectorAll('iframe')].some((f) =>
         String(f.getAttribute('src') || '').startsWith('plugin://'),
       );
@@ -349,7 +357,8 @@ export function buildHostClientScript({
         'token=' +
         encodeURIComponent(CFG.token) +
         '&embed=host' +
-        (hostLang ? '&lang=' + encodeURIComponent(hostLang) : '');
+        (hostLang ? '&lang=' + encodeURIComponent(hostLang) : '') +
+        (retryAttempt > 0 ? '&_r=' + String(retryAttempt) + '_' + String(Date.now()) : '');
       if (hasPluginIframes || location.protocol === 'https:') {
         return 'plugin://' + CFG.pluginId + '--' + CFG.sidecarId + '-' + CFG.port + '/settings?' + qs;
       }
@@ -477,6 +486,7 @@ export function buildHostClientScript({
         'div:has(> [data-agy-cu-root="' +
         NAV_ATTR +
         '"]) > :not([data-agy-cu-root]):not(:has(a[href="/customizations"])):has(> section, > div, > ul, > nav) { order: 10; }' +
+        '@keyframes agyCuSpin{to{transform:rotate(360deg)}}' +
         '.agy-cu-sidebar-update-pill{margin-left:auto;flex:none;display:inline-flex;align-items:center;height:16px;padding:0 6px;border-radius:9999px;font-size:10px;line-height:1;font-weight:var(--agy-fw-semibold,600);white-space:nowrap;cursor:pointer;background:color-mix(in srgb,var(--primary,#8b5cf6) 15%,transparent);color:var(--primary,#a78bfa);border:1px solid color-mix(in srgb,var(--primary,#8b5cf6) 28%,transparent);transition:background 120ms ease,border-color 120ms ease}' +
         '.agy-cu-sidebar-update-pill:hover{background:color-mix(in srgb,var(--primary,#8b5cf6) 24%,transparent);border-color:color-mix(in srgb,var(--primary,#8b5cf6) 42%,transparent)}';
       (document.head || document.documentElement).appendChild(style);
@@ -565,6 +575,137 @@ export function buildHostClientScript({
       } catch {}
     }
 
+    function clearIframeTimers() {
+      if (iframeWatchdogTimer) {
+        clearTimeout(iframeWatchdogTimer);
+        iframeWatchdogTimer = null;
+      }
+      if (iframeRetryTimer) {
+        clearTimeout(iframeRetryTimer);
+        iframeRetryTimer = null;
+      }
+    }
+
+    function renderOverlayStatus(mode, attempt = 0) {
+      if (!overlayStatusEl) return;
+      const zh = isZhLang(lastHostLang || detectHostLanguage());
+      overlayStatusEl.style.display = 'flex';
+      overlayStatusEl.innerHTML = '';
+      const card = document.createElement('div');
+      card.style.cssText =
+        'display:flex;flex-direction:column;align-items:center;gap:12px;max-width:360px;padding:22px 24px;border-radius:14px;text-align:center;color:var(--foreground,#eef2f7);background:var(--card,rgba(255,255,255,0.04));border:1px solid var(--border,rgba(255,255,255,0.12));box-shadow:0 12px 32px rgba(0,0,0,0.28);';
+
+      if (mode === 'loading') {
+        const spin = document.createElement('div');
+        spin.style.cssText =
+          'width:24px;height:24px;border-radius:50%;border:2px solid var(--border,rgba(255,255,255,0.18));border-top-color:var(--primary,#38bdf8);animation:agyCuSpin 0.85s linear infinite;';
+        const title = document.createElement('div');
+        title.style.cssText = 'font-size:13px;font-weight:600;';
+        title.textContent = attempt > 0
+          ? (zh ? '正在重新连接 Computer Use 设置…' : 'Reconnecting Computer Use Settings…')
+          : (zh ? '正在加载 Computer Use 设置…' : 'Loading Computer Use Settings…');
+        const desc = document.createElement('div');
+        desc.style.cssText = 'font-size:11.5px;color:var(--muted-foreground,#94a3b8);';
+        desc.textContent = attempt > 0
+          ? (zh ? '检测到插件刚更新或重启，正在自动同步新端口' : 'Plugin restarted; waiting for the refreshed sidecar route')
+          : 'v' + CFG.version;
+        card.appendChild(spin);
+        card.appendChild(title);
+        card.appendChild(desc);
+      } else {
+        const title = document.createElement('div');
+        title.style.cssText = 'font-size:13.5px;font-weight:600;';
+        title.textContent = zh ? '设置服务正在重启或端口已更新' : 'Settings service is restarting or refreshed';
+        const desc = document.createElement('div');
+        desc.style.cssText = 'font-size:12px;line-height:1.5;color:var(--muted-foreground,#94a3b8);';
+        desc.textContent = zh
+          ? '插件刚完成更新或重启，页面将自动重连；也可以手动点击下方重试。'
+          : 'The plugin sidecar recently updated or restarted. Click Retry to reload settings.';
+        const actions = document.createElement('div');
+        actions.style.cssText = 'display:flex;gap:8px;margin-top:4px;';
+        const retryBtn = document.createElement('button');
+        retryBtn.type = 'button';
+        retryBtn.textContent = zh ? '重试连接' : 'Retry';
+        retryBtn.style.cssText =
+          'padding:6px 14px;border-radius:8px;border:0;cursor:pointer;font-size:12px;font-weight:600;background:var(--primary,#38bdf8);color:var(--primary-foreground,#0b1120);';
+        retryBtn.addEventListener('click', (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          reloadSettingsIframe(0);
+        });
+        const closeBtn = document.createElement('button');
+        closeBtn.type = 'button';
+        closeBtn.textContent = zh ? '关闭' : 'Close';
+        closeBtn.style.cssText =
+          'padding:6px 14px;border-radius:8px;border:1px solid var(--border,rgba(255,255,255,0.16));cursor:pointer;font-size:12px;background:transparent;color:var(--foreground,#eef2f7);';
+        closeBtn.addEventListener('click', (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          closeSettings({ destroy: true });
+        });
+        actions.appendChild(retryBtn);
+        actions.appendChild(closeBtn);
+        card.appendChild(title);
+        card.appendChild(desc);
+        card.appendChild(actions);
+      }
+      overlayStatusEl.appendChild(card);
+    }
+
+    function markSettingsIframeReady() {
+      if (disposed || !iframeEl) return;
+      iframeReady = true;
+      iframePort = CFG.port;
+      iframeRetryCount = 0;
+      clearIframeTimers();
+      if (overlayStatusEl) overlayStatusEl.style.display = 'none';
+      iframeEl.style.opacity = '1';
+      iframeEl.style.pointerEvents = 'auto';
+      pushThemeToIframe();
+      pushLangToIframe();
+      pushHostContextToIframes(true);
+      sendFocusUpdateToIframe();
+    }
+
+    function scheduleSettingsRetryIfUnready(expectedToken) {
+      if (disposed || !overlayOpen || iframeReady || expectedToken !== iframeLoadToken) return;
+      const MAX_AUTO_RETRIES = 3;
+      const RETRY_DELAYS_MS = [450, 950, 1800];
+      if (iframeRetryCount < MAX_AUTO_RETRIES) {
+        const nextAttempt = iframeRetryCount + 1;
+        const delayMs = RETRY_DELAYS_MS[iframeRetryCount] || 1500;
+        iframeRetryCount = nextAttempt;
+        renderOverlayStatus('loading', nextAttempt);
+        clearIframeTimers();
+        iframeRetryTimer = setTimeout(() => {
+          iframeRetryTimer = null;
+          if (disposed || !overlayOpen || iframeReady || expectedToken !== iframeLoadToken) return;
+          reloadSettingsIframe(nextAttempt);
+        }, delayMs);
+        return;
+      }
+      renderOverlayStatus('error');
+    }
+
+    function reloadSettingsIframe(attempt = 0) {
+      if (disposed || !iframeEl) return;
+      clearIframeTimers();
+      iframeReady = false;
+      iframePort = CFG.port;
+      iframeRetryCount = attempt;
+      const myToken = ++iframeLoadToken;
+      const themeInfo = detectThemePayload();
+      iframeEl.style.colorScheme = themeInfo.theme === 'light' ? 'light' : 'dark';
+      iframeEl.style.opacity = '0';
+      iframeEl.style.pointerEvents = 'none';
+      renderOverlayStatus('loading', attempt);
+      iframeEl.src = resolveSettingsIframeUrl(attempt);
+      iframeWatchdogTimer = setTimeout(() => {
+        iframeWatchdogTimer = null;
+        scheduleSettingsRetryIfUnready(myToken);
+      }, 2200);
+    }
+
     function openSettings(opts = {}) {
       if (disposed) return false;
       if (opts && opts.focusUpdate) pendingFocusUpdate = true;
@@ -573,12 +714,16 @@ export function buildHostClientScript({
       const host = findMainContentHost();
       if (!host) return false;
 
-      if (overlayEl && overlayEl.isConnected && mainHostEl === host) {
+      if (overlayEl && overlayEl.isConnected && mainHostEl === host && iframeEl) {
         overlayEl.style.display = 'flex';
         overlayEl.style.visibility = 'visible';
         overlayEl.style.opacity = '1';
         overlayOpen = true;
         updateNavButtonState();
+        if (!iframeReady || iframePort !== CFG.port) {
+          reloadSettingsIframe(0);
+          return true;
+        }
         pushThemeToIframe();
         pushLangToIframe();
         sendFocusUpdateToIframe();
@@ -600,37 +745,56 @@ export function buildHostClientScript({
       overlayEl.style.cssText =
         'position:absolute;left:0;right:0;bottom:0;top:' + topInset + 'px;z-index:45;background:var(--background,#111319);display:flex;flex-direction:column;overflow:hidden;';
 
+      overlayStatusEl = document.createElement('div');
+      overlayStatusEl.dataset.agyCuOverlayStatus = '1';
+      overlayStatusEl.style.cssText =
+        'position:absolute;inset:0;z-index:2;display:flex;align-items:center;justify-content:center;padding:24px;background:var(--background,#111319);';
+
       iframeEl = document.createElement('iframe');
       iframeEl.dataset.agyCuFrame = 'settings';
-      iframeEl.src = resolveSettingsIframeUrl();
-      iframeEl.style.cssText = 'width:100%;height:100%;border:0;display:block;background:var(--background,#111319);';
+      iframeEl.style.cssText =
+        'position:relative;z-index:1;width:100%;height:100%;border:0;display:block;background:transparent;opacity:0;pointer-events:none;transition:opacity 120ms ease;';
       iframeEl.addEventListener('load', () => {
+        const loadTokenAtEvent = iframeLoadToken;
         pushThemeToIframe();
         pushLangToIframe();
         pushHostContextToIframes(true);
         sendFocusUpdateToIframe();
-        setTimeout(() => {
-          pushThemeToIframe();
-          pushLangToIframe();
-          pushHostContextToIframes(true);
-          sendFocusUpdateToIframe();
-        }, 120);
+        // If Electron's plugin:// handler returned a 0-byte 404/401 empty document, settings.js will never
+        // post 'agy-cu-settings-ready'; trigger self-healing retry quickly instead of sticking on blank white.
+        if (!iframeReady) {
+          clearIframeTimers();
+          iframeWatchdogTimer = setTimeout(() => {
+            iframeWatchdogTimer = null;
+            scheduleSettingsRetryIfUnready(loadTokenAtEvent);
+          }, 420);
+        }
+      });
+      iframeEl.addEventListener('error', () => {
+        scheduleSettingsRetryIfUnready(iframeLoadToken);
       });
 
       overlayEl.appendChild(iframeEl);
+      overlayEl.appendChild(overlayStatusEl);
       host.appendChild(overlayEl);
       overlayOpen = true;
       updateNavButtonState();
+      reloadSettingsIframe(0);
       return true;
     }
 
     function closeSettings({ destroy = false } = {}) {
       overlayOpen = false;
+      clearIframeTimers();
       if (overlayEl) {
         if (destroy) {
           overlayEl.remove();
           overlayEl = null;
+          overlayStatusEl = null;
           iframeEl = null;
+          iframeReady = false;
+          iframePort = 0;
+          iframeRetryCount = 0;
           if (mainHostEl) {
             mainHostEl.style.position = mainHostOrigPosition;
             mainHostEl = null;
@@ -817,7 +981,11 @@ export function buildHostClientScript({
 
     function onWindowMessage(ev) {
       if (!ev.data || typeof ev.data !== 'object') return;
-      if (ev.data.type === 'agy-cu-close-settings') {
+      if (ev.data.type === 'agy-cu-settings-ready') {
+        if (!iframeEl || !ev.source || ev.source === iframeEl.contentWindow) {
+          markSettingsIframeReady();
+        }
+      } else if (ev.data.type === 'agy-cu-close-settings') {
         closeSettings();
       } else if (ev.data.type === 'agy-cu-update-notice') {
         setUpdateNotice(ev.data.notice || null);
@@ -888,6 +1056,9 @@ export function buildHostClientScript({
     const mountedNow = ensureNavMounted();
     pushLangToIframe();
     pushHostContextToIframes(true);
+    if (prevWasOpen) {
+      openSettings();
+    }
 
     globalThis.__agyComputerUseHost = {
       rev: CFG.rev,
