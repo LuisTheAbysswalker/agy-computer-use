@@ -120,6 +120,10 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
     private var autoFpsMode: Bool = true
     private var activeExpanded: Bool = false
     private var activeMaxEdge: CGFloat = 960
+    private var wantVirtualCursor: Bool = true
+    private var compositingNativeCursor: Bool = false
+    private var activeDisplayFrame: CGRect = .zero
+    private var sourceWindowFrame: CGRect = .zero
     private var sourceWindowSize: CGSize = .zero
     private var sourceScaleFactor: CGFloat = 2.0
     private var isStarting: Bool = false
@@ -128,12 +132,13 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
     private var streamEpoch: Int = 0
     private var lastLowPowerCheckAt: TimeInterval = 0
     private var lastResizeReconfigAt: TimeInterval = 0
+    private var lastWindowFrameCheckAt: TimeInterval = 0
     private var pendingResizeWork: DispatchWorkItem?
     private var pendingSourceSize: CGSize? = nil
     private var pendingSourceScale: CGFloat? = nil
     private let outputQueue = DispatchQueue(label: "agy.cu.pip.sck", qos: .userInteractive)
 
-    var onStateChange: ((Bool, Int) -> Void)?
+    var onStateChange: ((Bool, Int, Bool) -> Void)?
     var onSourceSizeChange: ((CGSize) -> Void)?
 
     init(targetLayer: CALayer) {
@@ -167,7 +172,7 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
         return (outW, outH)
     }
 
-    private func buildStreamConfiguration(width: Int, height: Int, fps: Int) -> SCStreamConfiguration {
+    private func buildStreamConfiguration(width: Int, height: Int, fps: Int, sourceRect: CGRect? = nil) -> SCStreamConfiguration {
         let cfg = SCStreamConfiguration()
         cfg.width = width
         cfg.height = height
@@ -175,10 +180,57 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
         cfg.queueDepth = 3
         cfg.showsCursor = false
         cfg.pixelFormat = kCVPixelFormatType_32BGRA
+        cfg.scalesToFit = true
+        cfg.backgroundColor = NSColor(calibratedRed: 0.047, green: 0.055, blue: 0.078, alpha: 1.0).cgColor
+        if let sr = sourceRect, sr.width > 16, sr.height > 16 {
+            cfg.sourceRect = sr
+        }
         if #available(macOS 13.0, *) {
             cfg.capturesAudio = false
         }
         return cfg
+    }
+
+    private func findCuaOverlayWindows(in content: SCShareableContent, for display: SCDisplay) -> [SCWindow] {
+        return content.windows.filter { w in
+            let name = (w.owningApplication?.applicationName ?? "").lowercased()
+            let bid = (w.owningApplication?.bundleIdentifier ?? "").lowercased()
+            guard name.contains("cua") || bid.contains("cua") else { return false }
+            guard (w.title ?? "").isEmpty else { return false }
+            guard w.frame.width >= display.frame.width * 0.9,
+                  w.frame.height >= display.frame.height * 0.9,
+                  w.frame.intersects(display.frame) else { return false }
+            return true
+        }
+    }
+
+    private func computeDisplayLocalSourceRect(windowFrame: CGRect, displayFrame: CGRect) -> CGRect? {
+        guard windowFrame.width > 16, windowFrame.height > 16,
+              displayFrame.width > 16, displayFrame.height > 16 else { return nil }
+        let inter = windowFrame.intersection(displayFrame)
+        guard !inter.isNull,
+              inter.width >= windowFrame.width * 0.92,
+              inter.height >= windowFrame.height * 0.92 else {
+            return nil
+        }
+        let lx = max(0, min(displayFrame.width - 16, windowFrame.origin.x - displayFrame.origin.x))
+        let ly = max(0, min(displayFrame.height - 16, windowFrame.origin.y - displayFrame.origin.y))
+        let lw = min(windowFrame.width, displayFrame.width - lx)
+        let lh = min(windowFrame.height, displayFrame.height - ly)
+        guard lw > 16, lh > 16 else { return nil }
+        return CGRect(x: lx, y: ly, width: lw, height: lh)
+    }
+
+    private func queryCurrentWindowBounds(_ wid: CGWindowID) -> CGRect? {
+        guard wid > 0,
+              let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], wid) as? [[String: Any]],
+              let first = list.first,
+              let boundsDict = first[kCGWindowBounds as String] as? NSDictionary,
+              let rect = CGRect(dictionaryRepresentation: boundsDict as CFDictionary),
+              rect.width > 16, rect.height > 16 else {
+            return nil
+        }
+        return rect
     }
 
     private func estimateScaleFactor(forWindowFrame frame: CGRect) -> CGFloat {
@@ -202,7 +254,14 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
         return 60
     }
 
-    func start(windowId: CGWindowID, fps: Int, autoFps: Bool, expanded: Bool, maxEdge desiredEdge: CGFloat? = nil) {
+    func start(
+        windowId: CGWindowID,
+        fps: Int,
+        autoFps: Bool,
+        expanded: Bool,
+        includeVirtualCursor: Bool = true,
+        maxEdge desiredEdge: CGFloat? = nil
+    ) {
         let clampedFps = autoFps ? computeAutoGear() : max(1, min(60, fps))
         let targetMaxEdge = max(480, min(2400, desiredEdge ?? (expanded ? 1920 : 960)))
         guard windowId > 0, Self.hasPermission() else {
@@ -214,11 +273,13 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
             let fpsChanged = activeFps != clampedFps
             let autoChanged = autoFpsMode != autoFps
             let expChanged = activeExpanded != expanded
-            if !edgeChanged && !fpsChanged && !autoChanged && !expChanged {
+            let cursorChanged = wantVirtualCursor != includeVirtualCursor
+            if !edgeChanged && !fpsChanged && !autoChanged && !expChanged && !cursorChanged {
                 return
             }
-            // Zero-flash in-place reconfiguration when tracking the same window across expand/resize/FPS changes.
-            if let existingStream = stream, sourceWindowSize.width > 16, sourceWindowSize.height > 16 {
+            // Zero-flash in-place reconfiguration when tracking the same window across expand/resize/FPS changes
+            // (virtual cursor toggle requires rebuilding SCContentFilter to add/remove CuaDriver overlay layer).
+            if !cursorChanged, let existingStream = stream, sourceWindowSize.width > 16, sourceWindowSize.height > 16 {
                 stateLock.lock()
                 activeFps = clampedFps
                 autoFpsMode = autoFps
@@ -229,7 +290,7 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
                 stateLock.unlock()
                 reconfigureStreamGeometry(existingStream, epoch: currentEpoch)
                 if hasDelivered && (fpsChanged || autoChanged) {
-                    onStateChange?(true, clampedFps)
+                    onStateChange?(true, clampedFps, compositingNativeCursor)
                 }
                 return
             }
@@ -244,11 +305,14 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
         autoFpsMode = autoFps
         activeExpanded = expanded
         activeMaxEdge = targetMaxEdge
+        wantVirtualCursor = includeVirtualCursor
+        compositingNativeCursor = false
         deliveredFirstFrame = false
         stateLock.unlock()
         isStarting = true
         lastLowPowerCheckAt = ProcessInfo.processInfo.systemUptime
         lastResizeReconfigAt = 0
+        lastWindowFrameCheckAt = 0
 
         SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: false) { [weak self] content, error in
             guard let self = self else { return }
@@ -256,13 +320,14 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
                 guard let self = self, myEpoch == self.readSnapshot().epoch else { return }
                 self.isStarting = false
                 guard error == nil,
-                      let win = content?.windows.first(where: { $0.windowID == windowId }) else {
+                      let shareable = content,
+                      let win = shareable.windows.first(where: { $0.windowID == windowId }) else {
                     self.activeWindowId = 0
-                    self.onStateChange?(false, 0)
+                    self.onStateChange?(false, 0, false)
                     return
                 }
 
-                let filter = SCContentFilter(desktopIndependentWindow: win)
+                self.sourceWindowFrame = win.frame
                 self.sourceWindowSize = win.frame.size
                 self.sourceScaleFactor = self.estimateScaleFactor(forWindowFrame: win.frame)
                 self.onSourceSizeChange?(win.frame.size)
@@ -271,14 +336,42 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
                     scaleFactor: self.sourceScaleFactor,
                     maxEdge: targetMaxEdge
                 )
-                let cfg = self.buildStreamConfiguration(width: outW, height: outH, fps: clampedFps)
+
+                var filter = SCContentFilter(desktopIndependentWindow: win)
+                var compositeRect: CGRect? = nil
+                var useComposite = false
+                var matchedDisplayFrame: CGRect = .zero
+
+                if includeVirtualCursor {
+                    let center = CGPoint(x: win.frame.midX, y: win.frame.midY)
+                    if let display = shareable.displays.first(where: { $0.frame.contains(center) }) ?? shareable.displays.first {
+                        let cuaOverlays = self.findCuaOverlayWindows(in: shareable, for: display)
+                        if !cuaOverlays.isEmpty,
+                           let localRect = self.computeDisplayLocalSourceRect(windowFrame: win.frame, displayFrame: display.frame) {
+                            filter = SCContentFilter(display: display, including: [win] + cuaOverlays)
+                            compositeRect = localRect
+                            matchedDisplayFrame = display.frame
+                            useComposite = true
+                        }
+                    }
+                }
+
+                self.compositingNativeCursor = useComposite
+                self.activeDisplayFrame = matchedDisplayFrame
+                let cfg = self.buildStreamConfiguration(
+                    width: outW,
+                    height: outH,
+                    fps: clampedFps,
+                    sourceRect: compositeRect
+                )
 
                 let nextStream = SCStream(filter: filter, configuration: cfg, delegate: self)
                 do {
                     try nextStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: self.outputQueue)
                 } catch {
                     self.activeWindowId = 0
-                    self.onStateChange?(false, 0)
+                    self.compositingNativeCursor = false
+                    self.onStateChange?(false, 0, false)
                     return
                 }
 
@@ -314,6 +407,9 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
         let prev = stream
         stream = nil
         activeWindowId = 0
+        compositingNativeCursor = false
+        activeDisplayFrame = .zero
+        sourceWindowFrame = .zero
         sourceWindowSize = .zero
         sourceScaleFactor = 2.0
 
@@ -326,7 +422,7 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
         CATransaction.commit()
 
         if notifyFallback || wasActive {
-            onStateChange?(false, 0)
+            onStateChange?(false, 0, false)
         }
     }
 
@@ -336,7 +432,10 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
             scaleFactor: sourceScaleFactor,
             maxEdge: activeMaxEdge
         )
-        let freshCfg = buildStreamConfiguration(width: outW, height: outH, fps: activeFps)
+        let sourceRect = compositingNativeCursor
+            ? computeDisplayLocalSourceRect(windowFrame: sourceWindowFrame, displayFrame: activeDisplayFrame)
+            : nil
+        let freshCfg = buildStreamConfiguration(width: outW, height: outH, fps: activeFps, sourceRect: sourceRect)
         stream.updateConfiguration(freshCfg) { [weak self] updateErr in
             guard updateErr != nil, let self = self else { return }
             DispatchQueue.main.async {
@@ -391,8 +490,41 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
                 self.stateLock.lock()
                 self.deliveredFirstFrame = true
                 self.stateLock.unlock()
-                self.onStateChange?(true, fps)
+                self.onStateChange?(true, fps, self.compositingNativeCursor)
                 return
+            }
+
+            // Track live window movement/resizing when compositing display-cropped target + CuaDriver cursor overlay.
+            if self.compositingNativeCursor && uptime - self.lastWindowFrameCheckAt >= 0.25 {
+                self.lastWindowFrameCheckAt = uptime
+                if let liveFrame = self.queryCurrentWindowBounds(self.activeWindowId) {
+                    let moved = abs(liveFrame.origin.x - self.sourceWindowFrame.origin.x) > 1.5 ||
+                        abs(liveFrame.origin.y - self.sourceWindowFrame.origin.y) > 1.5
+                    let resized = abs(liveFrame.width - self.sourceWindowFrame.width) > 2.0 ||
+                        abs(liveFrame.height - self.sourceWindowFrame.height) > 2.0
+                    if moved || resized {
+                        if self.computeDisplayLocalSourceRect(windowFrame: liveFrame, displayFrame: self.activeDisplayFrame) != nil {
+                            self.sourceWindowFrame = liveFrame
+                            if resized {
+                                self.sourceWindowSize = liveFrame.size
+                                self.onSourceSizeChange?(liveFrame.size)
+                            }
+                            self.lastResizeReconfigAt = uptime
+                            self.reconfigureStreamGeometry(stream, epoch: myEpoch)
+                        } else {
+                            // Window moved to another display or partially off-screen: rebuild filter cleanly.
+                            self.start(
+                                windowId: self.activeWindowId,
+                                fps: self.activeFps,
+                                autoFps: self.autoFpsMode,
+                                expanded: self.activeExpanded,
+                                includeVirtualCursor: self.wantVirtualCursor,
+                                maxEdge: self.activeMaxEdge
+                            )
+                            return
+                        }
+                    }
+                }
             }
 
             // Live target window resize / display scale tracking: keep SCStream output crisp without distortion.
@@ -467,7 +599,7 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
                     self.activeFps = desired
                     self.stateLock.unlock()
                     self.reconfigureStreamGeometry(stream, epoch: myEpoch)
-                    self.onStateChange?(true, desired)
+                    self.onStateChange?(true, desired, self.compositingNativeCursor)
                 }
             }
         }
@@ -495,6 +627,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     private var activeNativeFps: Int = 60
     private var currentAutoFps: Bool = true
     private var nativeStreamActive: Bool = false
+    private var nativeCursorComposited: Bool = false
     private var nativePaused: Bool = false
     private var logicallyVisible: Bool = false
     private var onlyWhenHostActive: Bool = true
@@ -888,16 +1021,18 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         #if canImport(ScreenCaptureKit)
         if #available(macOS 12.3, *) {
             let streamer = NativeWindowStreamer(targetLayer: videoLayer)
-            streamer.onStateChange = { [weak self] active, fps in
+            streamer.onStateChange = { [weak self] active, fps, cursorComposited in
                 guard let self = self else { return }
                 self.nativeStreamActive = active
+                self.nativeCursorComposited = active && cursorComposited
                 if fps > 0 { self.activeNativeFps = fps }
                 self.videoHostView.isHidden = !active
-                self.notifyJs("window.__agyPipSync && window.__agyPipSync({ nativeStream: \(active ? "true" : "false"), nativeFps: \(fps) })")
+                self.notifyJs("window.__agyPipSync && window.__agyPipSync({ nativeStream: \(active ? "true" : "false"), nativeFps: \(fps), nativeCursorComposited: \(self.nativeCursorComposited ? "true" : "false") })")
                 self.emit([
                     "event": "streamMode",
                     "mode": active ? "native-sck" : "cua-jpeg",
                     "fps": fps,
+                    "nativeCursorComposited": self.nativeCursorComposited,
                     "nativeScreenCaptureAccess": self.hasNativeScreenAccess(),
                 ])
             }
@@ -960,6 +1095,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
                     fps: currentFps,
                     autoFps: currentAutoFps,
                     expanded: expanded,
+                    includeVirtualCursor: virtualCursorEnabled,
                     maxEdge: computeDesiredStreamEdge(forFrame: targetFrame)
                 )
             } else {
@@ -1003,8 +1139,8 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         webViewLoaded = true
         let isHidden = !logicallyVisible || !panel.isVisible
-        notifyJs("window.__agyPipSync && window.__agyPipSync({ expanded: \(expanded ? "true" : "false"), pinned: \(pinnedOverride ? "true" : "false"), virtualCursor: \(virtualCursorEnabled ? "true" : "false"), hidden: \(isHidden ? "true" : "false"), paused: \(nativePaused ? "true" : "false"), nativeStream: \(nativeStreamActive ? "true" : "false"), nativeFps: \(activeNativeFps) })")
-        if virtualCursorEnabled, panel.isVisible, let pending = pendingCursorJson {
+        notifyJs("window.__agyPipSync && window.__agyPipSync({ expanded: \(expanded ? "true" : "false"), pinned: \(pinnedOverride ? "true" : "false"), virtualCursor: \(virtualCursorEnabled ? "true" : "false"), nativeCursorComposited: \(nativeCursorComposited ? "true" : "false"), hidden: \(isHidden ? "true" : "false"), paused: \(nativePaused ? "true" : "false"), nativeStream: \(nativeStreamActive ? "true" : "false"), nativeFps: \(activeNativeFps) })")
+        if virtualCursorEnabled, !nativeCursorComposited, panel.isVisible, let pending = pendingCursorJson {
             pendingCursorJson = nil
             notifyJs("window.__agyPipCursor && window.__agyPipCursor(\(pending))")
         }
@@ -1274,13 +1410,13 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
                     }
                 }
                 syncNativeStream(targetFrame: pendingCompactFrame)
-                notifyJs("window.__agyPipRefresh && window.__agyPipRefresh({ expanded: \(expanded ? "true" : "false"), pinned: \(pinnedOverride ? "true" : "false"), virtualCursor: \(virtualCursorEnabled ? "true" : "false"), hidden: false\(pausedSyncArg), nativeStream: \(nativeStreamActive ? "true" : "false"), nativeFps: \(activeNativeFps) })")
+                notifyJs("window.__agyPipRefresh && window.__agyPipRefresh({ expanded: \(expanded ? "true" : "false"), pinned: \(pinnedOverride ? "true" : "false"), virtualCursor: \(virtualCursorEnabled ? "true" : "false"), nativeCursorComposited: \(nativeCursorComposited ? "true" : "false"), hidden: false\(pausedSyncArg), nativeStream: \(nativeStreamActive ? "true" : "false"), nativeFps: \(activeNativeFps) })")
             } else {
                 stopNativeStream()
                 if panel.isVisible {
                     panel.orderOut(nil)
                 }
-                notifyJs("window.__agyPipSync && window.__agyPipSync({ expanded: \(expanded ? "true" : "false"), pinned: \(pinnedOverride ? "true" : "false"), virtualCursor: \(virtualCursorEnabled ? "true" : "false"), hidden: true\(pausedSyncArg), nativeStream: false })")
+                notifyJs("window.__agyPipSync && window.__agyPipSync({ expanded: \(expanded ? "true" : "false"), pinned: \(pinnedOverride ? "true" : "false"), virtualCursor: \(virtualCursorEnabled ? "true" : "false"), nativeCursorComposited: false, hidden: true\(pausedSyncArg), nativeStream: false })")
             }
             emit([
                 "event": "shown",
@@ -1294,8 +1430,12 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
                 onlyWhenHostActive = onlyHost
             }
             if let vcVal = msg["virtualCursor"] as? Bool {
+                let changed = virtualCursorEnabled != vcVal
                 virtualCursorEnabled = vcVal
-                notifyJs("window.__agyPipSync && window.__agyPipSync({ virtualCursor: \(virtualCursorEnabled ? "true" : "false") })")
+                if changed {
+                    syncNativeStream()
+                }
+                notifyJs("window.__agyPipSync && window.__agyPipSync({ virtualCursor: \(virtualCursorEnabled ? "true" : "false"), nativeCursorComposited: \(nativeCursorComposited ? "true" : "false") })")
             }
             if let bid = msg["hostBundleId"] as? String, !bid.isEmpty {
                 hostBundleId = bid
@@ -1307,7 +1447,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             syncHostActivationVisibility()
 
         case "cursor":
-            guard virtualCursorEnabled, panel.isVisible else { return }
+            guard virtualCursorEnabled, !nativeCursorComposited, panel.isVisible else { return }
             if let data = try? JSONSerialization.data(withJSONObject: msg, options: []),
                let json = String(data: data, encoding: .utf8) {
                 if !webViewLoaded {

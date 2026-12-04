@@ -26,6 +26,7 @@
     expanded: false,
     pinned: false,
     virtualCursorEnabled: true,
+    nativeCursorComposited: false,
     cursorSourceSize: null,
     agentCursor: null,
     paused: false,
@@ -189,7 +190,7 @@
 
   function applyAgentCursorEvent(payload) {
     if (!payload || typeof payload !== 'object') return;
-    if (!state.virtualCursorEnabled || panelHidden || !el.agentCursor) {
+    if (!state.virtualCursorEnabled || (state.nativeStream && state.nativeCursorComposited) || panelHidden || !el.agentCursor) {
       hideAgentCursor();
       return;
     }
@@ -1227,6 +1228,10 @@
       state.virtualCursorEnabled = opts.virtualCursor;
       if (!state.virtualCursorEnabled) hideAgentCursor();
     }
+    if (typeof opts.nativeCursorComposited === 'boolean') {
+      state.nativeCursorComposited = opts.nativeCursorComposited;
+      if (state.nativeStream && state.nativeCursorComposited) hideAgentCursor();
+    }
     if (typeof opts.expanded === 'boolean') {
       const changed = opts.expanded !== state.expanded;
       state.expanded = opts.expanded;
@@ -1238,7 +1243,9 @@
       syncPinnedUi();
     }
     if (typeof opts.nativeStream === 'boolean') {
+      if (!opts.nativeStream) state.nativeCursorComposited = false;
       applyNativeStreamMode(opts.nativeStream, Number(opts.nativeFps) || 0);
+      if (state.nativeStream && state.nativeCursorComposited) hideAgentCursor();
     }
     if (typeof opts.paused === 'boolean') {
       applyPausedState(opts.paused, { notifyNative: false });
@@ -1258,6 +1265,10 @@
       state.virtualCursorEnabled = opts.virtualCursor;
       if (!state.virtualCursorEnabled) hideAgentCursor();
     }
+    if (typeof opts.nativeCursorComposited === 'boolean') {
+      state.nativeCursorComposited = opts.nativeCursorComposited;
+      if (state.nativeStream && state.nativeCursorComposited) hideAgentCursor();
+    }
     if (typeof opts.expanded === 'boolean') {
       const changed = opts.expanded !== state.expanded;
       state.expanded = opts.expanded;
@@ -1269,7 +1280,9 @@
       syncPinnedUi();
     }
     if (typeof opts.nativeStream === 'boolean') {
+      if (!opts.nativeStream) state.nativeCursorComposited = false;
       applyNativeStreamMode(opts.nativeStream, Number(opts.nativeFps) || 0);
+      if (state.nativeStream && state.nativeCursorComposited) hideAgentCursor();
     }
     if (typeof opts.paused === 'boolean') {
       applyPausedState(opts.paused, { notifyNative: false });

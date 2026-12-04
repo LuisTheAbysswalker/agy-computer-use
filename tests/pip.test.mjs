@@ -1515,6 +1515,15 @@ test('macos-pip.swift guards resize mutations behind throttle gate and resets pa
       swiftSrc.includes('onSourceSizeChange'),
     'macos-pip.swift must lock aspect ratio via containSize in compact, expanded, live-resize, and corner-drag modes',
   );
+  // 6. Native CuaDriver cursor compositing via SCContentFilter(display:including:) + live window bounds tracking
+  assert.ok(
+    swiftSrc.includes('SCContentFilter(display: display, including: [win] + cuaOverlays)') &&
+      swiftSrc.includes('findCuaOverlayWindows(') &&
+      swiftSrc.includes('computeDisplayLocalSourceRect(') &&
+      swiftSrc.includes('queryCurrentWindowBounds(') &&
+      swiftSrc.includes('nativeCursorComposited'),
+    'macos-pip.swift must composite native CuaDriver overlay windows when virtualCursorEnabled and suppress duplicate DOM cursor',
+  );
 });
 
 function createPipJsSandbox({
@@ -2344,6 +2353,22 @@ test('pip.js renders virtual cursor with resizeAspect mapping, drag trail, click
   assert.equal(el.get('pip-agent-ripple').classList.contains('active'), false);
   sb.__agyPipCursor({ seq: 6, nx: 0.5, ny: 0.5, action: 'click', sourceWidth: 230, sourceHeight: 408, ts: Date.now() });
   assert.equal(el.get('pip-agent-cursor').classList.contains('visible'), false);
+
+  // When ScreenCaptureKit is natively compositing CuaDriver cursor, suppress duplicate DOM cursor; resume on fallback
+  sb.__agyPipSync({ virtualCursor: true, nativeStream: true, nativeCursorComposited: true });
+  sb.__agyPipCursor({ seq: 7, nx: 0.5, ny: 0.5, action: 'click', sourceWidth: 230, sourceHeight: 408, ts: Date.now() });
+  assert.equal(
+    el.get('pip-agent-cursor').classList.contains('visible'),
+    false,
+    'Must suppress synthetic DOM cursor when ScreenCaptureKit natively composites CuaDriver cursor',
+  );
+  sb.__agyPipSync({ nativeStream: false, nativeCursorComposited: false });
+  sb.__agyPipCursor({ seq: 8, nx: 0.5, ny: 0.5, action: 'click', sourceWidth: 230, sourceHeight: 408, ts: Date.now() });
+  assert.equal(
+    el.get('pip-agent-cursor').classList.contains('visible'),
+    true,
+    'Must seamlessly resume synthetic DOM cursor in JPEG fallback mode',
+  );
 });
 
 test('mid-run_steps virtual cursor parses tree_markdown, enriches cursorSteps, plays waypoints while in-flight, and cancels on finish', async () => {
