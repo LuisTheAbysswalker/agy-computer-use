@@ -1524,6 +1524,15 @@ test('macos-pip.swift guards resize mutations behind throttle gate and resets pa
       swiftSrc.includes('nativeCursorComposited'),
     'macos-pip.swift must composite native CuaDriver overlay windows when virtualCursorEnabled and suppress duplicate DOM cursor',
   );
+  // 7. Shadow suppression & off-Space safety (prevents macOS Liquid Glass ~16pt shadow-cutout perimeter flash
+  //    and unretained temporary CGColor crashes in SCStreamConfiguration)
+  assert.ok(
+    swiftSrc.includes('cfg.ignoreShadowsSingleWindow = true') &&
+      swiftSrc.includes('cfg.ignoreShadowsDisplay = true') &&
+      swiftSrc.includes('if #available(macOS 14.0, *), includeVirtualCursor, win.isOnScreen') &&
+      !swiftSrc.includes('cfg.backgroundColor'),
+    'macos-pip.swift must disable single-window & display shadows on SCStreamConfiguration and gate display compositing on macOS 14+ & win.isOnScreen',
+  );
 });
 
 function createPipJsSandbox({

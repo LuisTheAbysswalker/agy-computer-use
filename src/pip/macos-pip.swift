@@ -181,6 +181,16 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
         cfg.showsCursor = false
         cfg.pixelFormat = kCVPixelFormatType_32BGRA
         cfg.scalesToFit = true
+        // Suppress macOS WindowServer drop-shadow compositing in both single-window and display-filtered
+        // captures. Without `ignoreShadowsDisplay = true`, WindowServer composites the target window's
+        // ~16pt inner shadow-cutout rectangle directly through macOS Liquid Glass / translucent controls
+        // (e.g. Calculator keypad buttons), producing a bright rectangular perimeter mask that flashes
+        // on repaints. Suppressing single-window shadows also removes transparent drop-shadow margin
+        // padding in desktopIndependentWindow fallback captures.
+        if #available(macOS 14.0, *) {
+            cfg.ignoreShadowsSingleWindow = true
+            cfg.ignoreShadowsDisplay = true
+        }
         if let sr = sourceRect, sr.width > 16, sr.height > 16 {
             cfg.sourceRect = sr
         }
@@ -341,7 +351,7 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
                 var useComposite = false
                 var matchedDisplayFrame: CGRect = .zero
 
-                if includeVirtualCursor {
+                if #available(macOS 14.0, *), includeVirtualCursor, win.isOnScreen {
                     let center = CGPoint(x: win.frame.midX, y: win.frame.midY)
                     if let display = shareable.displays.first(where: { $0.frame.contains(center) }) ?? shareable.displays.first {
                         let cuaOverlays = self.findCuaOverlayWindows(in: shareable, for: display)
