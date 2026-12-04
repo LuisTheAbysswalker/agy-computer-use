@@ -520,6 +520,7 @@ test('Sidecar preserves non-zero doctor output, coalesces concurrent listTools, 
     for (const k of zhKeys) assert.ok(enKeys.has(k), `Missing en key: ${k}`);
 
     for (const src of [appJs, pipJs, settingsJs, indexHtml, viewerHtml, pipHtml, settingsHtml]) {
+      assert.doesNotMatch(src, /powertools/i, 'User-facing UI assets must not mention third-party Powertools');
       for (const m of src.matchAll(/\bt\(\s*'([a-z0-9_.-]+)'/g)) {
         assert.ok(zhKeys.has(m[1]) && enKeys.has(m[1]), `Missing i18n key in JS: ${m[1]}`);
       }
@@ -527,6 +528,7 @@ test('Sidecar preserves non-zero doctor output, coalesces concurrent listTools, 
         assert.ok(zhKeys.has(m[1]) && enKeys.has(m[1]), `Missing i18n key in HTML: ${m[1]}`);
       }
     }
+    assert.doesNotMatch(i18nJs, /powertools/i, 'i18n copy must not mention third-party Powertools');
   } finally {
     await srv.close();
   }

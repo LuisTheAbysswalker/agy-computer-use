@@ -181,7 +181,7 @@ agy-computer-use/
 │   ├── mcp/                     # Curated tool profiles & crash-recovering fail-closed MCP proxy
 │   ├── cua/                     # Persistent MCP bridge, target discovery, coalesced JPEG/PNG ETag capture
 │   ├── pip/                     # Native macOS always-on-top NSPanel PiP helper, lifecycle manager & activity bridge
-│   ├── cdp/                     # Antigravity left-sidebar CDP settings entry injector (coexists with Powertools)
+│   ├── cdp/                     # Antigravity left-sidebar CDP settings entry injector
 │   └── sidecar/                 # Loopback auth, HTTP asset cache, popout launcher, server, PiP/Settings/Companion UI
 └── tests/                       # Built-in `node --test` unit & integration suite
 ```

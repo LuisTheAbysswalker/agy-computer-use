@@ -1,4 +1,4 @@
-/* AGY Computer Use — Powertools-inspired Single-Column Top-Tab Settings Page (`src/sidecar/ui/settings.css`) */
+/* AGY Computer Use — Single-Column Top-Tab Settings Page (`src/sidecar/ui/settings.css`) */
 
 :root {
   --s-bg: var(--background, #111319);
@@ -63,7 +63,7 @@ body {
   font-family: var(--s-mono);
 }
 
-/* Single-Column Grid Layout matching Powertools (.pt-page) */
+/* Single-Column Grid Layout */
 .cu-page {
   height: 100vh;
   display: grid;
@@ -286,7 +286,7 @@ body {
   line-height: 1.3;
 }
 
-/* Row 2: Powertools-style Pill Tab Bar + Compact Language Switcher */
+/* Row 2: Pill Tab Bar + Compact Language Switcher */
 .cu-header-nav {
   display: flex;
   align-items: center;
@@ -642,7 +642,7 @@ body {
   transition: box-shadow 0.35s ease;
 }
 
-/* Powertools-Style About Section */
+/* About Section */
 .about-section {
   display: flex;
   flex-direction: column;

@@ -277,7 +277,7 @@
       'host.adv.title': 'Antigravity 宿主集成与高级设置',
       'host.adv.sub': '控制左侧栏原生入口与自定义驱动二进制路径。',
       'host.sidebar.title': '在 Antigravity 左侧栏显示「Computer Use」入口',
-      'host.sidebar.desc': '复用本地 CDP 调试端口在左侧栏挂载大屏设置入口（与 Powertools 零冲突；关闭后立刻移除）。',
+      'host.sidebar.desc': '复用本地 CDP 调试端口在左侧栏挂载大屏设置入口（关闭后立刻移除）。',
       'host.auxpane.title': '右侧分屏控制台',
       'host.auxpane.desc': '日常推荐使用悬浮 PiP；如需在对话右侧固定分屏预览或手动挑选窗口，可在此展开。',
       'host.driver_path.title': '自定义 cua-driver 路径（可选）',
@@ -587,7 +587,7 @@
       'ops.cdp.disabled': 'Disabled',
       'ops.cdp.disabled_desc': 'Disabled in Display & Host settings.',
       'ops.cdp.mounted': 'Mounted :{port}',
-      'ops.cdp.mounted_desc': 'Mounted in Antigravity left sidebar via local CDP port {port} (coexists with Powertools).',
+      'ops.cdp.mounted_desc': 'Mounted in Antigravity left sidebar via local CDP port {port}.',
       'ops.cdp.no_port': 'No Debug Port',
       'ops.cdp.no_port_desc': 'Antigravity is not running with --remote-debugging-port; you can still click ⚙ in the right pane.',
       'ops.diag.title': 'Copy Full Diagnostics JSON',
@@ -748,7 +748,7 @@
       'host.adv.title': 'Host Integration & Advanced',
       'host.adv.sub': 'Control left-sidebar entry and optional custom driver binary path.',
       'host.sidebar.title': 'Show "Computer Use" in Antigravity Left Sidebar',
-      'host.sidebar.desc': 'Mounts this full-width Settings entry via local CDP (coexists cleanly with Powertools; removes immediately when off).',
+      'host.sidebar.desc': 'Mounts this full-width Settings entry via local CDP (removes immediately when turned off).',
       'host.auxpane.title': 'Right Split Console',
       'host.auxpane.desc': 'Floating PiP is recommended for daily use; open the right side pane for pinned preview or manual window control.',
       'host.driver_path.title': 'Custom cua-driver Binary Path (Optional)',
@@ -1078,7 +1078,7 @@
     return () => listeners.delete(fn);
   }
 
-  // Receive instant host language pushes from Antigravity Hub script (e.g. when toggled in Powertools).
+  // Receive instant host language pushes from Antigravity Hub script.
   window.addEventListener('message', (ev) => {
     if (ev.data && ev.data.type === 'agy-cu-host-lang' && typeof ev.data.lang === 'string') {
       setHostLang(ev.data.lang);
