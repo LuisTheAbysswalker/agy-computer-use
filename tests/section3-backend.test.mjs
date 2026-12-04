@@ -477,10 +477,16 @@ test('#9 filmstrip ring buffer enforces MAX_FILMSTRIP=16 eviction, serves /api/a
     const withThumbs = log.filter((item) => Boolean(item.thumbnailId));
     assert.equal(withThumbs.length, MAX_FILMSTRIP, `must retain at most ${MAX_FILMSTRIP} thumbnails`);
 
-    // Latest thumbnail returns 200 image/jpeg with no-store
+    // Viewer token MUST get 403 READ_ONLY_SCOPE on /api/activity/thumbnail (P2-1)
     const latestThumbId = withThumbs[0].thumbnailId;
-    const tRes = await fetch(`${srv.origin}/api/activity/thumbnail?id=${encodeURIComponent(latestThumbId)}`, {
+    const viewerThumb = await fetch(`${srv.origin}/api/activity/thumbnail?id=${encodeURIComponent(latestThumbId)}`, {
       headers: { 'X-Sidecar-Token': 'vwr' },
+    });
+    assert.equal(viewerThumb.status, 403);
+
+    // Latest thumbnail returns 200 image/jpeg with no-store for Admin
+    const tRes = await fetch(`${srv.origin}/api/activity/thumbnail?id=${encodeURIComponent(latestThumbId)}`, {
+      headers: { 'X-Sidecar-Token': 'adm' },
     });
     assert.equal(tRes.status, 200);
     assert.equal(tRes.headers.get('content-type'), 'image/jpeg');
@@ -488,9 +494,9 @@ test('#9 filmstrip ring buffer enforces MAX_FILMSTRIP=16 eviction, serves /api/a
     const tBytes = Buffer.from(await tRes.arrayBuffer()).toString('utf8');
     assert.match(tBytes, /^JPEG_FRAME_/);
 
-    // Unknown thumbnail -> 404
+    // Unknown thumbnail -> 404 for Admin
     const missRes = await fetch(`${srv.origin}/api/activity/thumbnail?id=th_missing_999`, {
-      headers: { 'X-Sidecar-Token': 'vwr' },
+      headers: { 'X-Sidecar-Token': 'adm' },
     });
     assert.equal(missRes.status, 404);
 
@@ -720,7 +726,7 @@ test('#8 recording start/stop auto-shows PiP, emits SSE recording events, expose
     const startJson = await startRes.json();
     assert.equal(startJson.ok, true);
     assert.equal(startJson.recording.active, true);
-    assert.match(startJson.recording.filename, /^My-Calc-2026-\d{8}-\d{6}\.mp4$/);
+    assert.match(startJson.recording.filename, /^My-Calc-2026-\d{8}-\d{6}-\d{3}-[0-9a-f]{4}\.mp4$/);
     assert.ok(startJson.recording.outputPath.startsWith(recDir));
     assert.ok(fakeHelper.commands.some((c) => c.cmd === 'show'), 'must auto-show PiP before recording');
     assert.ok(fakeHelper.commands.some((c) => c.cmd === 'startRecording'));

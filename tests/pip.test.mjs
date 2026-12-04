@@ -3602,3 +3602,252 @@ test('pip.js connects EventSource /api/events for instant recording/cursor/pip u
   assert.equal(sseInstances[1].closed, true);
   assert.ok(intervals.every((iv) => iv.cleared), 'beforeunload must clear both recording tick and state poll intervals');
 });
+
+test('macos-pip.swift P1-1 hardens recording lifecycle: queueDepth>=6, focus-loss keep-alive, paused feed, static seed/tail, fail-closed stream errors, and target-switch finalize', () => {
+  const swiftSrc = readFileSync(join(REPO_ROOT, 'src/pip/macos-pip.swift'), 'utf8');
+
+  // 1. Pool headroom: SCStreamConfiguration.queueDepth >= 6 & macOS 14 shadow suppression preserved
+  const qdMatch = swiftSrc.match(/cfg\.queueDepth\s*=\s*(\d+)/);
+  assert.ok(qdMatch && Number(qdMatch[1]) >= 6, `Expected cfg.queueDepth >= 6, got ${qdMatch?.[0]}`);
+  assert.ok(
+    swiftSrc.includes('if #available(macOS 14.0, *)') &&
+      swiftSrc.includes('cfg.ignoreShadowsSingleWindow = true') &&
+      swiftSrc.includes('cfg.ignoreShadowsDisplay = true'),
+  );
+
+  // 2. Focus-loss & non-interactive hide keep-alive while recording
+  const hostVisStart = swiftSrc.indexOf('private func syncHostActivationVisibility()');
+  const hostVisEnd = swiftSrc.indexOf('func applicationDidFinishLaunching(', hostVisStart);
+  const hostVisBlock = swiftSrc.slice(hostVisStart, hostVisEnd);
+  assert.ok(
+    hostVisBlock.includes('let recordingAlive = isRecorderActive()') &&
+      hostVisBlock.includes('if !recordingAlive {\n                stopNativeStream()'),
+    'syncHostActivationVisibility must keep SCStream alive on focus loss when recording is active',
+  );
+
+  const syncStreamStart = swiftSrc.indexOf('private func syncNativeStream(');
+  const syncStreamEnd = swiftSrc.indexOf('private func stopNativeStream(', syncStreamStart);
+  const syncStreamBlock = swiftSrc.slice(syncStreamStart, syncStreamEnd);
+  assert.ok(
+    syncStreamBlock.includes('let keepAliveForRecording = isRecorderActive()') &&
+      syncStreamBlock.includes('(panel.isVisible || keepAliveForRecording)'),
+    'syncNativeStream must keep SCStream alive while recording even when panel is temporarily hidden',
+  );
+
+  const hideStart = swiftSrc.indexOf('private func hidePanel(userInitiated: Bool)');
+  const hideEnd = swiftSrc.indexOf('func userContentController(', hideStart);
+  const hideBlock = swiftSrc.slice(hideStart, hideEnd);
+  assert.ok(
+    hideBlock.includes('let keepRecordingAlive = !userInitiated && isRecorderActive()') &&
+      hideBlock.includes('if userInitiated {\n            stopRecordingCommand(emitIfIdle: false)') &&
+      hideBlock.includes('if !keepRecordingAlive {\n            stopNativeStream()'),
+    'hidePanel must stop recording on userInitiated close while keeping recording alive on non-interactive hide',
+  );
+
+  // Background stream cleanup once recording ends while panel is hidden
+  assert.ok(
+    swiftSrc.includes('if !active && (!self.logicallyVisible || !self.panel.isVisible)') &&
+      swiftSrc.includes('self.syncNativeStream()'),
+    'recorder.onStateChange must release background SCStream once recording finishes while hidden',
+  );
+
+  // 3. Paused preview still feeds active videoRecorder without updating visual layer
+  const didOutputStart = swiftSrc.indexOf('func stream(_ stream: SCStream, didOutputSampleBuffer');
+  const didStopStart = swiftSrc.indexOf('func stream(_ stream: SCStream, didStopWithError', didOutputStart);
+  const didOutputBlock = swiftSrc.slice(didOutputStart, didStopStart);
+  assert.ok(
+    didOutputBlock.includes('recordingNow = videoRecorder?.isRecording ?? false') &&
+      didOutputBlock.includes('let allowPreviewVisual = !(snap.paused && snap.deliveredFirstFrame)') &&
+      didOutputBlock.includes('(allowPreviewVisual || recordingNow)'),
+    'didOutputSampleBuffer must accept .complete frames while paused if videoRecorder.isRecording',
+  );
+  const appendIdx = didOutputBlock.indexOf('recorder.append(pixelBuffer: pixelBuffer, presentationTime: pts)');
+  const skipVisualIdx = didOutputBlock.indexOf('if !allowPreviewVisual {');
+  assert.ok(
+    appendIdx > 0 && skipVisualIdx > appendIdx,
+    'didOutputSampleBuffer must forward frames to videoRecorder BEFORE returning for paused visual preview',
+  );
+
+  // 4. Static-window frame 0 seed + single-frame tail on stop + cleanup on stream stop
+  assert.ok(
+    swiftSrc.includes('private var lastCapturedPixelBuffer: CVPixelBuffer? = nil') &&
+      swiftSrc.includes('func latestCapturedPixelBuffer(for windowId: CGWindowID) -> CVPixelBuffer?') &&
+      swiftSrc.includes('clearCapturedFrameLocked()'),
+    'NativeWindowStreamer must retain and safely clear lastCapturedPixelBuffer per window',
+  );
+  assert.ok(
+    swiftSrc.includes('seedPixelBuffer: CVPixelBuffer? = nil') &&
+      swiftSrc.includes('let seedPTS = CMClockGetTime(CMClockGetHostTimeClock())') &&
+      swiftSrc.includes('self.processFrameOnQueue(pixelBuffer: seed, presentationTime: seedPTS)'),
+    'WindowVideoRecorder.start must immediately seed frame 0 at host clock when lastCapturedPixelBuffer exists',
+  );
+  assert.ok(
+    swiftSrc.includes('lastWrittenPixelBuffer = (frameCount == 1) ? bufferToAppend : nil') &&
+      swiftSrc.includes('frameCount == 1') &&
+      swiftSrc.includes('CMTime(seconds: 0.25, preferredTimescale: 600)') &&
+      swiftSrc.includes('activeSession.append(tailBuffer, withPresentationTime: tailPTS)'),
+    'WindowVideoRecorder.stopOnQueue must append duplicate tail frame with >=0.25s offset for 1-frame static recordings',
+  );
+
+  // 5. Fail-closed startRecordingCommand + animated targetFrame preservation + stream-error recorder abort
+  const startRecStart = swiftSrc.indexOf('private func startRecordingCommand(');
+  const stopRecStart = swiftSrc.indexOf('private func stopRecordingCommand(', startRecStart);
+  const startRecBlock = swiftSrc.slice(startRecStart, stopRecStart);
+  assert.ok(
+    startRecBlock.includes('let targetWid = requestedWindowId > 0 ? requestedWindowId : currentWindowId') &&
+      startRecBlock.includes('syncNativeStream(targetFrame: pendingAnimatedFrame)') &&
+      startRecBlock.includes('guard streamer.isStreamingOrStarting(windowId: targetWid) else') &&
+      startRecBlock.includes('emitRecordingError("stream_not_active", outputPath: outputPath)') &&
+      startRecBlock.includes('let seedBuffer = streamer.latestCapturedPixelBuffer(for: targetWid)'),
+    'startRecordingCommand must honor windowId, preserve pendingAnimatedFrame, fail-closed when stream cannot start, and pass seedBuffer',
+  );
+  assert.ok(
+    swiftSrc.includes('var onStreamError: ((String) -> Void)?') &&
+      swiftSrc.includes('rec.fail(error: reason)') &&
+      swiftSrc.includes('self.onStreamError?(errReason)') &&
+      swiftSrc.includes('self.onStreamError?("stream_output_failed:') &&
+      swiftSrc.includes('self.onStreamError?("stream_start_failed:') &&
+      swiftSrc.includes('func fail(error reason: String)'),
+    'NativeWindowStreamer failure paths must abort active WindowVideoRecorder via onStreamError -> fail(error:)',
+  );
+
+  // 6. Target-switch mid-recording auto-finalizes BEFORE switching currentWindowId / SCStream
+  const showBlock = swiftSrc.slice(swiftSrc.indexOf('case "show":'), swiftSrc.indexOf('case "config":'));
+  const targetBlock = swiftSrc.slice(swiftSrc.indexOf('case "target":'), swiftSrc.indexOf('case "hide":'));
+  const setTargetBlock = swiftSrc.slice(swiftSrc.indexOf('case "setTarget":'), swiftSrc.indexOf('case "setHitRegions":'));
+  for (const [label, block] of [
+    ['cmd:show', showBlock],
+    ['cmd:target', targetBlock],
+    ['action:setTarget', setTargetBlock],
+  ]) {
+    const finIdx = block.indexOf('finalizeRecordingBeforeTargetSwitch(nextWindowId: wid)');
+    const setIdx = block.indexOf('currentWindowId = wid');
+    assert.ok(
+      finIdx > 0 && setIdx > finIdx,
+      `${label} must finalize active recording before mutating currentWindowId`,
+    );
+  }
+  assert.ok(
+    showBlock.includes('let recordingAlive = isRecorderActive()') &&
+      showBlock.includes('if !recordingAlive {\n                    stopNativeStream()'),
+    'cmd:show inactive-host branch must not stop SCStream while recording is active',
+  );
+  // Late final recordingState preservation when stopSync times out (exactly-once handoff via SyncStopWaitState)
+  assert.ok(
+    swiftSrc.includes('private final class SyncStopWaitState') &&
+      swiftSrc.includes('let callerTimedOut = waitState.complete(with: ev)') &&
+      swiftSrc.includes('if callerTimedOut && !notifyCallback && !alreadyStopping') &&
+      swiftSrc.includes('self?.notifyState(ev)'),
+    'stopSync(notifyCallback: false) must still emit late final recordingState (path/bytes) if wait times out',
+  );
+});
+
+test('pip.js P2-4 deduplicates virtual cursor via SHARED.createVirtualCursorOverlay, preserves 0x0 seq, tracks zoom/pan, and clears on window switch', async () => {
+  const pipJsSrc = readFileSync(join(REPO_ROOT, 'src/sidecar/ui/pip.js'), 'utf8');
+
+  // 1. Source contract: delegates to SHARED.createVirtualCursorOverlay, zero duplicate overlay code, classic IIFE, clean hygiene
+  assert.ok(pipJsSrc.includes('SHARED.createVirtualCursorOverlay('), 'pip.js must instantiate SHARED.createVirtualCursorOverlay');
+  assert.equal(pipJsSrc.includes('function mapNormalizedCursorPoint'), false, 'duplicate mapNormalizedCursorPoint must be removed');
+  assert.equal(pipJsSrc.includes('let lastAgentCursorSeq'), false, 'duplicate lastAgentCursorSeq must be removed');
+  assert.equal(pipJsSrc.includes('let agentCursorFadeTimer'), false, 'duplicate timer state must be removed');
+  assert.doesNotMatch(pipJsSrc, /^\s*(import|export)\s+/m, 'pip.js must remain a classic IIFE with zero ES module syntax');
+  assert.equal(pipJsSrc.includes('/Users/lu'), false);
+  assert.equal(pipJsSrc.includes('Powertools'), false);
+
+  // 2. 0x0 viewport MUST NOT swallow seq: re-sending exact same seq once viewport lays out renders cleanly!
+  const rafQueue = [];
+  const { sandbox: sb, elements: el } = createPipJsSandbox({
+    platform: 'darwin',
+    requestAnimationFrameImpl: (cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    },
+    fetchImpl: async (url) => {
+      if (String(url).includes('/api/settings')) {
+        return { ok: true, status: 200, json: async () => ({ ok: true, settings: { pipVirtualCursor: true } }) };
+      }
+      if (String(url).includes('/api/state')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            pip: {},
+            windows: [
+              { pid: 42, windowId: 99, appName: 'Calculator', title: 'Calculator' },
+              { pid: 77, windowId: 202, appName: 'Notes', title: 'Notes' },
+            ],
+          }),
+        };
+      }
+      if (String(url).includes('/api/pip/show')) {
+        return { ok: true, status: 200, json: async () => ({ ok: true, shown: true }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    },
+  });
+  await new Promise((r) => setTimeout(r, 20));
+
+  // Verify existing pip.html cursor nodes received .vcursor-* adapter classes without creating duplicates
+  assert.equal(el.get('pip-agent-cursor').classList.contains('vcursor-pointer'), true);
+  assert.equal(el.get('pip-agent-ripple').classList.contains('vcursor-ripple'), true);
+  assert.equal(el.get('pip-agent-trail').classList.contains('vcursor-trail'), true);
+  assert.equal(el.get('pip-agent-trail-line').classList.contains('vcursor-trail-line'), true);
+  assert.equal(el.get('pip-agent-cursor-layer').children.length, 0, 'must reuse existing pip.html DOM nodes without duplicating');
+
+  // Collapse viewport to 0x0 and dispatch seq=42 -> must NOT render AND must NOT advance internal lastSeq
+  el.get('pip-viewport').getBoundingClientRect = () => ({ left: 0, top: 0, width: 0, height: 0 });
+  const eventSeq42 = {
+    seq: 42,
+    nx: 0.5,
+    ny: 0.5,
+    action: 'click',
+    button: 'left',
+    sourceWidth: 230,
+    sourceHeight: 408,
+    ts: Date.now(),
+  };
+  sb.__agyPipCursor(eventSeq42);
+  assert.equal(el.get('pip-agent-cursor').classList.contains('visible'), false, '0x0 viewport must skip rendering');
+
+  // Restore real 276x184 viewport and replay EXACT same seq=42 -> must now render cleanly!
+  el.get('pip-viewport').getBoundingClientRect = () => ({ left: 0, top: 0, width: 276, height: 184 });
+  sb.__agyPipCursor({ ...eventSeq42, ts: Date.now() });
+  assert.equal(el.get('pip-agent-cursor').classList.contains('visible'), true, 'replaying seq=42 after 0x0 must succeed');
+  assert.equal(el.get('pip-agent-cursor').style.transform, 'translate3d(138px, 92px, 0)');
+
+  // 3. Expanded wheel zoom repositions cursor cleanly via getTransform()
+  sb.__agyPipSync({ expanded: true });
+  sb.__agyPipCursor({
+    seq: 43,
+    nx: 0.25,
+    ny: 0.25,
+    action: 'click',
+    sourceWidth: 276,
+    sourceHeight: 184,
+    ts: Date.now(),
+  });
+  const beforeZoomTransform = el.get('pip-agent-cursor').style.transform;
+  assert.equal(beforeZoomTransform, 'translate3d(69px, 46px, 0)');
+  el.get('pip-viewport').dispatch('wheel', { deltaY: -100, clientX: 138, clientY: 92 });
+  const afterZoomTransform = el.get('pip-agent-cursor').style.transform;
+  assert.notEqual(afterZoomTransform, beforeZoomTransform, 'zooming expanded PiP must reposition active virtual cursor');
+
+  // 4. Switching target window instantly clears cursor & resets seq so lower seq on new window renders cleanly
+  sb.__agyPipMenuAction('selectWindow', { pid: 77, windowId: 202 });
+  assert.equal(el.get('pip-agent-cursor').classList.contains('visible'), false, 'window switch must immediately clear old cursor');
+  sb.__agyPipCursor({
+    seq: 1,
+    nx: 0.5,
+    ny: 0.5,
+    action: 'click',
+    sourceWidth: 276,
+    sourceHeight: 184,
+    ts: Date.now(),
+  });
+  assert.equal(el.get('pip-agent-cursor').classList.contains('visible'), true, 'resetSeq on window switch must allow fresh seq=1');
+
+  // 5. Hiding panel immediately clears cursor
+  sb.__agyPipSync({ hidden: true });
+  assert.equal(el.get('pip-agent-cursor').classList.contains('visible'), false, 'hiding PiP must immediately clear cursor');
+});

@@ -1,7 +1,7 @@
 // Cross-platform Always-on-Top Floating PiP Controller, Multi-Session Isolation & In-Flight Lifecycle (`src/pip/manager.mjs`).
 
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -49,11 +49,13 @@ export function buildRecordingFilename(appName = '', now = new Date()) {
     .replace(/^[-.]+|[-.]+$/g, '')
     .slice(0, 40);
   const safeApp = cleaned || 'Window';
-  const pad = (n) => String(n).padStart(2, '0');
+  const pad = (n, len = 2) => String(n).padStart(len, '0');
   const stamp =
     `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}` +
-    `-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-  return `${safeApp}-${stamp}.mp4`;
+    `-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}` +
+    `-${pad(now.getMilliseconds(), 3)}`;
+  const rand = randomBytes(2).toString('hex');
+  return `${safeApp}-${stamp}-${rand}.mp4`;
 }
 const MIN_MID_TASK_GRACE_SEC = 30;
 const DIRECT_ACTIVITY_PROTECT_MS = 60_000;
@@ -292,6 +294,7 @@ export function createPipManager({
   };
   let pendingRecordingStart = null;
   let pendingRecordingStop = null;
+  let deferredReconcileAfterRecording = false;
 
   function emitLiveEvent(type, payload, opts = {}) {
     if (destroyed || typeof onEvent !== 'function') return;
@@ -329,6 +332,16 @@ export function createPipManager({
     if (stopW) stopW.reject(err);
   }
 
+  function isRecordingBusy() {
+    return Boolean(
+      recordingState.active ||
+        recordingState.starting ||
+        recordingState.stopping ||
+        pendingRecordingStart ||
+        pendingRecordingStop,
+    );
+  }
+
   function handleRecordingHelperEvent(ev) {
     const active = Boolean(ev.active);
     const errText = ev.error ? String(ev.error) : null;
@@ -350,11 +363,12 @@ export function createPipManager({
     const bytes =
       Number.isFinite(Number(ev.bytes)) && Number(ev.bytes) >= 0 ? Number(ev.bytes) : recordingState.bytes;
 
+    const shouldSettleStop = Boolean(pendingRecordingStop) && (!active || Boolean(errText));
     recordingState = {
       ...recordingState,
       active,
       starting: false,
-      stopping: false,
+      stopping: Boolean(pendingRecordingStop) && !shouldSettleStop,
       outputPath,
       filename: outputPath ? basename(outputPath) : recordingState.filename,
       startedAt,
@@ -373,17 +387,21 @@ export function createPipManager({
         w.reject(new CuaError('RECORDING_FAILED', errText || 'Recording failed to start'));
       } else {
         w.resolve(snapshot);
+        // Never fall through and reject a queued stop waiter on the start ack (`active: true`).
+        return;
       }
     }
-    if (pendingRecordingStop) {
+    if (pendingRecordingStop && (!active || Boolean(errText))) {
       const w = clearRecordingWaiter('stop');
       if (errText) {
         w.reject(new CuaError('RECORDING_FAILED', errText));
-      } else if (!active) {
-        w.resolve(snapshot);
       } else {
-        w.reject(new CuaError('RECORDING_FAILED', 'Recording did not stop cleanly'));
+        w.resolve(snapshot);
       }
+    }
+    if (deferredReconcileAfterRecording && !isRecordingBusy()) {
+      deferredReconcileAfterRecording = false;
+      void reconcileDisplay();
     }
   }
 
@@ -400,6 +418,10 @@ export function createPipManager({
     const err = new CuaError('RECORDING_FAILED', reason);
     failRecordingWaiters(err);
     emitLiveEvent('recording', getRecordingStatus());
+    if (deferredReconcileAfterRecording && !isRecordingBusy()) {
+      deferredReconcileAfterRecording = false;
+      void reconcileDisplay();
+    }
   }
 
   // Per-session isolated run table so concurrent Antigravity conversations never clobber each other.
@@ -550,8 +572,8 @@ export function createPipManager({
   function shouldEmitCursorForRun(run) {
     if (!run || destroyed) return false;
     if (displayedRunKey && displayedRunKey === run.runKey) return true;
-    if (!isRunEligibleForConversation(run, activeConversationId)) return false;
-    const best = selectBestRun(activeConversationId, { includeAutoDisabled: true });
+    if (!isRunMatchesConversation(run, activeConversationId)) return false;
+    const best = selectBestRun(activeConversationId, { includeAutoDisabled: true, includeDismissed: true });
     return Boolean(best && best.runKey === run.runKey);
   }
 
@@ -995,19 +1017,27 @@ export function createPipManager({
     return Boolean(run && run.inflightCount > 0 && now - run.lastInflightStartAt < INFLIGHT_STALE_MS);
   }
 
-  function isRunEligibleForConversation(run, convId) {
-    if (!run || run.dismissed) return false;
+  function isRunMatchesConversation(run, convId) {
+    if (!run) return false;
     if (convId === null || convId === undefined) return true;
     if (!run.conversationId) return true; // Global/unbound run (e.g. manual without conversation or no CDP).
     return run.conversationId === convId;
   }
 
-  function selectBestRun(convId = activeConversationId, { includeAutoDisabled = false } = {}) {
+  function isRunEligibleForConversation(run, convId) {
+    if (!run || run.dismissed) return false;
+    return isRunMatchesConversation(run, convId);
+  }
+
+  function selectBestRun(convId = activeConversationId, { includeAutoDisabled = false, includeDismissed = false } = {}) {
     const s = settingsStore.get();
     const now = Date.now();
     let best = null;
     for (const run of runs.values()) {
-      if (!isRunEligibleForConversation(run, convId)) continue;
+      const eligible = includeDismissed
+        ? isRunMatchesConversation(run, convId)
+        : isRunEligibleForConversation(run, convId);
+      if (!eligible) continue;
       if (!includeAutoDisabled && !run.manual && !s.autoPip) continue;
       if (!best) {
         best = run;
@@ -1204,9 +1234,13 @@ export function createPipManager({
     run.expireTimer = setTimeout(() => {
       run.expireTimer = null;
       if (!runs.has(run.runKey)) return;
-      if (displayedRunKey === run.runKey && expanded) {
-        // User is actively zoomed into this preview; postpone expiration cleanly.
-        scheduleRunExpiry(run, waitSec);
+      const isRecordingProtected =
+        isRecordingBusy() &&
+        (displayedRunKey === run.runKey ||
+          (recordingState.windowId && run.activeTarget?.windowId === recordingState.windowId));
+      if ((displayedRunKey === run.runKey && expanded) || isRecordingProtected) {
+        // User is actively zoomed into or recording this preview; postpone expiration cleanly.
+        scheduleRunExpiry(run, Math.max(waitSec, isRecordingProtected ? 10 : waitSec));
         return;
       }
       if (isRunInflight(run)) {
@@ -1470,6 +1504,10 @@ export function createPipManager({
     const nextRun = selectBestRun(activeConversationId);
     if (!nextRun) {
       if (visible) {
+        if (isRecordingBusy()) {
+          // Never hide helper or tear down SCStream while a recording is starting/active/stopping.
+          return { visible: true, displayedRunKey, reason: 'recording_active' };
+        }
         hideHelperOnly();
       } else {
         displayEpoch += 1;
@@ -1480,6 +1518,9 @@ export function createPipManager({
     // If already showing the exact same run and visible, no need to re-animate unless switching runs.
     if (visible && displayedRunKey === nextRun.runKey) {
       return { visible: true, displayedRunKey };
+    }
+    if (visible && isRecordingBusy()) {
+      return { visible: true, displayedRunKey, reason: 'recording_active' };
     }
     const res = await displayRun(nextRun, { manual: nextRun.manual });
     return { visible: Boolean(res.shown && res.mode === 'native-nspanel'), displayedRunKey, ...res };
@@ -1494,9 +1535,19 @@ export function createPipManager({
     }
     activeConversationId = normalized;
     cachedAnchorAt = 0;
-    displayEpoch += 1;
-    const rec = await reconcileDisplay();
+    let rec = { visible };
+    if (!isRecordingBusy()) {
+      deferredReconcileAfterRecording = false;
+      displayEpoch += 1;
+      rec = await reconcileDisplay();
+    } else {
+      deferredReconcileAfterRecording = true;
+    }
     emitLiveEvent('pip', getStatus());
+    emitLiveEvent('state-hint', {
+      reason: 'conversation_changed',
+      conversationId: activeConversationId || '',
+    });
     return {
       changed: true,
       conversationId: activeConversationId,
@@ -1713,7 +1764,9 @@ export function createPipManager({
 
   function getActivityLog({ limit = 25, conversationId = '' } = {}) {
     const safeLimit = Math.max(1, Math.min(MAX_ACTIVITY_LOG, Math.round(Number(limit) || 25)));
-    const conv = String(conversationId || '').trim();
+    const explicitConv = String(conversationId || '').trim();
+    const conv =
+      explicitConv || (typeof activeConversationId === 'string' ? activeConversationId.trim() : '');
     const filtered = conv
       ? activityLog.filter((item) => !item.conversationId || item.conversationId === conv)
       : activityLog;
@@ -2077,12 +2130,28 @@ export function createPipManager({
       scheduleRunExpiry(run);
 
       const s = settingsStore.get();
-      if (!s.autoPip) return { autoPopped: false, reason: 'auto_pip_disabled', runKey: run.runKey };
-      if (run.dismissed) return { autoPopped: false, reason: 'dismissed_for_run', runKey: run.runKey };
 
-      // Keep active conversation fresh before gating display so fast tab switches never suffer poll-interval flashes.
+      // Keep active conversation fresh before gating cursor/SSE/display so fast tab switches stay isolated.
       if (typeof getActiveConversationId === 'function' && Date.now() - lastConversationSyncAt > CONV_SYNC_FRESHNESS_MS) {
         await resolveLiveConversationId();
+      }
+
+      const convMatched = isRunMatchesConversation(run, activeConversationId);
+
+      // P1-3: Even when autoPip is disabled or floating PiP was dismissed, Aux Pane & /viewer still need
+      // live `agentTarget` (via conversation-scoped SSE `pip`) and animated virtual cursor waypoints.
+      if (!s.autoPip || run.dismissed) {
+        if (convMatched) {
+          emitLiveEvent('pip', getStatus());
+          if ((hasMultiStepSequence || hasLookupStepSequence) && s.pipVirtualCursor !== false) {
+            startCursorSequence(run, cursorSteps);
+          }
+        }
+        return {
+          autoPopped: false,
+          reason: !s.autoPip ? 'auto_pip_disabled' : 'dismissed_for_run',
+          runKey: run.runKey,
+        };
       }
 
       // Conversation isolation: if the user switched to another conversation, track in background without popping!
@@ -2138,8 +2207,8 @@ export function createPipManager({
 
     const scopedRun =
       (conversationId
-        ? selectBestRun(queryConv, { includeAutoDisabled: true })
-        : runs.get(displayedRunKey) || selectBestRun(queryConv, { includeAutoDisabled: true })) ||
+        ? selectBestRun(queryConv, { includeAutoDisabled: true, includeDismissed: true })
+        : runs.get(displayedRunKey) || selectBestRun(queryConv, { includeAutoDisabled: true, includeDismissed: true })) ||
       null;
 
     const activeRuns = [...runs.values()].map((r) => ({
@@ -2195,100 +2264,131 @@ export function createPipManager({
     if (platform !== 'darwin') {
       throw new CuaError('UNSUPPORTED_PLATFORM', 'Window recording is supported on macOS only');
     }
+    if (recordingState.stopping || pendingRecordingStop) {
+      throw new CuaError('RECORDING_STOPPING', 'A recording is currently stopping; wait for finalization');
+    }
     if (recordingState.active || recordingState.starting || pendingRecordingStart) {
       throw new CuaError('RECORDING_ALREADY_ACTIVE', 'A recording is already in progress');
     }
 
-    const numPid = Number(pid);
-    const numWid = Number(windowId);
-    const hasPid = Number.isInteger(numPid) && numPid > 0;
-    const hasWid = Number.isInteger(numWid) && numWid > 0;
-    const currentRun = runs.get(displayedRunKey) || null;
-    const targetDiffers =
-      (hasPid && currentRun?.activeTarget?.pid !== numPid) ||
-      (hasWid && currentRun?.activeTarget?.windowId !== numWid);
-
-    if (!visible || !proc || proc.killed || targetDiffers) {
-      const showRes = await show({
-        pid: hasPid ? numPid : null,
-        windowId: hasWid ? numWid : null,
-        appName: typeof appName === 'string' ? appName : '',
-        manual: true,
-      });
-      if (!showRes?.shown || !proc || proc.killed) {
-        throw new CuaError(
-          'RECORDING_UNAVAILABLE',
-          showRes?.reason ? `Unable to start PiP stream for recording (${showRes.reason})` : 'Unable to start native PiP stream for recording',
-        );
-      }
-    }
-
-    const activeRun = runs.get(displayedRunKey) || selectBestRun(activeConversationId, { includeAutoDisabled: true });
-    const resolvedPid = hasPid ? numPid : activeRun?.activeTarget?.pid || null;
-    const resolvedWid = hasWid ? numWid : activeRun?.activeTarget?.windowId || null;
-    const resolvedApp =
-      String(appName || activeRun?.activeTarget?.appName || activeRun?.actionApp || '').trim() || 'Window';
-
-    try {
-      mkdirSync(resolvedRecordingDir, { recursive: true });
-    } catch {
-      throw new CuaError('RECORDING_DIR_ERROR', 'Unable to create recordings directory');
-    }
-    const filename = buildRecordingFilename(resolvedApp);
-    const outputPath = join(resolvedRecordingDir, filename);
-    const safeFps = Math.max(15, Math.min(60, Math.round(Number(fps) || 60)));
-
+    // Acquire starting lock atomically BEFORE any await so concurrent callers fail closed immediately.
     recordingState = {
       ...recordingState,
-      supported: true,
-      active: false,
       starting: true,
-      stopping: false,
-      outputPath,
-      filename,
-      dir: resolvedRecordingDir,
-      pid: resolvedPid,
-      windowId: resolvedWid,
-      appName: resolvedApp,
-      startedAt: Date.now(),
-      durationMs: 0,
-      frameCount: 0,
-      bytes: 0,
       error: null,
     };
 
-    const waitPromise = new Promise((resolvePromise, rejectPromise) => {
-      const timer = setTimeout(() => {
-        pendingRecordingStart = null;
+    try {
+      const numPid = Number(pid);
+      const numWid = Number(windowId);
+      const hasPid = Number.isInteger(numPid) && numPid > 0;
+      const hasWid = Number.isInteger(numWid) && numWid > 0;
+      const currentRun = runs.get(displayedRunKey) || null;
+      const targetDiffers =
+        (hasPid && currentRun?.activeTarget?.pid !== numPid) ||
+        (hasWid && currentRun?.activeTarget?.windowId !== numWid);
+
+      if (!visible || !proc || proc.killed || targetDiffers) {
+        const showRes = await show({
+          pid: hasPid ? numPid : null,
+          windowId: hasWid ? numWid : null,
+          appName: typeof appName === 'string' ? appName : '',
+          manual: true,
+        });
+        if (!showRes?.shown || !proc || proc.killed) {
+          throw new CuaError(
+            'RECORDING_UNAVAILABLE',
+            showRes?.reason ? `Unable to start PiP stream for recording (${showRes.reason})` : 'Unable to start native PiP stream for recording',
+          );
+        }
+      }
+
+      if (destroyed) {
+        throw new CuaError('DISCONNECTED', 'PiP manager has been destroyed');
+      }
+
+      const activeRun =
+        runs.get(displayedRunKey) ||
+        selectBestRun(activeConversationId, { includeAutoDisabled: true, includeDismissed: true });
+      const resolvedPid = hasPid ? numPid : activeRun?.activeTarget?.pid || null;
+      const resolvedWid = hasWid ? numWid : activeRun?.activeTarget?.windowId || null;
+      const resolvedApp =
+        String(appName || activeRun?.activeTarget?.appName || activeRun?.actionApp || '').trim() || 'Window';
+
+      // Protect an already-visible auto-PiP run from imminent auto-hide expiry during recording.
+      if (activeRun && !activeRun.manual) {
+        scheduleRunExpiry(activeRun);
+      }
+
+      try {
+        mkdirSync(resolvedRecordingDir, { recursive: true });
+      } catch {
+        throw new CuaError('RECORDING_DIR_ERROR', 'Unable to create recordings directory');
+      }
+      const filename = buildRecordingFilename(resolvedApp);
+      const outputPath = join(resolvedRecordingDir, filename);
+      const safeFps = Math.max(15, Math.min(60, Math.round(Number(fps) || 60)));
+
+      recordingState = {
+        ...recordingState,
+        supported: true,
+        active: false,
+        starting: true,
+        stopping: false,
+        outputPath,
+        filename,
+        dir: resolvedRecordingDir,
+        pid: resolvedPid,
+        windowId: resolvedWid,
+        appName: resolvedApp,
+        startedAt: Date.now(),
+        durationMs: 0,
+        frameCount: 0,
+        bytes: 0,
+        error: null,
+      };
+
+      const waitPromise = new Promise((resolvePromise, rejectPromise) => {
+        const timer = setTimeout(() => {
+          pendingRecordingStart = null;
+          recordingState = {
+            ...recordingState,
+            active: false,
+            starting: false,
+            error: 'Recording start timed out',
+          };
+          emitLiveEvent('recording', getRecordingStatus());
+          rejectPromise(new CuaError('TIMEOUT', 'Recording start timed out waiting for native helper'));
+        }, safeRecordingTimeoutMs);
+        timer.unref?.();
+        pendingRecordingStart = { resolve: resolvePromise, reject: rejectPromise, timer };
+      });
+
+      if (!sendHelper({ cmd: 'startRecording', outputPath, fps: safeFps, windowId: resolvedWid })) {
+        const w = clearRecordingWaiter('start');
         recordingState = {
           ...recordingState,
           active: false,
           starting: false,
-          error: 'Recording start timed out',
+          error: 'helper_write_failed',
         };
         emitLiveEvent('recording', getRecordingStatus());
-        rejectPromise(new CuaError('TIMEOUT', 'Recording start timed out waiting for native helper'));
-      }, safeRecordingTimeoutMs);
-      timer.unref?.();
-      pendingRecordingStart = { resolve: resolvePromise, reject: rejectPromise, timer };
-    });
+        const err = new CuaError('RECORDING_FAILED', 'Failed to send startRecording command to PiP helper');
+        if (w) w.reject(err);
+        await waitPromise.catch(() => {});
+        throw err;
+      }
 
-    if (!sendHelper({ cmd: 'startRecording', outputPath, fps: safeFps })) {
-      const w = clearRecordingWaiter('start');
-      recordingState = {
-        ...recordingState,
-        active: false,
-        starting: false,
-        error: 'helper_write_failed',
-      };
-      emitLiveEvent('recording', getRecordingStatus());
-      const err = new CuaError('RECORDING_FAILED', 'Failed to send startRecording command to PiP helper');
-      if (w) w.reject(err);
-      await waitPromise.catch(() => {});
+      return waitPromise;
+    } catch (err) {
+      if (!pendingRecordingStart && !recordingState.active && recordingState.starting) {
+        recordingState = {
+          ...recordingState,
+          starting: false,
+        };
+      }
       throw err;
     }
-
-    return waitPromise;
   }
 
   async function stopRecording() {
@@ -2576,12 +2676,14 @@ function formatActionLabel(tool, app) {
     clipboard_read: '正在读取剪贴板',
     clipboard_write: '正在写入剪贴板',
     get_window_state: '正在读取界面',
+    get_desktop_state: '正在读取桌面',
     run_steps: '正在批量操作',
     run_script: '正在执行脚本',
     click: '正在点击',
     double_click: '正在双击',
     right_click: '正在右键',
     drag: '正在拖拽',
+    move_cursor: '正在移动光标',
     type_text: '正在输入文本',
     press_key: '正在按键',
     hotkey: '正在执行快捷键',
@@ -2591,6 +2693,7 @@ function formatActionLabel(tool, app) {
     set_window_frame: '正在调整窗口',
     agent_display: '正在操作虚拟屏',
     verify_state: '正在校验状态',
+    zoom: '正在放大查看',
     session_active: '正在后台操控',
   };
   const verb = map[tool] || `正在执行 ${tool}`;

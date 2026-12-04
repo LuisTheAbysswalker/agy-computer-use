@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import vm from 'node:vm';
 import {
+  HOST_SCRIPT_REV,
   buildContentBoundsProbeScript,
   buildHostClientScript,
   buildOpenAuxPaneScript,
@@ -1243,6 +1244,193 @@ test('buildHostClientScript self-heals white 404 settings iframe, handshakes rea
   }
   assert.equal(iframe2.style.opacity, '1', 'iframe must become visible once settings-ready handshake arrives');
   assert.equal(status2.style.display, 'none', 'loading shell must hide once settings-ready handshake arrives');
+
+  sandbox.__agyComputerUseHost?.dispose?.();
+});
+
+test('P1-4/P2-4 HOST_SCRIPT_REV=17 validates postMessage ev.source and replies to agy-cu-request-host-context', () => {
+  assert.equal(HOST_SCRIPT_REV, 17);
+
+  const headChildren = [];
+  const winListeners = new Map();
+  const auxMessages = [];
+  const evilMessages = [];
+  const settingsMessages = [];
+
+  const makeNode = (tag, { href = '', testid = '', src = '', rect = { top: 44, width: 800, height: 600 }, display = 'flex', flexDirection = 'column', postSink = null } = {}) => {
+    const children = [];
+    const attrs = {};
+    const listeners = new Map();
+    if (href) attrs.href = href;
+    if (testid) attrs['data-testid'] = testid;
+    if (src) attrs.src = src;
+    const node = {
+      tagName: tag.toUpperCase(),
+      children,
+      parentElement: null,
+      isConnected: true,
+      dataset: {},
+      style: {},
+      className: '',
+      textContent: '',
+      innerHTML: '',
+      contentWindow: {
+        postMessage(msg) {
+          if (postSink) postSink.push(msg);
+          else if (tag.toUpperCase() === 'IFRAME') settingsMessages.push(msg);
+        },
+      },
+      _display: display,
+      _flexDirection: flexDirection,
+      _listeners: listeners,
+      getAttribute: (k) => attrs[k] ?? null,
+      setAttribute: (k, v) => {
+        attrs[k] = String(v);
+      },
+      getBoundingClientRect: () => rect,
+      appendChild(child) {
+        child.parentElement = node;
+        child.isConnected = true;
+        children.push(child);
+        return child;
+      },
+      remove() {
+        node.isConnected = false;
+        if (node.parentElement) {
+          const idx = node.parentElement.children.indexOf(node);
+          if (idx >= 0) node.parentElement.children.splice(idx, 1);
+        }
+      },
+      closest() {
+        return null;
+      },
+      querySelector() {
+        return null;
+      },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      removeEventListener() {},
+    };
+    return node;
+  };
+
+  const navList = makeNode('div', { testid: 'sidebar-navigation-items' });
+  const customLink = makeNode('a', { href: '/customizations', rect: { top: 60, width: 180, height: 28 } });
+  navList.appendChild(customLink);
+  const mainHost = makeNode('main', { rect: { top: 44, width: 960, height: 720 } });
+  const auxIframe = makeNode('iframe', {
+    src: 'plugin://agy-computer-use--live_pane-50002/',
+    postSink: auxMessages,
+  });
+  const evilIframe = makeNode('iframe', {
+    src: 'https://evil.example/?agy-computer-use--live_pane',
+    postSink: evilMessages,
+  });
+  const body = makeNode('body');
+  body.appendChild(navList);
+  body.appendChild(mainHost);
+  body.appendChild(auxIframe);
+  body.appendChild(evilIframe);
+
+  const sandbox = {
+    location: { pathname: '/c/conv-initial', search: '', protocol: 'https:' },
+    navigator: { language: 'en', languages: ['en'] },
+    localStorage: { getItem: () => null },
+    Element: function Element() {},
+    MutationObserver: class {
+      observe() {}
+      disconnect() {}
+    },
+    getComputedStyle: (el) => ({
+      display: el?._display || 'block',
+      flexDirection: el?._flexDirection || 'column',
+      position: 'static',
+      backgroundColor: 'rgb(20, 22, 30)',
+      getPropertyValue: () => '',
+    }),
+    document: {
+      documentElement: { className: 'dark', lang: 'en', getAttribute: () => 'dark' },
+      head: { appendChild: (el) => (headChildren.push(el), el) },
+      body,
+      visibilityState: 'visible',
+      createElement: (tag) => makeNode(tag),
+      querySelector: (sel) => {
+        if (sel === 'a[href="/customizations"]') return customLink;
+        if (sel === '[data-testid="sidebar-navigation-items"]') return navList;
+        if (sel.startsWith('style[data-agy-cu-root=')) return headChildren[0] || null;
+        return null;
+      },
+      querySelectorAll: (sel) => {
+        if (sel === 'main') return [mainHost];
+        if (sel === 'iframe') {
+          const frames = [auxIframe, evilIframe];
+          const ov = mainHost.children.find((c) => c.dataset?.agyCuRoot === 'settings-overlay');
+          const sf = ov?.children.find((c) => c.tagName === 'IFRAME');
+          if (sf) frames.push(sf);
+          return frames;
+        }
+        return [];
+      },
+      addEventListener() {},
+      removeEventListener() {},
+    },
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, []);
+      winListeners.get(type).push(fn);
+    },
+    removeEventListener(type, fn) {
+      const list = winListeners.get(type);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    },
+    requestAnimationFrame: () => 0,
+    cancelAnimationFrame() {},
+    setTimeout: () => 1,
+    clearTimeout() {},
+    setInterval: () => 1,
+    clearInterval() {},
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+
+  const dispatchMsg = (ev) => {
+    for (const fn of winListeners.get('message') || []) fn(ev);
+  };
+
+  const ctx = vm.createContext(sandbox);
+  const mountRes = vm.runInContext(buildHostClientScript({ port: 50002, token: 'tok', version: '0.3.20' }), ctx);
+  assert.equal(mountRes.rev, 17);
+  assert.equal(sandbox.__agyComputerUseHost.openSettings(), true);
+  assert.equal(sandbox.__agyComputerUseHost.isOpen(), true);
+
+  const overlay = mainHost.children.find((c) => c.dataset?.agyCuRoot === 'settings-overlay');
+  const settingsIframe = overlay.children.find((c) => c.tagName === 'IFRAME');
+
+  // 1. Foreign / null sources MUST be rejected for close, update-notice, open-aux-pane, and request-host-context
+  evilMessages.length = 0;
+  for (const badSource of [null, undefined, {}, evilIframe.contentWindow]) {
+    dispatchMsg({ source: badSource, data: { type: 'agy-cu-close-settings' } });
+    dispatchMsg({ source: badSource, data: { type: 'agy-cu-update-notice', notice: { hasUpdate: true, latestVersion: '9.9.9' } } });
+    dispatchMsg({ source: badSource, data: { type: 'agy-cu-open-aux-pane' } });
+    dispatchMsg({ source: badSource, data: { type: 'agy-cu-request-host-context' } });
+  }
+  assert.equal(sandbox.__agyComputerUseHost.isOpen(), true, 'untrusted sources must not close settings overlay');
+  assert.equal(evilMessages.length, 0, 'untrusted iframe must never receive host context or aux results');
+
+  // 2. Aux Pane iframe requesting host context after route change immediately receives fresh conversationId
+  auxMessages.length = 0;
+  sandbox.location.pathname = '/c/conv-fresh-99';
+  dispatchMsg({ source: auxIframe.contentWindow, data: { type: 'agy-cu-request-host-context' } });
+  assert.deepEqual(auxMessages.map((m) => ({ ...m })), [
+    { type: 'agy-cu-host-context', conversationId: 'conv-fresh-99', path: '/c/conv-fresh-99' },
+  ]);
+
+  // 3. Trusted settings iframe can close overlay cleanly
+  dispatchMsg({ source: settingsIframe.contentWindow, data: { type: 'agy-cu-close-settings' } });
+  assert.equal(sandbox.__agyComputerUseHost.isOpen(), false);
 
   sandbox.__agyComputerUseHost?.dispose?.();
 });

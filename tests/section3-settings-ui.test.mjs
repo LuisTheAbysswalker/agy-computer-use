@@ -618,6 +618,10 @@ test('i18n.js has 100% zh-CN/en parity across all Section III (#8/#9/#10/#11) ke
     'settings.cursor_workshop.title', 'settings.cursor_workshop.style_signature_arc',
     'settings.cursor_workshop.timing_steady', 'settings.cursor_workshop.effect_trail',
     'settings.cursor_workshop.reset',
+    // P3 missing pip.act.* bilingual keys (+ move_cursor)
+    'pip.act.kill_app', 'pip.act.bring_to_front', 'pip.act.clipboard_read',
+    'pip.act.clipboard_write', 'pip.act.get_desktop_state', 'pip.act.zoom',
+    'pip.act.move_cursor',
   ];
 
   for (const key of requiredSection3Keys) {
@@ -627,6 +631,15 @@ test('i18n.js has 100% zh-CN/en parity across all Section III (#8/#9/#10/#11) ke
     I18N.setLang('en');
     const enVal = I18N.t(key);
     assert.ok(enVal && enVal !== key, `Missing en translation for ${key}`);
+  }
+
+  for (const tool of ['kill_app', 'bring_to_front', 'clipboard_read', 'clipboard_write', 'get_desktop_state', 'zoom', 'move_cursor']) {
+    I18N.setLang('zh-CN');
+    const zhLabel = I18N.formatActionLabel(tool, 'Notes', false);
+    assert.ok(zhLabel.includes('Notes') && !zhLabel.includes(tool), `zh-CN formatActionLabel must localize ${tool}`);
+    I18N.setLang('en');
+    const enLabel = I18N.formatActionLabel(tool, 'Notes', false);
+    assert.ok(enLabel.includes('Notes') && !enLabel.includes(tool), `en formatActionLabel must localize ${tool}`);
   }
 
   // Zero ES module syntax & zero forbidden strings in owned files
@@ -1109,4 +1122,142 @@ test('Virtual Cursor Workshop mutates style/timing/effects/badges/rotate/float/h
     doc.querySelector('#cursor-effects-list [data-cursor-effect="trail"][data-effect-val="default"]').classList.contains('active'),
     true,
   );
+});
+
+test('P2-3/P2-4 normalizeSelfTestResult classifies screen_recording/rec/capture under permissions before screen_read with fail-closed aggregation, and guards non-JSON responses', async () => {
+  let testCase = 'recording_fail';
+  const { doc } = createSettingsHarness({
+    lang: 'en',
+    fetchHandler: async (url) => {
+      if (url === '/api/settings') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            settings: {
+              language: 'en',
+              autoPip: true,
+              defaultFps: 'auto',
+              streamFormat: 'jpeg',
+              jpegQuality: 82,
+              compactDimension: 680,
+              expandedDimension: 1600,
+              autoFollow: true,
+              virtualDisplayWidth: 1280,
+              virtualDisplayHeight: 800,
+              virtualDisplayName: 'Agent Desktop',
+              leftSidebarEntry: true,
+              customDriverPath: '',
+              autoCheckUpdates: false,
+              toolProfile: 'desktop',
+              extraTools: [],
+              disableTools: [],
+            },
+            defaults: {},
+            toolsCatalog: [],
+            profileSets: { desktop: [], 'desktop+browser': [], minimal: [] },
+          }),
+        };
+      }
+      if (url.startsWith('/api/diagnostics')) {
+        return { ok: true, status: 200, json: async () => ({ ok: true, version: '0.3.20', platform: 'darwin', bridge: { binaryFound: true } }) };
+      }
+      if (url.startsWith('/api/driver/status')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            available: true,
+            version: '0.73.0',
+            update: { update_available: false, current_version: '0.73.0', latest_version: '0.73.0' },
+            channel: { current_channel: 'stable', selected_channel: 'stable' },
+            config: { cursor: { style: 'signature_arc', timing: 'steady' } },
+          }),
+        };
+      }
+      if (url === '/api/driver/test') {
+        if (testCase === 'recording_fail') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ok: true,
+              passed: false,
+              exitCode: 1,
+              result: {
+                checks: [
+                  { name: 'accessibility', passed: true },
+                  { name: 'screen_recording', passed: false },
+                  { name: 'screen_read', passed: true },
+                  { name: 'pointer_probe', status: 'skipped' },
+                  { name: 'pointer_click', passed: true },
+                  { name: 'typing', passed: true },
+                ],
+              },
+            }),
+          };
+        }
+        if (testCase === 'rec_capture_obj') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ok: true,
+              passed: false,
+              exitCode: 1,
+              checks: {
+                accessibility: 'pass',
+                screen_rec: 'skip',
+                screen_capture: 'fail',
+                screen_read: 'pass',
+                pointer: 'pass',
+                typing: 'skip',
+              },
+            }),
+          };
+        }
+        // Malformed non-JSON 502 error response
+        return {
+          ok: false,
+          status: 502,
+          json: async () => {
+            throw new SyntaxError('Unexpected token <');
+          },
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    },
+  });
+
+  await flushMicrotasks();
+  await flushMicrotasks();
+
+  // Case 1: Array checks — screen_recording fails under permissions (NOT screen), screen_read passes, skip beats pass on pointer
+  doc.getElementById('btn-driver-selftest').click();
+  await flushMicrotasks();
+  await flushMicrotasks();
+  assert.equal(doc.getElementById('driver-check-permissions').classList.contains('fail'), true, 'screen_recording fail must aggregate into permissions');
+  assert.equal(doc.getElementById('driver-check-screen').classList.contains('pass'), true, 'screen_read pass must remain intact on screen pill');
+  assert.equal(doc.getElementById('driver-check-pointer').classList.contains('skip'), true, 'skip must beat pass on fail-closed aggregation');
+  assert.equal(doc.getElementById('driver-check-typing').classList.contains('pass'), true);
+
+  // Case 2: Object checks — screen_rec (skip) + screen_capture (fail) + accessibility (pass) -> permissions fail, screen_read -> screen pass
+  testCase = 'rec_capture_obj';
+  doc.getElementById('btn-driver-selftest').click();
+  await flushMicrotasks();
+  await flushMicrotasks();
+  assert.equal(doc.getElementById('driver-check-permissions').classList.contains('fail'), true, 'fail must beat skip and pass on permissions');
+  assert.equal(doc.getElementById('driver-check-screen').classList.contains('pass'), true);
+  assert.equal(doc.getElementById('driver-check-pointer').classList.contains('pass'), true);
+  assert.equal(doc.getElementById('driver-check-typing').classList.contains('skip'), true);
+
+  // Case 3: Non-JSON 502 response handled cleanly via .json().catch(() => ({})) -> HTTP 502 error toast
+  testCase = 'bad_json_502';
+  doc.getElementById('btn-driver-selftest').click();
+  await flushMicrotasks();
+  await flushMicrotasks();
+  assert.equal(doc.getElementById('toast').classList.contains('error'), true);
+  assert.match(doc.getElementById('toast').textContent, /HTTP 502/);
 });

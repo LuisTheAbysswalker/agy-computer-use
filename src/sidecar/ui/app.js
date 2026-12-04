@@ -42,7 +42,7 @@
 
   const BOOT = window.__AGY_CU_BOOT__ || {};
   const IS_VIEWER = BOOT.mode === 'viewer';
-  const FRAME_CONVERSATION_ID = new URLSearchParams(window.location.search).get('conversationId') || '';
+  let activeConversationId = new URLSearchParams(window.location.search).get('conversationId') || '';
 
   const TOKEN = SHARED.readAndScrubToken(BOOT);
   const apiFetch = SHARED.createApiFetch(TOKEN);
@@ -119,6 +119,7 @@
     virtualCursorEnabled: true,
     activeTargetBounds: null,
     pipCursor: null,
+    pipCursorTarget: null,
     frameSize: null,
     paused: false,
     expanded: IS_VIEWER,
@@ -288,6 +289,9 @@
   let stateHintTimer = null;
   let recDurationTimer = null;
   let activityFocusTimer = null;
+  let lastSurfacedRecError = '';
+  let xrayPointerDown = null;
+  let lastXrayPointerOutcome = null;
   const xrayFlashTimers = new Set();
   const blobRevokeTimers = new Map();
   let captureSeq = 0;
@@ -342,6 +346,7 @@
   }
 
   function hideAllVirtualCursors({ resetSeq = false } = {}) {
+    if (resetSeq) state.pipCursorTarget = null;
     stageCursorOverlay?.hide({ resetSeq });
     lbCursorOverlay?.hide({ resetSeq });
   }
@@ -364,7 +369,8 @@
       lbCursorOverlay?.setSourceSize(state.activeTargetBounds.width, state.activeTargetBounds.height);
     }
 
-    if (!enabled || state.paused || !isSelectedMatchingActiveTarget(state.selected, state.agentTarget)) {
+    const effectiveTarget = state.agentTarget?.pid ? state.agentTarget : state.pipCursorTarget;
+    if (!enabled || state.paused || !isSelectedMatchingActiveTarget(state.selected, effectiveTarget)) {
       hideAllVirtualCursors();
       return;
     }
@@ -593,6 +599,7 @@
           throw new Error(data?.error || `HTTP ${res.status}`);
         }
         applyRecordingState(data.recording || { active: true, startedAt: Date.now() });
+        lastSurfacedRecError = '';
       } else {
         const res = await apiFetch('/api/recording/stop', {
           method: 'POST',
@@ -620,7 +627,9 @@
         }
       }
     } catch (err) {
-      showToast(t('aux.rec_fail', { err: err?.message || 'failed' }), { isError: true });
+      const errMsg = err?.message || 'failed';
+      lastSurfacedRecError = `${state.recording.startedAt || 0}:${errMsg}`;
+      showToast(t('aux.rec_fail', { err: errMsg }), { isError: true });
     } finally {
       state.recordingBusy = false;
       syncRecordingUI();
@@ -813,11 +822,11 @@
         method: 'POST',
         body: JSON.stringify({ pid: win.pid, windowId: win.windowId }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.ok) throw new Error(data.error || 'failed');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
       showToast(t('aux.toast.focus_ok', { app: win.appName || 'App' }));
     } catch (err) {
-      showToast(err.message);
+      showToast(err?.message || 'failed', { isError: true });
     }
   }
 
@@ -832,14 +841,14 @@
           displayId: state.displays[0].displayId,
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.ok) throw new Error(data.error || t('aux.toast.move_vdisp_fail'));
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) throw new Error(data?.error || t('aux.toast.move_vdisp_fail'));
       showToast(t('aux.toast.move_vdisp_ok'));
       state.lastEtag = '';
       await pollState({ force: true });
       if (state.previewOpen) scheduleNextFrame(80);
     } catch (err) {
-      showToast(err.message);
+      showToast(err?.message || t('aux.toast.move_vdisp_fail'), { isError: true });
     }
   }
 
@@ -854,14 +863,14 @@
           focus: true,
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.ok) throw new Error(data.error || t('aux.toast.move_main_fail'));
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) throw new Error(data?.error || t('aux.toast.move_main_fail'));
       showToast(t('aux.toast.move_main_ok'));
       state.lastEtag = '';
       await pollState({ force: true });
       if (state.previewOpen) scheduleNextFrame(80);
     } catch (err) {
-      showToast(err.message);
+      showToast(err?.message || t('aux.toast.move_main_fail'), { isError: true });
     }
   }
 
@@ -897,7 +906,7 @@
     try {
       const qs = new URLSearchParams();
       qs.set('format', fmt);
-      if (FRAME_CONVERSATION_ID) qs.set('conversationId', FRAME_CONVERSATION_ID);
+      if (activeConversationId) qs.set('conversationId', activeConversationId);
       const res = await apiFetch(`/api/activity/export?${qs.toString()}`);
       let data = null;
       try {
@@ -1860,6 +1869,8 @@
 
   function clearXrayOverlay({ disable = true } = {}) {
     state.xray.reqSeq += 1;
+    xrayPointerDown = null;
+    lastXrayPointerOutcome = null;
     clearXrayFlashTimers();
     if (disable) {
       state.xray.enabled = false;
@@ -1917,6 +1928,22 @@
       box.style.height = `${height}px`;
       box._xrayRect = { left, top, width, height };
     }
+  }
+
+  async function copyXrayPromptForBox(box, promptText, label) {
+    if (!box || !promptText) return;
+    const copied = await copyTextToClipboard(promptText);
+    if (!copied) {
+      showToast(t('toast.copy_failed'), { isError: true });
+      return;
+    }
+    box.classList.add('copied');
+    const tid = setTimeout(() => {
+      xrayFlashTimers.delete(tid);
+      box.classList.remove('copied');
+    }, 700);
+    xrayFlashTimers.add(tid);
+    showToast(t('aux.xray.copied', { label }));
   }
 
   function renderXrayBoxes() {
@@ -1990,9 +2017,58 @@
     sorted.forEach((item, idx) => {
       const role = String(item.role || 'AXElement');
       const rawName = String(item.name || item.label || item.title || item.description || '').trim();
-      const label = rawName ? `${role} · ${rawName}` : role;
-      const safeName = escapePromptValue(rawName);
-      const promptText = `Click ${role} "${safeName}" (pid=${pid}, window_id=${wid}, role="${role}", name="${safeName}")`;
+      const rawIdx = item.index ?? item.element_index;
+      const elemIdx =
+        rawIdx !== null && rawIdx !== undefined && rawIdx !== '' && Number.isInteger(Number(rawIdx)) && Number(rawIdx) >= 0
+          ? Number(rawIdx)
+          : null;
+      let cx =
+        item.cx !== null && item.cx !== undefined && item.cx !== '' && Number.isFinite(Number(item.cx))
+          ? Math.round(Number(item.cx))
+          : null;
+      let cy =
+        item.cy !== null && item.cy !== undefined && item.cy !== '' && Number.isFinite(Number(item.cy))
+          ? Math.round(Number(item.cy))
+          : null;
+      if (cx === null || cy === null) {
+        const ix = Number(item.x);
+        const iy = Number(item.y);
+        const iw = Number(item.w ?? item.width);
+        const ih = Number(item.h ?? item.height);
+        if (Number.isFinite(ix) && Number.isFinite(iy) && Number.isFinite(iw) && Number.isFinite(ih) && iw > 0 && ih > 0) {
+          cx = Math.round(ix + iw / 2);
+          cy = Math.round(iy + ih / 2);
+        } else {
+          const wb = state.xray.windowBounds || getSelectedWindow()?.bounds || null;
+          if (wb && Number(wb.width) > 0 && Number(wb.height) > 0) {
+            cx = Math.round(Number(wb.x || 0) + (Number(item.rx) + Number(item.rw) / 2) * Number(wb.width));
+            cy = Math.round(Number(wb.y || 0) + (Number(item.ry) + Number(item.rh) / 2) * Number(wb.height));
+          }
+        }
+      }
+
+      const safeRole = escapePromptValue(role);
+      let label;
+      let promptText;
+      if (rawName) {
+        const safeName = escapePromptValue(rawName);
+        label = `${role} · ${rawName}`;
+        promptText = `Click ${role} "${safeName}" (pid=${pid}, window_id=${wid}, role="${safeRole}", name="${safeName}")`;
+      } else {
+        label =
+          elemIdx !== null
+            ? `${role} #${elemIdx}`
+            : cx !== null && cy !== null
+              ? `${role} (${cx}, ${cy})`
+              : role;
+        const headParts = [`Click ${role}`];
+        if (elemIdx !== null) headParts.push(`[index=${elemIdx}]`);
+        if (cx !== null && cy !== null) headParts.push(`at (${cx}, ${cy})`);
+        const metaParts = [`pid=${pid}`, `window_id=${wid}`, `role="${safeRole}"`];
+        if (elemIdx !== null) metaParts.push(`element_index=${elemIdx}`);
+        if (cx !== null && cy !== null) metaParts.push(`x=${cx}`, `y=${cy}`);
+        promptText = `${headParts.join(' ')} (${metaParts.join(', ')})`;
+      }
 
       const box = document.createElement('button');
       box.type = 'button';
@@ -2004,7 +2080,23 @@
       box._xrayItem = item;
 
       box.addEventListener('pointerdown', (ev) => {
-        ev.stopPropagation();
+        if (ev.button !== undefined && ev.button !== 0) return;
+        lastXrayPointerOutcome = null;
+        const px = Number(ev.clientX);
+        const py = Number(ev.clientY);
+        if (Number.isFinite(px) && Number.isFinite(py)) {
+          xrayPointerDown = {
+            box,
+            promptText,
+            label,
+            x: px,
+            y: py,
+            moved: false,
+            pointerId: ev.pointerId,
+          };
+        } else {
+          xrayPointerDown = null;
+        }
       });
       box.addEventListener('dblclick', (ev) => {
         ev.stopPropagation();
@@ -2013,20 +2105,28 @@
       box.addEventListener('focus', () => showTooltipForBox(box, label));
       box.addEventListener('mouseleave', hideTooltip);
       box.addEventListener('blur', hideTooltip);
-      box.addEventListener('click', async (ev) => {
+      box.addEventListener('click', (ev) => {
         ev.stopPropagation();
-        const copied = await copyTextToClipboard(promptText);
-        if (!copied) {
-          showToast(t('toast.copy_failed'), { isError: true });
-          return;
+        const isKeyboardActivation = ev.detail === 0;
+        if (!isKeyboardActivation && lastXrayPointerOutcome) {
+          const recent = lastXrayPointerOutcome;
+          if (recent.box === box && Date.now() - recent.at < 250) {
+            lastXrayPointerOutcome = null;
+            return;
+          }
+          lastXrayPointerOutcome = null;
         }
-        box.classList.add('copied');
-        const tid = setTimeout(() => {
-          xrayFlashTimers.delete(tid);
-          box.classList.remove('copied');
-        }, 700);
-        xrayFlashTimers.add(tid);
-        showToast(t('aux.xray.copied', { label }));
+        const down = xrayPointerDown;
+        xrayPointerDown = null;
+        if (!isKeyboardActivation && down) {
+          if (down.moved) return;
+          const cxEv = Number(ev.clientX);
+          const cyEv = Number(ev.clientY);
+          if (Number.isFinite(cxEv) && Number.isFinite(cyEv) && Math.hypot(cxEv - down.x, cyEv - down.y) >= 5) {
+            return;
+          }
+        }
+        void copyXrayPromptForBox(box, promptText, label);
       });
 
       el.lbXrayLayer.append(box);
@@ -2123,7 +2223,10 @@
     if (!pip || typeof pip !== 'object') return;
     if (typeof pip.visible === 'boolean') state.pipVisible = pip.visible;
     if (typeof pip.supported === 'boolean') state.pipSupported = pip.supported;
-    if (pip.activeTarget !== undefined) state.agentTarget = pip.activeTarget || null;
+    if (pip.activeTarget !== undefined) {
+      state.agentTarget = pip.activeTarget || null;
+      state.pipCursorTarget = null;
+    }
     if (typeof pip.virtualCursorEnabled === 'boolean') {
       state.virtualCursorEnabled = pip.virtualCursorEnabled;
     }
@@ -2149,7 +2252,7 @@
   function buildEventsUrl() {
     const qs = new URLSearchParams();
     if (TOKEN) qs.set('token', TOKEN);
-    if (FRAME_CONVERSATION_ID) qs.set('conversationId', FRAME_CONVERSATION_ID);
+    if (activeConversationId) qs.set('conversationId', activeConversationId);
     const suffix = qs.toString();
     return suffix ? `/api/events?${suffix}` : '/api/events';
   }
@@ -2207,9 +2310,9 @@
 
   function handleSsePip(payload) {
     if (
-      FRAME_CONVERSATION_ID &&
+      activeConversationId &&
       payload?.conversationId &&
-      String(payload.conversationId) !== FRAME_CONVERSATION_ID
+      String(payload.conversationId) !== activeConversationId
     ) {
       return;
     }
@@ -2223,17 +2326,40 @@
 
   function handleSseCursor(payload) {
     if (!payload || typeof payload !== 'object') return;
-    if (!state.agentTarget?.pid) return;
-    const payloadPid = Number(payload.pid || payload.activeTarget?.pid || 0);
-    const payloadWid = Number(payload.windowId || payload.activeTarget?.windowId || 0);
-    if (payloadPid <= 0 || payloadPid !== Number(state.agentTarget.pid)) return;
     if (
-      payloadWid > 0 &&
-      Number(state.agentTarget.windowId || 0) > 0 &&
-      payloadWid !== Number(state.agentTarget.windowId)
+      activeConversationId &&
+      payload.conversationId &&
+      String(payload.conversationId) !== activeConversationId
     ) {
       return;
     }
+    const payloadPid = Number(payload.pid || payload.activeTarget?.pid || 0);
+    const payloadWid = Number(payload.windowId || payload.activeTarget?.windowId || 0);
+    if (payloadPid <= 0) return;
+
+    let matchedBySelectedFallback = false;
+    if (state.agentTarget?.pid) {
+      if (payloadPid !== Number(state.agentTarget.pid)) return;
+      if (
+        payloadWid > 0 &&
+        Number(state.agentTarget.windowId || 0) > 0 &&
+        payloadWid !== Number(state.agentTarget.windowId)
+      ) {
+        return;
+      }
+    } else {
+      const selWin = getSelectedWindow() || state.selected;
+      if (!selWin?.pid || payloadPid !== Number(selWin.pid)) return;
+      if (
+        payloadWid > 0 &&
+        Number(selWin.windowId || 0) > 0 &&
+        payloadWid !== Number(selWin.windowId)
+      ) {
+        return;
+      }
+      matchedBySelectedFallback = true;
+    }
+
     const cursor = payload.cursor || (payload.nx !== undefined && payload.ny !== undefined ? payload : null);
     if (payload.activeTargetBounds) state.activeTargetBounds = payload.activeTargetBounds;
     if (typeof payload.virtualCursorEnabled === 'boolean') {
@@ -2241,15 +2367,35 @@
     }
     if (cursor) {
       state.pipCursor = cursor;
+      if (matchedBySelectedFallback) {
+        const selWin = getSelectedWindow() || state.selected;
+        state.pipCursorTarget = {
+          pid: payloadPid,
+          windowId: payloadWid || Number(selWin?.windowId || 0) || null,
+        };
+      }
     }
     syncVirtualCursors();
   }
 
-  function handleSseRecording(payload) {
+  function handleSseRecording(payload, { silent = false } = {}) {
     const rec = payload?.recording || payload;
     if (!rec || typeof rec !== 'object') return;
     applyRecordingState(rec);
     syncRecordingUI();
+    if (state.recording.active && !state.recording.error) {
+      lastSurfacedRecError = '';
+      return;
+    }
+    if (!IS_VIEWER && state.recording.error) {
+      const errSig = `${state.recording.startedAt || 0}:${state.recording.error}`;
+      if (silent) {
+        lastSurfacedRecError = errSig;
+      } else if (errSig !== lastSurfacedRecError) {
+        lastSurfacedRecError = errSig;
+        showToast(t('aux.rec_fail', { err: state.recording.error }), { isError: true });
+      }
+    }
   }
 
   function handleSseStateHint(payload) {
@@ -2323,7 +2469,7 @@
     source.addEventListener?.('connected', (ev) => {
       markConnected();
       const data = parseSseData(ev);
-      if (data?.recording) handleSseRecording(data.recording);
+      if (data?.recording) handleSseRecording(data.recording, { silent: true });
       if (data?.pip) handleSsePip(data.pip);
     });
     source.addEventListener?.('activity', (ev) => {
@@ -2358,7 +2504,7 @@
     try {
       const qs = new URLSearchParams();
       if (force) qs.set('force', '1');
-      if (FRAME_CONVERSATION_ID) qs.set('conversationId', FRAME_CONVERSATION_ID);
+      if (activeConversationId) qs.set('conversationId', activeConversationId);
       const suffix = qs.toString() ? `?${qs.toString()}` : '';
       const res = await apiFetch(`/api/state${suffix}`);
       let data = null;
@@ -2650,16 +2796,16 @@
           manual: true,
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.ok) {
-        showToast(data.error || 'PiP error');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        showToast(data?.error || 'PiP error', { isError: true });
         return;
       }
       state.pipVisible = Boolean(data.pip?.visible ?? data.shown);
       syncControlsUI();
       showToast(t('aux.toast.pip_on'));
     } catch (err) {
-      showToast(err.message);
+      showToast(err?.message || 'PiP error', { isError: true });
     }
   }
 
@@ -2676,16 +2822,16 @@
         method: 'POST',
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
-      if (!res.ok || !data.ok) {
-        showToast(data.error || 'PiP error');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        showToast(data?.error || 'PiP error', { isError: true });
         return;
       }
       state.pipVisible = Boolean(data.pip?.visible ?? data.visible);
       syncControlsUI();
       showToast(state.pipVisible ? t('aux.toast.pip_on') : t('aux.toast.pip_off'));
     } catch (err) {
-      showToast(err.message);
+      showToast(err?.message || 'PiP error', { isError: true });
     }
   }
 
@@ -2697,14 +2843,14 @@
         method: 'POST',
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
-      if (!res.ok || !data.ok) {
-        showToast(data.error || 'Popout error');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        showToast(data?.error || 'Popout error', { isError: true });
         return;
       }
       showToast(t('aux.toast.popout_ok'));
     } catch (err) {
-      showToast(err.message);
+      showToast(err?.message || 'Popout error', { isError: true });
     }
   }
 
@@ -2742,8 +2888,8 @@
               dim: state.expandedDim,
             }),
           });
-          const data = await res.json();
-          if (res.ok && data.ok) {
+          const data = await res.json().catch(() => ({}));
+          if (res.ok && data?.ok) {
             showToast(t('aux.toast.copy_snap_ok'));
             return;
           }
@@ -2768,9 +2914,9 @@
       }
       if (!pngBlob) pngBlob = await viewport.exportPngBlob();
       const ok = await SHARED.copyPngBlobToBrowserClipboard(pngBlob);
-      showToast(ok ? t('aux.toast.copy_snap_ok') : t('aux.toast.copy_snap_fail'));
+      showToast(ok ? t('aux.toast.copy_snap_ok') : t('aux.toast.copy_snap_fail'), { isError: !ok });
     } catch {
-      showToast(t('aux.toast.copy_snap_fail'));
+      showToast(t('aux.toast.copy_snap_fail'), { isError: true });
     } finally {
       state.snapshotBusy = false;
     }
@@ -2828,6 +2974,15 @@
     }
   }
 
+  function requestHostContext() {
+    if (IS_VIEWER || !window.parent || window.parent === window) return;
+    try {
+      window.parent.postMessage({ type: 'agy-cu-request-host-context' }, '*');
+    } catch {
+      // Ignore cross-frame messaging errors.
+    }
+  }
+
   function wireEvents() {
     if (el.stageWrap) {
       el.stageWrap.addEventListener('click', (ev) => {
@@ -2845,11 +3000,11 @@
     el.btnOpenSettings?.addEventListener('click', async () => {
       try {
         const res = await apiFetch('/api/host/open-settings', { method: 'POST', body: '{}' });
-        const data = await res.json();
-        if (!res.ok || !data.ok) throw new Error(data.error || 'failed');
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
         if (!data.openedInHost) showToast(t('aux.toast.settings_popout'));
       } catch (err) {
-        showToast(err.message);
+        showToast(err?.message || 'failed', { isError: true });
       }
     });
 
@@ -3059,8 +3214,8 @@
             method: 'POST',
             body: JSON.stringify({ displayId: owned.displayId }),
           });
-          const data = await res.json();
-          if (!res.ok || !data.ok) throw new Error(data.error || 'failed');
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
           showToast(t('aux.toast.vdisp_removed', { id: owned.displayId }));
         } else {
           const res = await apiFetch('/api/display/create', {
@@ -3071,8 +3226,8 @@
               name: state.vdispName,
             }),
           });
-          const data = await res.json();
-          if (!res.ok || !data.ok) throw new Error(data.error || 'failed');
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
           showToast(
             t('aux.toast.vdisp_created', {
               id: data.display.displayId,
@@ -3083,7 +3238,7 @@
         }
         await pollState({ force: true });
       } catch (err) {
-        showToast(err.message);
+        showToast(err?.message || 'failed', { isError: true });
       } finally {
         syncControlsUI();
       }
@@ -3154,13 +3309,66 @@
       lbZoomReset: el.lbZoomReset,
     });
 
+    if (!IS_VIEWER && el.lbViewport) {
+      el.lbViewport.addEventListener('pointermove', (ev) => {
+        if (!xrayPointerDown) return;
+        if (xrayPointerDown.pointerId !== undefined && ev.pointerId !== undefined && ev.pointerId !== xrayPointerDown.pointerId) {
+          return;
+        }
+        const px = Number(ev.clientX);
+        const py = Number(ev.clientY);
+        if (Number.isFinite(px) && Number.isFinite(py) && Math.hypot(px - xrayPointerDown.x, py - xrayPointerDown.y) >= 5) {
+          xrayPointerDown.moved = true;
+        }
+      });
+      el.lbViewport.addEventListener('pointerup', (ev) => {
+        const down = xrayPointerDown;
+        if (!down) return;
+        if (down.pointerId !== undefined && ev.pointerId !== undefined && ev.pointerId !== down.pointerId) {
+          return;
+        }
+        xrayPointerDown = null;
+        const px = Number(ev.clientX);
+        const py = Number(ev.clientY);
+        const dist = Number.isFinite(px) && Number.isFinite(py) ? Math.hypot(px - down.x, py - down.y) : 0;
+        if (down.moved || dist >= 5) {
+          lastXrayPointerOutcome = { box: down.box, kind: 'dragged', at: Date.now() };
+          return;
+        }
+        // Fire copy directly on lbViewport pointerup so Chromium 136+ pointer capture at zoom > 1 still copies!
+        lastXrayPointerOutcome = { box: down.box, kind: 'copied', at: Date.now() };
+        void copyXrayPromptForBox(down.box, down.promptText, down.label);
+      });
+      el.lbViewport.addEventListener('pointercancel', (ev) => {
+        if (!xrayPointerDown) return;
+        if (xrayPointerDown.pointerId !== undefined && ev.pointerId !== undefined && ev.pointerId !== xrayPointerDown.pointerId) {
+          return;
+        }
+        xrayPointerDown = null;
+        lastXrayPointerOutcome = null;
+      });
+    }
+
     window.addEventListener('message', (ev) => {
       if (!ev.data || typeof ev.data !== 'object') return;
       if (ev.data.type === 'agy-cu-host-context' && typeof ev.data.conversationId === 'string') {
+        if (ev.source && ev.source !== window.parent && ev.source !== window) return;
+        const nextConvId = ev.data.conversationId.trim();
+        const convChanged = nextConvId !== activeConversationId;
+        activeConversationId = nextConvId;
+        if (convChanged && !unloaded && (sseSource || sseReconnectTimer)) {
+          connectEventSource();
+        }
         void apiFetch('/api/host/context', {
           method: 'POST',
-          body: JSON.stringify({ conversationId: ev.data.conversationId }),
-        }).catch(() => {});
+          body: JSON.stringify({ conversationId: nextConvId }),
+        })
+          .catch(() => {})
+          .finally(() => {
+            if (!unloaded && !document.hidden) {
+              void pollState({ force: true });
+            }
+          });
       }
     });
 
@@ -3199,15 +3407,18 @@
     });
 
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden && !state.paused) {
+      if (!document.hidden) {
         void pollState();
         scheduleStatePoll();
         if (!state.sseConnected && !sseSource) {
           state.sseBackoffMs = SSE_RECONNECT_BASE_MS;
           connectEventSource();
         }
-        if (IS_VIEWER || state.previewOpen) scheduleNextFrame(20);
-      } else if (document.hidden) {
+        requestHostContext();
+        if (!state.paused && (IS_VIEWER || state.previewOpen)) {
+          scheduleNextFrame(20);
+        }
+      } else {
         hideAllVirtualCursors();
       }
     });
@@ -3269,7 +3480,7 @@
     try {
       const res = await apiFetch('/api/settings');
       if (!res.ok) return;
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       const s = data?.settings;
       if (!s) return;
       if (s.language && I18N) {
@@ -3322,6 +3533,7 @@
     if (state.xray.enabled && state.expanded) renderXrayBoxes();
   });
   wireEvents();
+  requestHostContext();
   loadUserSettings({ initial: true })
     .then(() => (unloaded ? null : pollState({ force: true })))
     .then(() => {

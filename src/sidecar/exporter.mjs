@@ -1,22 +1,25 @@
 // Privacy-redacted replay exporter (`run_steps` JSON & `run_script` JS) for activity timeline (`src/sidecar/exporter.mjs`).
 
 import { CuaError } from '../cua/bridge.mjs';
-import { INPUT_TEXT_PLACEHOLDER, sanitizeStepSpec } from '../pip/runtime-bridge.mjs';
+import { INPUT_TEXT_PLACEHOLDER, parseRunStepItem, sanitizeStepSpec } from '../pip/runtime-bridge.mjs';
 
 export const VALID_EXPORT_FORMATS = Object.freeze(['run_steps', 'run_script']);
 export const MAX_EXPORT_STEPS = 64;
 
-const NON_EXPORTABLE_TOOLS = new Set([
-  'end_session',
-  'session_active',
-  'clipboard_read',
-  'clipboard_write',
-  'get_window_state',
-  'get_desktop_state',
-  'verify_state',
-  'zoom',
-  'screenshot',
+export const RUN_STEPS_ALLOWED_TOOLS = new Set([
+  'click',
+  'double_click',
+  'right_click',
+  'set_value',
+  'type_text',
+  'press_key',
+  'hotkey',
+  'scroll',
+  'drag',
+  'move_cursor',
 ]);
+
+const POINTER_TARGET_TOOLS = new Set(['click', 'double_click', 'right_click', 'move_cursor']);
 
 function formatExportTimestamp(date = new Date()) {
   const pad = (n) => String(n).padStart(2, '0');
@@ -28,13 +31,26 @@ function formatExportTimestamp(date = new Date()) {
 
 function buildStepObject(tool, rawArgs, fallbackMeta = {}) {
   const spec = sanitizeStepSpec(tool, rawArgs);
-  if (!spec) return null;
-  if (NON_EXPORTABLE_TOOLS.has(spec.tool)) return null;
+  if (!spec || !RUN_STEPS_ALLOWED_TOOLS.has(spec.tool)) return null;
 
   const args = { ...(spec.args || {}) };
+
+  // Validate required target fields so exported steps are actually replayable by cua-driver `run_steps`.
+  if (POINTER_TARGET_TOOLS.has(spec.tool)) {
+    const hasCoords = Number.isFinite(args.x) && Number.isFinite(args.y);
+    const hasSelector = Boolean(args.role || args.name);
+    if (!hasCoords && !hasSelector) return null;
+  } else if (spec.tool === 'drag') {
+    const hasAllCoords =
+      Number.isFinite(args.from_x) &&
+      Number.isFinite(args.from_y) &&
+      Number.isFinite(args.to_x) &&
+      Number.isFinite(args.to_y);
+    if (!hasAllCoords) return null;
+  }
+
   if (fallbackMeta.pid && args.pid === undefined) args.pid = fallbackMeta.pid;
   if (fallbackMeta.windowId && args.window_id === undefined) args.window_id = fallbackMeta.windowId;
-  if (fallbackMeta.app && args.app === undefined && spec.tool === 'launch_app') args.app = fallbackMeta.app;
 
   // Enforce redaction invariants unconditionally at export boundary.
   if (spec.tool === 'type_text') {
@@ -61,8 +77,10 @@ export function extractExportableSteps(entries = []) {
     if (steps.length >= MAX_EXPORT_STEPS) break;
     if (!entry || typeof entry !== 'object') continue;
     if (entry.isError === true) continue;
+    // Skip incomplete in-flight rows; allow finished, instant, or legacy unit-test entries without `phase`.
+    if (entry.phase === 'start') continue;
     const tool = String(entry.tool || '').trim();
-    if (!tool || NON_EXPORTABLE_TOOLS.has(tool)) continue;
+    if (!tool) continue;
 
     const fallbackMeta = {
       pid: Number.isInteger(Number(entry.pid)) && Number(entry.pid) > 0 ? Number(entry.pid) : null,
@@ -71,17 +89,27 @@ export function extractExportableSteps(entries = []) {
     };
 
     const spec = entry.stepSpec && typeof entry.stepSpec === 'object' ? entry.stepSpec : null;
-    if (tool === 'run_steps' && Array.isArray(spec?.steps) && spec.steps.length > 0) {
-      for (const nested of spec.steps) {
-        if (steps.length >= MAX_EXPORT_STEPS) break;
-        if (!nested || typeof nested !== 'object') continue;
-        const nestedTool = String(nested.tool || '').trim();
-        const nestedArgs = nested.args && typeof nested.args === 'object' ? nested.args : nested;
-        const stepObj = buildStepObject(nestedTool, nestedArgs, fallbackMeta);
-        if (stepObj) steps.push(stepObj);
+    if (tool === 'run_steps') {
+      if (Array.isArray(spec?.steps) && spec.steps.length > 0) {
+        for (const nested of spec.steps) {
+          if (steps.length >= MAX_EXPORT_STEPS) break;
+          if (!nested || typeof nested !== 'object') continue;
+          const parsed = parseRunStepItem(nested);
+          const nestedTool = parsed ? parsed.tool : String(nested.tool || '').trim();
+          const nestedArgs = parsed
+            ? parsed.args
+            : nested.args && typeof nested.args === 'object'
+              ? nested.args
+              : nested;
+          const stepObj = buildStepObject(nestedTool, nestedArgs, fallbackMeta);
+          if (stepObj) steps.push(stepObj);
+        }
       }
+      // Never fall through and emit a nested `{ tool: 'run_steps' }` item.
       continue;
     }
+
+    if (!RUN_STEPS_ALLOWED_TOOLS.has(tool)) continue;
 
     const stepObj = buildStepObject(tool, spec?.args || {}, fallbackMeta);
     if (stepObj) steps.push(stepObj);

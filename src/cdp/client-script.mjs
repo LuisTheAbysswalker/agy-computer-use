@@ -1,7 +1,7 @@
 // Self-contained, namespaced DOM script injected into Antigravity's Hub renderer via CDP (`src/cdp/client-script.mjs`).
 // Zero React/router private-symbol monkey-patching — coexists cleanly with agy-powertools and host upgrades.
 
-export const HOST_SCRIPT_REV = 16;
+export const HOST_SCRIPT_REV = 17;
 
 // Monochrome Material-Symbols-style 16x16 desktop + pointer icon matching Antigravity's native sidebar aesthetic.
 const COMPACT_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true" style="flex-shrink:0"><path d="M340-140v-60h110v-80H180q-33 0-56.5-23.5T100-360v-380q0-33 23.5-56.5T180-820h600q33 0 56.5 23.5T860-740v380q0 33-23.5 56.5T780-280H510v80h110v60H340ZM180-340h600q8 0 14-6t6-14v-380q0-8-6-14t-14-6H180q-8 0-14 6t-6 14v380q0 8 6 14t14 6Zm210-310 215 112-86 24-28 86-101-222Z"/></svg>`;
@@ -168,7 +168,7 @@ export function buildHostClientScript({
     rev: HOST_SCRIPT_REV,
     port: Number(port),
     token: String(token || ''),
-    version: String(version || '0.3.20'),
+    version: String(version || '0.3.21'),
     pluginId: String(pluginId),
     sidecarId: String(sidecarId),
     displayName: String(displayName),
@@ -287,6 +287,33 @@ export function buildHostClientScript({
       return document.documentElement.lang || 'en';
     }
 
+    function isOwnPluginFrameUrl(src) {
+      const s = String(src || '').trim();
+      if (!s) return false;
+      const pluginSchemePrefix = 'plugin://' + CFG.pluginId + '--' + CFG.sidecarId;
+      if (s.startsWith(pluginSchemePrefix)) {
+        const nextCh = s.charAt(pluginSchemePrefix.length);
+        return nextCh === '' || nextCh === '-' || nextCh === '/' || nextCh === '?';
+      }
+      const localPrefix = 'http://127.0.0.1:' + CFG.port;
+      if (s.startsWith(localPrefix)) {
+        const nextCh = s.charAt(localPrefix.length);
+        return nextCh === '' || nextCh === '/' || nextCh === '?';
+      }
+      return false;
+    }
+
+    function isPluginIframeSource(srcWin) {
+      if (!srcWin) return false;
+      if (iframeEl && iframeEl.contentWindow && srcWin === iframeEl.contentWindow) return true;
+      const frames = document.querySelectorAll('iframe');
+      for (const f of frames) {
+        if (!f || f.contentWindow !== srcWin) continue;
+        if (isOwnPluginFrameUrl(f.getAttribute('src'))) return true;
+      }
+      return false;
+    }
+
     function pushLangToIframe(langOverride) {
       const lang = langOverride || detectHostLanguage();
       lastHostLang = lang;
@@ -298,8 +325,7 @@ export function buildHostClientScript({
       const targets = new Set();
       if (iframeEl && iframeEl.contentWindow) targets.add(iframeEl.contentWindow);
       document.querySelectorAll('iframe').forEach((f) => {
-        const src = String(f.getAttribute('src') || '');
-        if (src.includes(CFG.pluginId + '--' + CFG.sidecarId) && f.contentWindow) {
+        if (isOwnPluginFrameUrl(f.getAttribute('src')) && f.contentWindow) {
           targets.add(f.contentWindow);
         }
       });
@@ -310,7 +336,7 @@ export function buildHostClientScript({
       });
     }
 
-    function extractConversationId(pathname) {
+    function extractConversationId(pathname = location.pathname) {
       const p = String(pathname || '');
       if (!p.startsWith('/c/')) return '';
       const seg = p.slice(3).split('/')[0] || '';
@@ -329,8 +355,7 @@ export function buildHostClientScript({
       const targets = new Set();
       if (iframeEl && iframeEl.contentWindow) targets.add(iframeEl.contentWindow);
       document.querySelectorAll('iframe').forEach((f) => {
-        const src = String(f.getAttribute('src') || '');
-        if (src.includes(CFG.pluginId + '--' + CFG.sidecarId) && f.contentWindow) {
+        if (isOwnPluginFrameUrl(f.getAttribute('src')) && f.contentWindow) {
           targets.add(f.contentWindow);
         }
       });
@@ -985,14 +1010,17 @@ export function buildHostClientScript({
     function onWindowMessage(ev) {
       if (!ev.data || typeof ev.data !== 'object') return;
       if (ev.data.type === 'agy-cu-settings-ready') {
-        if (!iframeEl || !ev.source || ev.source === iframeEl.contentWindow) {
+        if (iframeEl && iframeEl.contentWindow && ev.source === iframeEl.contentWindow) {
           markSettingsIframeReady();
         }
       } else if (ev.data.type === 'agy-cu-close-settings') {
+        if (!isPluginIframeSource(ev.source)) return;
         closeSettings();
       } else if (ev.data.type === 'agy-cu-update-notice') {
+        if (!isPluginIframeSource(ev.source)) return;
         setUpdateNotice(ev.data.notice || null);
       } else if (ev.data.type === 'agy-cu-open-aux-pane') {
+        if (!isPluginIframeSource(ev.source)) return;
         const toggleBtn = document.querySelector('[data-testid="toggle-aux-sidebar"]');
         if (!toggleBtn) {
           try {
@@ -1002,6 +1030,20 @@ export function buildHostClientScript({
         }
         closeSettings();
         void openAuxLivePane();
+      } else if (ev.data.type === 'agy-cu-request-host-context') {
+        if (!isPluginIframeSource(ev.source)) return;
+        const convId = extractConversationId(location.pathname);
+        lastReportedConv = convId;
+        try {
+          ev.source.postMessage(
+            {
+              type: 'agy-cu-host-context',
+              conversationId: convId,
+              path: location.pathname,
+            },
+            '*',
+          );
+        } catch {}
       }
     }
 

@@ -587,7 +587,7 @@
     const d = state.diagnostics;
     if (!d) return;
 
-    const verText = `v${d.version || BOOT.version || '0.3.20'}`;
+    const verText = `v${d.version || BOOT.version || '0.3.21'}`;
     if ($('nav-version')) $('nav-version').textContent = verText;
     if ($('about-version')) $('about-version').textContent = verText;
 
@@ -858,8 +858,8 @@
         method: 'POST',
         body: JSON.stringify({ force: Boolean(force) }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
       state.updateInfo = data;
       notifyHostUpdateNotice(data);
       if (!silent) {
@@ -895,8 +895,8 @@
         method: 'POST',
         body: JSON.stringify({ autoRefresh: true }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
       if (data.alreadyLatest) {
         state.updateInfo = { ...(state.updateInfo || {}), hasUpdate: false, currentVersion: data.newVersion };
         notifyHostUpdateNotice(state.updateInfo);
@@ -1093,6 +1093,47 @@
     return 'idle';
   }
 
+  const CHECK_STATUS_RANK = Object.freeze({ idle: 0, pass: 1, skip: 2, fail: 3 });
+
+  function mergeCheckStatus(current, next) {
+    const curRank = CHECK_STATUS_RANK[current] ?? 0;
+    const nextRank = CHECK_STATUS_RANK[next] ?? 0;
+    return nextRank > curRank ? next : current;
+  }
+
+  function classifySelfTestKey(rawKey) {
+    const keyRaw = String(rawKey || '').trim().toLowerCase();
+    if (!keyRaw) return '';
+    // Classify screen_recording / screen_rec / screen_capture permission checks BEFORE screen_read.
+    if (
+      keyRaw.includes('perm') ||
+      keyRaw.includes('tcc') ||
+      keyRaw.includes('access') ||
+      /screen[_\s-]*(recording|rec|capture)/.test(keyRaw)
+    ) {
+      return 'permissions';
+    }
+    if (
+      keyRaw.includes('screen_read') ||
+      keyRaw.includes('screen') ||
+      keyRaw.includes('capture') ||
+      keyRaw.includes('display')
+    ) {
+      return 'screen';
+    }
+    if (keyRaw.includes('point') || keyRaw.includes('cursor') || keyRaw.includes('mouse')) {
+      return 'pointer';
+    }
+    if (
+      (keyRaw.includes('typ') && keyRaw !== 'type') ||
+      keyRaw.includes('text') ||
+      (keyRaw.includes('key') && keyRaw !== 'key')
+    ) {
+      return 'typing';
+    }
+    return '';
+  }
+
   function normalizeSelfTestResult(data) {
     const checks = { permissions: 'idle', screen: 'idle', pointer: 'idle', typing: 'idle' };
     const sourceChecks =
@@ -1105,20 +1146,16 @@
       for (const item of sourceChecks) {
         const keyRaw = String(item?.id || item?.key || item?.name || item?.check || '').toLowerCase();
         const st = normalizeCheckEntryStatus(item);
-        if (keyRaw.includes('perm') || keyRaw.includes('tcc') || keyRaw.includes('access')) {
-          checks.permissions = st;
-        } else if (keyRaw.includes('screen') || keyRaw.includes('capture') || keyRaw.includes('display')) {
-          checks.screen = st;
-        } else if (keyRaw.includes('point') || keyRaw.includes('cursor') || keyRaw.includes('mouse')) {
-          checks.pointer = st;
-        } else if (keyRaw.includes('typ') || keyRaw.includes('text') || keyRaw.includes('key')) {
-          checks.typing = st;
+        const bucket = classifySelfTestKey(keyRaw);
+        if (bucket) {
+          checks[bucket] = mergeCheckStatus(checks[bucket], st);
         }
       }
     } else if (sourceChecks && typeof sourceChecks === 'object') {
-      for (const key of DRIVER_CHECK_KEYS) {
-        if (key in sourceChecks) {
-          checks[key] = normalizeCheckEntryStatus(sourceChecks[key]);
+      for (const [k, v] of Object.entries(sourceChecks)) {
+        const bucket = DRIVER_CHECK_KEYS.includes(k) ? k : classifySelfTestKey(k);
+        if (bucket) {
+          checks[bucket] = mergeCheckStatus(checks[bucket], normalizeCheckEntryStatus(v));
         }
       }
     }
@@ -1452,7 +1489,7 @@
     try {
       const url = force ? '/api/driver/status?force=1' : '/api/driver/status';
       const res = await apiFetch(url);
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (gen !== driverLoadGen) return;
       if (!res.ok || data?.ok === false) {
         throw new Error(data?.error || `HTTP ${res.status}`);
@@ -1505,7 +1542,7 @@
         method: 'POST',
         body: JSON.stringify({ channel: nextChannel }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok || data?.ok === false) {
         throw new Error(data?.error || `HTTP ${res.status}`);
       }
@@ -1549,7 +1586,7 @@
         method: 'POST',
         body: JSON.stringify({ apply: true }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok || data?.ok === false) {
         throw new Error(data?.error || `HTTP ${res.status}`);
       }
@@ -1586,7 +1623,7 @@
         method: 'POST',
         body: '{}',
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok || data?.ok === false) {
         throw new Error(data?.error || `HTTP ${res.status}`);
       }
@@ -1618,7 +1655,7 @@
         method: 'POST',
         body: '{}',
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok || data?.ok === false) {
         throw new Error(data?.error || `HTTP ${res.status}`);
       }
@@ -1650,7 +1687,7 @@
         method: 'POST',
         body: JSON.stringify(patch),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok || data?.ok === false) {
         throw new Error(data?.error || `HTTP ${res.status}`);
       }
@@ -1686,10 +1723,10 @@
     try {
       const diagUrl = force ? '/api/diagnostics?force=1' : '/api/diagnostics';
       const [setRes, diagRes] = await Promise.all([apiFetch('/api/settings'), apiFetch(diagUrl)]);
-      const setData = await setRes.json();
-      const diagData = await diagRes.json();
+      const setData = await setRes.json().catch(() => ({}));
+      const diagData = await diagRes.json().catch(() => ({}));
 
-      if (setData.ok) {
+      if (setRes.ok && setData?.ok) {
         if (typeof setData.hostLanguage === 'string' && setData.hostLanguage) {
           I18N?.setHostLang(setData.hostLanguage);
         }
@@ -1699,7 +1736,7 @@
         state.profileSets = setData.profileSets || { desktop: [], 'desktop+browser': [], minimal: [] };
         renderSettingsControls();
       }
-      if (diagData.ok) {
+      if (diagRes.ok && diagData?.ok) {
         state.diagnostics = diagData;
         renderDiagnostics();
       }
@@ -1715,8 +1752,8 @@
         method: 'POST',
         body: JSON.stringify(patch),
       });
-      const data = await res.json();
-      if (!res.ok || !data.ok) throw new Error(data.error || 'save_failed');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) throw new Error(data?.error || 'save_failed');
       state.settings = data.settings;
       if (data.pip && state.diagnostics) {
         state.diagnostics.pip = data.pip;
@@ -1727,8 +1764,8 @@
       if (toastMsg) showToast(toastMsg);
       if ('leftSidebarEntry' in patch || 'customDriverPath' in patch || 'toolProfile' in patch) {
         const diagRes = await apiFetch('/api/diagnostics');
-        const diagData = await diagRes.json();
-        if (diagData.ok) {
+        const diagData = await diagRes.json().catch(() => ({}));
+        if (diagRes.ok && diagData?.ok) {
           state.diagnostics = diagData;
           renderDiagnostics();
         }
@@ -1963,8 +2000,8 @@
       btn.textContent = t('ops.doctor.busy');
       try {
         const res = await apiFetch('/api/diagnostics/doctor', { method: 'POST', body: '{}' });
-        const data = await res.json();
-        if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
         const text = [data.stdout, data.stderr].filter(Boolean).join('\n').trim() || 'OK';
         const healthy = data.healthy !== false && (!Number.isInteger(data.exitCode) || data.exitCode === 0);
         if (outEl) {
@@ -2024,8 +2061,8 @@
           method: 'POST',
           body: JSON.stringify({ reloadHost: true }),
         });
-        const data = await res.json();
-        if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
         showToast(data.hostReloadCapable ? t('ops.reload.ok_refresh') : t('ops.reload.ok_manual'));
         if (!data.hostReloadCapable) {
           setTimeout(() => window.location.reload(), 1600);
@@ -2048,8 +2085,8 @@
           method: 'POST',
           body: JSON.stringify({ target }),
         });
-        const data = await res.json();
-        if (!res.ok || !data.ok) throw new Error(data.error || 'failed');
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
         showToast(t(successToastKey));
       } catch (err) {
         showToast(err.message);
@@ -2078,8 +2115,8 @@
     $('btn-grant-perms')?.addEventListener('click', async () => {
       try {
         const res = await apiFetch('/api/permissions/grant', { method: 'POST', body: '{}' });
-        const data = await res.json();
-        if (!res.ok || !data.ok) throw new Error(data.error || 'failed');
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
         showToast(t('toast.perms_launched'));
       } catch (err) {
         showToast(err.message);
@@ -2093,8 +2130,8 @@
           method: 'POST',
           body: JSON.stringify({ enabled }),
         });
-        const data = await res.json();
-        if (!res.ok || !data.ok) throw new Error(data.error || 'failed');
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
         flashSaved(enabled ? t('toast.tele_on') : t('toast.tele_off'));
         await loadAll();
       } catch (err) {
@@ -2147,9 +2184,9 @@
           method: 'POST',
           body: JSON.stringify({ manual: true }),
         });
-        const data = await res.json();
-        if (!res.ok || !data.ok || !data.shown) {
-          throw new Error(data.error || data.reason || 'failed');
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.ok || !data?.shown) {
+          throw new Error(data?.error || data?.reason || `HTTP ${res.status}`);
         }
         if (data.mode === 'aux-pane-fallback') {
           showToast(t('toast.pip_fallback_aux'));
@@ -2174,14 +2211,17 @@
           method: 'POST',
           body: JSON.stringify({ userDismissed: true }),
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data?.ok === false) {
+          throw new Error(data?.error || `HTTP ${res.status}`);
+        }
         showToast(t('toast.pip_hidden'));
         if (data.pip && state.diagnostics) {
           state.diagnostics.pip = data.pip;
           renderDiagnostics();
         }
       } catch (err) {
-        showToast(t('toast.pip_hide_failed', { err: err.message }));
+        showToast(t('toast.pip_hide_failed', { err: err.message }), { error: true });
       }
     }
 
@@ -2269,7 +2309,7 @@
       const blobUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = blobUrl;
-      a.download = `agy-computer-use-settings-v${BOOT.version || '0.3.20'}.json`;
+      a.download = `agy-computer-use-settings-v${BOOT.version || '0.3.21'}.json`;
       document.body.append(a);
       a.click();
       a.remove();
@@ -2327,8 +2367,8 @@
       if (btn) btn.textContent = t('host.reset.btn');
       try {
         const res = await apiFetch('/api/settings/reset', { method: 'POST', body: '{}' });
-        const data = await res.json();
-        if (!res.ok || !data.ok) throw new Error(data.error || 'reset_failed');
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
         state.settings = data.settings;
         renderSettingsControls();
         renderDiagnostics();

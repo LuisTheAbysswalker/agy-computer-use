@@ -115,6 +115,9 @@ export function sendJson(res, status, payload, extraHeaders = {}) {
   res.end(body);
 }
 
+export const HTML_CONTENT_SECURITY_POLICY =
+  "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'self' plugin: http://127.0.0.1:* https://127.0.0.1:* http://localhost:* https://localhost:*";
+
 export function sendHtml(res, html, extraHeaders = {}) {
   if (res.headersSent || res.writableEnded || res.destroyed) return;
   res.writeHead(200, {
@@ -122,6 +125,7 @@ export function sendHtml(res, html, extraHeaders = {}) {
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
+    'Content-Security-Policy': HTML_CONTENT_SECURITY_POLICY,
     ...extraHeaders,
   });
   res.end(html);
@@ -194,6 +198,9 @@ export function mapErrorStatus(err) {
       return 400;
     case 'REQUEST_ABORTED':
       return 408;
+    case 'RECORDING_ALREADY_ACTIVE':
+    case 'RECORDING_STOPPING':
+      return 409;
     case 'BODY_TOO_LARGE':
       return 413;
     case 'BINARY_MISSING':

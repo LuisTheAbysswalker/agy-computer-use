@@ -370,9 +370,10 @@ export async function createLivePaneServer(options = {}) {
             options.captureThumbnail !== undefined ? options.captureThumbnail : defaultCaptureThumbnail,
           onEvent: (type, payload, opts) => {
             if (type === 'pip') {
-              eventHub.broadcast('pip', (client) =>
-                getPipStatus({ conversationId: client.conversationId || null }),
-              );
+              eventHub.broadcast('pip', (client) => {
+                const st = getPipStatus({ conversationId: client.conversationId || null });
+                return client.isAdmin ? st : redactPipForViewer(st);
+              });
               return;
             }
             eventHub.broadcast(type, payload, opts);
@@ -405,6 +406,46 @@ export async function createLivePaneServer(options = {}) {
   let passivePipChecking = false;
   let conversationWatchTimer = null;
   let conversationChecking = false;
+  const IDLE_CONV_SYNC_TTL_MS = 1_500;
+  let lastIdleConvSyncAt = 0;
+  let idleConvSyncInFlight = null;
+
+  async function syncConversationContextIfIdle({ conversationId = '' } = {}) {
+    if (
+      conversationId ||
+      closingPromise ||
+      !pipManager ||
+      !hostInjector ||
+      typeof hostInjector.getActiveConversationId !== 'function' ||
+      typeof pipManager.setActiveConversation !== 'function'
+    ) {
+      return;
+    }
+    if (typeof pipManager.hasActiveRuns === 'function' && pipManager.hasActiveRuns()) {
+      return;
+    }
+    const now = Date.now();
+    if (now - lastIdleConvSyncAt < IDLE_CONV_SYNC_TTL_MS) {
+      return;
+    }
+    if (idleConvSyncInFlight) {
+      return idleConvSyncInFlight;
+    }
+    idleConvSyncInFlight = (async () => {
+      try {
+        const convId = await hostInjector.getActiveConversationId({ timeoutMs: 800 });
+        lastIdleConvSyncAt = Date.now();
+        if (convId !== null && !closingPromise) {
+          await pipManager.setActiveConversation(convId);
+        }
+      } catch {
+        lastIdleConvSyncAt = Date.now();
+      } finally {
+        idleConvSyncInFlight = null;
+      }
+    })();
+    return idleConvSyncInFlight;
+  }
 
   const updateCoordinator = createUpdateCoordinator({
     pluginUpdater,
@@ -453,6 +494,17 @@ export async function createLivePaneServer(options = {}) {
       bytes: 0,
       error: null,
     };
+  }
+
+  function redactPipForViewer(pipStatus) {
+    if (!pipStatus || typeof pipStatus !== 'object') return pipStatus;
+    const {
+      activeRuns: _omittedRuns,
+      activeConversationId: _omittedConv,
+      displayedRunKey: _omittedRunKey,
+      ...safePip
+    } = pipStatus;
+    return safePip;
   }
 
   function getPipStatus(query = {}) {
@@ -659,9 +711,11 @@ export async function createLivePaneServer(options = {}) {
     pipManager,
     eventHub,
     getPipStatus,
+    redactPipForViewer,
     getRecordingStatus,
     getWindowElements,
     clearToolsCatalogCache,
+    syncConversationContextIfIdle,
   });
 
   const handleMutatingApi = createControlRouteHandler({
@@ -830,6 +884,21 @@ export async function createLivePaneServer(options = {}) {
 
         if (method === 'GET' && pathname === '/api/settings') {
           const current = settingsStore.get();
+          if (!auth.isAdmin(req, url)) {
+            sendJson(res, 200, {
+              ok: true,
+              settings: {
+                streamFormat: current.streamFormat,
+                jpegQuality: current.jpegQuality,
+                expandedDimension: current.expandedDimension,
+                defaultFps: current.defaultFps,
+                pipVirtualCursor: current.pipVirtualCursor,
+                language: current.language,
+              },
+              hostLanguage: detectHostLang(),
+            });
+            return;
+          }
           const toolsCatalog = await getToolsCatalog();
           sendJson(res, 200, {
             ok: true,
@@ -847,8 +916,17 @@ export async function createLivePaneServer(options = {}) {
         }
 
         if (method === 'GET' && pathname === '/api/activity') {
+          if (!auth.isAdmin(req, url)) {
+            sendJson(res, 403, {
+              ok: false,
+              code: 'READ_ONLY_SCOPE',
+              error: 'Activity timeline requires sidecar admin token',
+            });
+            return;
+          }
           const limit = Number(url.searchParams.get('limit')) || 25;
           const conversationId = String(url.searchParams.get('conversationId') || '').trim();
+          await syncConversationContextIfIdle({ conversationId });
           const items =
             typeof pipManager?.getActivityLog === 'function'
               ? pipManager.getActivityLog({ limit, conversationId })
@@ -858,6 +936,14 @@ export async function createLivePaneServer(options = {}) {
         }
 
         if (method === 'GET' && pathname === '/api/diagnostics') {
+          if (!auth.isAdmin(req, url)) {
+            sendJson(res, 403, {
+              ok: false,
+              code: 'READ_ONLY_SCOPE',
+              error: 'Diagnostics require sidecar admin token',
+            });
+            return;
+          }
           const current = settingsStore.get();
           const forceProbe = url.searchParams.get('force') === '1';
           const [snapRes, catalog, telemetryRes, versionRes] = await Promise.all([
@@ -907,10 +993,27 @@ export async function createLivePaneServer(options = {}) {
         }
 
         if (method === 'GET' && pathname === '/api/state') {
+          const isAdmin = auth.isAdmin(req, url);
           const force = url.searchParams.get('force') === '1';
           const conversationId = String(url.searchParams.get('conversationId') || '').trim();
+          await syncConversationContextIfIdle({ conversationId });
           const snapshot = await discovery.getSnapshot({ force });
           reconcileOwnedDisplays(snapshot.displays, snapshot.displaysKnown);
+          const recStatus = getRecordingStatus();
+          if (!isAdmin) {
+            const { sessions: _omittedSessions, ...viewerSnapshot } = snapshot;
+            sendJson(res, 200, {
+              ok: true,
+              ...viewerSnapshot,
+              ownedDisplayIds: [...ownedDisplayIds],
+              captureStats: capture.getStats(),
+              pip: redactPipForViewer(getPipStatus({ conversationId: conversationId || null })),
+              recording: { active: Boolean(recStatus?.active) },
+              language: settingsStore.get().language,
+              hostLanguage: detectHostLang(),
+            });
+            return;
+          }
           const recentActivity =
             typeof pipManager?.getActivityLog === 'function'
               ? pipManager.getActivityLog({ limit: 8, conversationId })
@@ -921,7 +1024,7 @@ export async function createLivePaneServer(options = {}) {
             ownedDisplayIds: [...ownedDisplayIds],
             captureStats: capture.getStats(),
             pip: getPipStatus({ conversationId: conversationId || null }),
-            recording: getRecordingStatus(),
+            recording: recStatus,
             recentActivity,
             language: settingsStore.get().language,
             hostLanguage: detectHostLang(),

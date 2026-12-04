@@ -439,6 +439,7 @@ function createSection3AppHarness({
   fetchHandler,
   withEventSource = true,
   clipboardWriteText = null,
+  parentPostMessage = null,
 } = {}) {
   const timers = createFakeTimerHarness();
   const doc = createFakeDocument();
@@ -626,6 +627,7 @@ function createSection3AppHarness({
     sandbox.EventSource = esFactory.FakeEventSource;
   }
   sandbox.window = sandbox;
+  sandbox.parent = parentPostMessage ? { postMessage: parentPostMessage } : sandbox;
   sandbox.globalThis = sandbox;
   sandbox.location = { href: `http://127.0.0.1:54267/${search}`, search };
   sandbox.__AGY_CU_BOOT__ = {
@@ -1574,4 +1576,241 @@ test('#10 Semantic X-Ray AX Picker maps coordinates via viewport.getTransform() 
 
   aux.sandbox.dispatchWindowEvent('beforeunload');
   assert.equal(aux.timers.activeTimerCount(), 0);
+});
+
+test('P1-3/P1-4/P2-4 Hardening: first-action SSE cursor fallback, host context sync, paused SSE reconnect, async rec error dedup, X-Ray unlabeled + drag-pan, and res.json guards', async () => {
+  const winA = {
+    pid: 101,
+    windowId: 1001,
+    appName: 'Notes',
+    title: 'Draft',
+    bounds: { x: 100, y: 50, width: 1600, height: 800 },
+  };
+  const postedToParent = [];
+  const stateUrls = [];
+  const hostContextPosts = [];
+  let frameRequests = 0;
+
+  const fetchHandler = async (url, opts = {}) => {
+    if (url.startsWith('/api/settings')) {
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return { ok: true, settings: { language: 'en', pipVirtualCursor: true, autoFollow: true } };
+        },
+      };
+    }
+    if (url.startsWith('/api/state')) {
+      stateUrls.push(url);
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            ok: true,
+            status: 'ready',
+            windows: [winA],
+            displays: [],
+            sessions: [],
+            recommendedTarget: { pid: winA.pid, windowId: winA.windowId },
+            recording: { active: false, supported: true },
+            // Note: NO activeTarget yet (simulating first live action before pip SSE arrives!)
+            pip: { supported: true, visible: false, virtualCursorEnabled: true, activeTarget: null },
+          };
+        },
+      };
+    }
+    if (url === '/api/host/context') {
+      hostContextPosts.push(JSON.parse(opts.body || '{}'));
+      return { ok: true, status: 200, async json() { return { ok: true }; } };
+    }
+    if (url.startsWith('/api/window/elements')) {
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            ok: true,
+            pid: 101,
+            windowId: 1001,
+            windowBounds: winA.bounds,
+            elements: [
+              // Unlabeled control with element index & center coordinates
+              { role: 'AXTextField', name: '', index: 12, cx: 420, cy: 310, rx: 0.2, ry: 0.3, rw: 0.15, rh: 0.1 },
+            ],
+          };
+        },
+      };
+    }
+    if (url === '/api/pip/toggle') {
+      // Simulate non-JSON 502 gateway response where res.json() rejects
+      return {
+        ok: false,
+        status: 502,
+        async json() {
+          throw new SyntaxError('Unexpected token <');
+        },
+      };
+    }
+    if (url.startsWith('/api/frame')) {
+      frameRequests += 1;
+      return { ok: true, status: 304, headers: new Headers() };
+    }
+    return { ok: true, status: 200, async json() { return { ok: true }; } };
+  };
+
+  const aux = createSection3AppHarness({
+    mode: 'auxpane',
+    search: '?conversationId=conv-1',
+    withEventSource: true,
+    fetchHandler,
+    parentPostMessage: (msg) => postedToParent.push(msg),
+  });
+  await flushMicrotasks();
+  await flushMicrotasks();
+
+  // 1. P1-4: Aux Pane boot inside iframe posts agy-cu-request-host-context to parent
+  assert.deepEqual(postedToParent.map((m) => ({ ...m })), [{ type: 'agy-cu-request-host-context' }]);
+  assert.equal(aux.esInstances.length, 1);
+  assert.equal(aux.esInstances[0].url, '/api/events?token=admin-tok&conversationId=conv-1');
+
+  // 2. P1-4: Receiving agy-cu-host-context updates conversation scope, reconnects SSE, posts /api/host/context, and forces pollState
+  const pollsBeforeSwitch = stateUrls.length;
+  aux.sandbox.dispatchWindowEvent('message', {
+    source: aux.sandbox.parent,
+    data: { type: 'agy-cu-host-context', conversationId: 'conv-2' },
+  });
+  await flushMicrotasks();
+  await flushMicrotasks();
+  assert.deepEqual(hostContextPosts, [{ conversationId: 'conv-2' }]);
+  assert.equal(aux.esInstances.length, 2, 'SSE must reconnect with updated conversationId');
+  assert.equal(aux.esInstances[0].closed, true);
+  assert.equal(aux.esInstances[1].url, '/api/events?token=admin-tok&conversationId=conv-2');
+  assert.ok(stateUrls.length > pollsBeforeSwitch, 'pollState must trigger after host context switch');
+  assert.equal(stateUrls.at(-1), '/api/state?force=1&conversationId=conv-2');
+
+  const es = aux.esInstances[1];
+  es.emit('open');
+
+  // 3. P1-3: First live action SSE cursor arrives BEFORE state.agentTarget is populated
+  // Open inline preview by clicking winA row (state.agentTarget is still null!)
+  aux.doc.getElementById('window-list').querySelector('.window-row').click();
+  const stagePtr = aux.doc.getElementById('stage-cursor-layer').querySelector('.vcursor-pointer');
+
+  // Foreign PID cursor must still be ignored
+  es.emit('cursor', {
+    pid: 999,
+    windowId: 9999,
+    cursor: { seq: 1, nx: 0.1, ny: 0.1, action: 'click', sourceWidth: 1600, sourceHeight: 800, ts: aux.timers.now() },
+  });
+  assert.equal(stagePtr.classList.contains('visible'), false, 'foreign cursor must stay hidden when agentTarget is null');
+
+  // Matching selected window cursor MUST render immediately without waiting for pip/state poll!
+  es.emit('cursor', {
+    pid: 101,
+    windowId: 1001,
+    cursor: { seq: 2, nx: 0.5, ny: 0.5, action: 'click', sourceWidth: 1600, sourceHeight: 800, ts: aux.timers.now() },
+  });
+  assert.equal(stagePtr.classList.contains('visible'), true, 'first-action cursor matching selected window must render immediately');
+
+  // 4. P2-4: Async SSE recording error surfaces .toast.error and deduplicates identical repeats
+  const toast = aux.doc.getElementById('toast');
+  es.emit('recording', { active: false, startedAt: 5000, error: 'SCSTREAM_FAILED' });
+  assert.equal(toast.classList.contains('hidden'), false);
+  assert.equal(toast.classList.contains('error'), true);
+  assert.match(toast.textContent, /SCSTREAM_FAILED/);
+
+  // Hide toast and re-emit identical error -> deduplicated!
+  toast.classList.add('hidden');
+  toast.classList.remove('error');
+  es.emit('recording', { active: false, startedAt: 5000, error: 'SCSTREAM_FAILED' });
+  assert.equal(toast.classList.contains('hidden'), true, 'identical async recording error must be deduplicated');
+
+  // New error surfaces again
+  es.emit('recording', { active: false, startedAt: 6000, error: 'DISK_FULL' });
+  assert.equal(toast.classList.contains('hidden'), false);
+  assert.equal(toast.classList.contains('error'), true);
+  assert.match(toast.textContent, /DISK_FULL/);
+
+  // 5. P2-4: visibilitychange while paused STILL reconnects SSE, without resuming frame polling
+  aux.doc.getElementById('btn-pause').click();
+  aux.doc.hidden = true;
+  es.emit('error');
+  assert.equal(es.closed, true);
+  const esCountWhileHidden = aux.esInstances.length;
+  const framesBeforeWake = frameRequests;
+  aux.doc.hidden = false;
+  aux.doc.dispatchEvent('visibilitychange');
+  assert.equal(aux.esInstances.length, esCountWhileHidden + 1, 'SSE must reconnect on visibilitychange even while paused');
+  await aux.timers.advance(200);
+  assert.equal(frameRequests, framesBeforeWake, 'frame polling must remain paused after visibilitychange');
+
+  // 6. P2-4: X-Ray unlabeled fallback prompt + drag-pan vs clean click (< 5px) disambiguation
+  aux.lbViewport._rect = { left: 0, top: 0, width: 400, height: 300 };
+  aux.stageWrap.click(); // open lightbox
+  aux.doc.getElementById('lb-zoom-in').click(); // zoom > 100%
+  aux.doc.getElementById('lb-xray-toggle').click();
+  await flushMicrotasks();
+  await flushMicrotasks();
+
+  const xrayBox = aux.doc.getElementById('lb-xray-layer').querySelector('.xray-box');
+  assert.ok(xrayBox);
+
+  // Dragging over .xray-box: pointerdown MUST NOT stopPropagation, and >=5px move suppresses click-to-copy
+  const pdDrag = xrayBox.dispatchEvent('pointerdown', { button: 0, clientX: 100, clientY: 100, pointerId: 1 });
+  assert.equal(pdDrag.stopped, false, 'pointerdown on .xray-box must not call stopPropagation so drag-pan works');
+  aux.lbViewport.dispatchEvent('pointermove', { button: 0, clientX: 118, clientY: 100, pointerId: 1 });
+  aux.lbViewport.dispatchEvent('pointerup', { button: 0, clientX: 118, clientY: 100, pointerId: 1 });
+  xrayBox.dispatchEvent('click', { clientX: 118, clientY: 100 });
+  await flushMicrotasks();
+  assert.equal(aux.copiedTexts.length, 0, 'drag >= 5px over X-Ray box must not trigger click-to-copy');
+
+  // Clean click (< 5px movement) at zoom > 1 copies directly on lbViewport pointerup (Chromium 136+ pointer-capture spec, even with NO box click event!)
+  xrayBox.dispatchEvent('pointerdown', { button: 0, clientX: 100, clientY: 100, pointerId: 2 });
+  aux.lbViewport.dispatchEvent('pointermove', { button: 0, clientX: 102, clientY: 102, pointerId: 2 });
+  aux.lbViewport.dispatchEvent('pointerup', { button: 0, clientX: 102, clientY: 102, pointerId: 2 });
+  await flushMicrotasks();
+  assert.equal(aux.copiedTexts.length, 1, 'clean click at zoom > 1 must copy on lbViewport pointerup without needing box click');
+  assert.match(aux.copiedTexts[0], /Click AXTextField \[index=12\] at \(420, 310\)/);
+  assert.match(aux.copiedTexts[0], /pid=101, window_id=1001, role="AXTextField"/);
+  assert.doesNotMatch(aux.copiedTexts[0], /name=""/);
+
+  // Trailing synthetic/non-captured click right after pointerup must NOT double-copy
+  xrayBox.dispatchEvent('click', { clientX: 102, clientY: 102, detail: 1 });
+  await flushMicrotasks();
+  assert.equal(aux.copiedTexts.length, 1, 'trailing click after pointerup must not double-copy');
+
+  // Keyboard activation (detail === 0) on focused .xray-box still copies cleanly
+  xrayBox.dispatchEvent('click', { detail: 0 });
+  await flushMicrotasks();
+  assert.equal(aux.copiedTexts.length, 2, 'keyboard activation (detail=0) must still copy');
+
+  // 7. P2-4: Unguarded res.json() non-JSON 502 error surfaces .toast.error cleanly
+  aux.doc.getElementById('btn-pip-toggle').click();
+  await flushMicrotasks();
+  await flushMicrotasks();
+  assert.equal(toast.classList.contains('error'), true);
+  assert.match(toast.textContent, /PiP error/);
+
+  aux.sandbox.dispatchWindowEvent('beforeunload');
+  assert.equal(aux.timers.activeTimerCount(), 0);
+
+  // 8. P1-3 in /viewer mode: first-action cursor renders immediately before agentTarget arrives
+  const viewer = createSection3AppHarness({
+    mode: 'viewer',
+    withEventSource: true,
+    fetchHandler,
+  });
+  await flushMicrotasks();
+  await flushMicrotasks();
+  const viewerPtr = viewer.doc.getElementById('lb-cursor-layer').querySelector('.vcursor-pointer');
+  viewer.esInstances[0].emit('cursor', {
+    pid: 101,
+    windowId: 1001,
+    cursor: { seq: 1, nx: 0.5, ny: 0.5, action: 'click', sourceWidth: 1600, sourceHeight: 800, ts: viewer.timers.now() },
+  });
+  assert.equal(viewerPtr.classList.contains('visible'), true, '/viewer must render first-action cursor before agentTarget arrives');
+  viewer.sandbox.dispatchWindowEvent('beforeunload');
+  assert.equal(viewer.timers.activeTimerCount(), 0);
 });

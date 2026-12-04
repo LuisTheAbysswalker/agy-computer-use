@@ -7,8 +7,12 @@ description: Operate native desktop applications in the background (or inside a 
 
 `agy-computer-use` is packaged directly on top of the open-source [`cua-driver` (`trycua/cua`)](https://github.com/trycua/cua) runtime and bundles two tightly integrated capabilities:
 
-1. **Lean Desktop MCP (`agy-computer-use_desktop`)**: Curated 33-tool desktop profile (strips 30 browser-conflicting, deprecated, and vanity cursor tools to cut 38% schema tokens; hot-reads `~/.gemini/antigravity/plugin_data/agy-computer-use/settings.json` and notifies the local Sidecar on GUI tool activity).
-2. **Auto-Popup Always-on-Top Floating PiP & Minimal Companion Pane**: On macOS, a native non-activating Codex-style floating PiP window automatically pops up when GUI tools run (`autoPip: true` by default in Settings), never steals focus, and auto-hides when idle. Users can also open the simplified right Aux Pane companion or the left-sidebar **Computer Use** full-width Settings & Diagnostics page.
+1. **Lean Desktop MCP (`agy-computer-use_desktop`)**: Curated tool profiles (`AGY_CU_TOOL_PROFILE`, hot-read from `~/.gemini/antigravity/plugin_data/agy-computer-use/settings.json` with per-tool overrides via `AGY_CU_EXTRA_TOOLS` / `AGY_CU_DISABLE_TOOLS`) that also notify the local Sidecar on GUI tool activity:
+   - `desktop` *(default, 33 tools)* — core desktop automation (-38% schema; strips browser-conflicting, deprecated, and cursor-knob tools).
+   - `desktop+browser` *(45 tools)* — `desktop` core + 12 real `cua-driver` browser tools (`page`, `get_browser_state`, `browser_*`) when driving browsers directly via `cua-driver`.
+   - `minimal` *(16 tools)* — ultra-lean core (-71% schema).
+   - `full` *(63 tools)* — all upstream `cua-driver` tools unchanged.
+2. **Auto-Popup Always-on-Top Floating PiP & Minimal Companion Pane**: On macOS, a native non-activating Codex-style floating PiP window automatically pops up when GUI tools run (`autoPip: true` by default in Settings), never steals focus, and auto-hides when idle (with Smart Rescue `#pip-focus`, native `NSMenu` window switcher, Resting Ghost Opacity, and 60fps window MP4 recording). Users can also open the right Aux Pane companion (Active Sessions, SSE audit timeline, X-Ray AX Picker) or the left-sidebar **Computer Use** Settings page (`cua-driver` Runtime Cockpit & Virtual Cursor Workshop).
 
 ## Opening the Live Preview Panel
 

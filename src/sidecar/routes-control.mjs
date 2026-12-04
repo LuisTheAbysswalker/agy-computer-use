@@ -138,6 +138,7 @@ export function createControlRouteHandler({
       const displayId = Number(data.display_id);
       if (Number.isInteger(displayId) && displayId > 0) ownedDisplayIds.add(displayId);
       discovery.invalidate();
+      onStateMutated?.('display_created');
       sendJson(res, 200, {
         ok: true,
         display: {
@@ -165,6 +166,7 @@ export function createControlRouteHandler({
       });
       ownedDisplayIds.delete(displayId);
       discovery.invalidate();
+      onStateMutated?.('display_removed');
       sendJson(res, 200, { ok: true, removedDisplayId: displayId });
       return;
     }
@@ -215,6 +217,7 @@ export function createControlRouteHandler({
       });
       discovery.invalidate();
       capture.clearCache();
+      onStateMutated?.('window_moved_to_display');
       sendJson(res, 200, {
         ok: true,
         frame,
@@ -252,6 +255,7 @@ export function createControlRouteHandler({
       }
       discovery.invalidate();
       capture.clearCache();
+      onStateMutated?.('window_moved_to_main');
       sendJson(res, 200, {
         ok: true,
         frame,
@@ -277,6 +281,7 @@ export function createControlRouteHandler({
       }
       const frontRes = await bridge.callTool('bring_to_front', args);
       discovery.invalidate();
+      onStateMutated?.('window_brought_to_front');
       sendJson(res, 200, { ok: true, result: extractStructuredContent(frontRes) });
       return;
     }
@@ -314,6 +319,7 @@ export function createControlRouteHandler({
       } finally {
         discovery.invalidate();
         capture.clearCache();
+        onStateMutated?.('sessions_revoked');
       }
       sendJson(res, 200, { ok: true, ...result });
       return;
@@ -331,6 +337,7 @@ export function createControlRouteHandler({
       } finally {
         discovery.invalidate();
         capture.clearCache();
+        onStateMutated?.('session_revoked');
       }
       sendJson(res, 200, {
         ok: true,
@@ -398,6 +405,7 @@ export function createControlRouteHandler({
           updateCoordinator.clearIdleHotUpdateTimer();
         }
       }
+      onStateMutated?.('settings_updated');
       sendJson(res, 200, { ok: true, settings: next, pip: getPipStatus() });
       return;
     }
@@ -411,8 +419,15 @@ export function createControlRouteHandler({
         await hostInjector.setEnabled(next.leftSidebarEntry);
       }
       pipManager?.syncConfig?.();
+      if (pipManager?.getStatus?.().visible) {
+        await pipManager.show({ manual: false });
+      }
       updateCoordinator.clearIdleHotUpdateTimer();
       discovery.invalidate();
+      capture.clearCache();
+      clearToolsCatalogCache();
+      invalidateDriverStatusCache?.();
+      onStateMutated?.('settings_reset');
       sendJson(res, 200, { ok: true, settings: next, pip: getPipStatus() });
       return;
     }

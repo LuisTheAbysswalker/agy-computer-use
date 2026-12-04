@@ -6,6 +6,7 @@ import { execFile } from 'node:child_process';
 import {
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -39,9 +40,119 @@ const ALLOWED_GITHUB_HOSTS = new Set([
 const PRESERVE_LOCAL_FILES = new Set([
   '.git',
   'node_modules',
+  '.agents',
   '.agy-market-receipt.json',
   '.agy-install.json',
 ]);
+
+async function readBoundedResponseBuffer(res, maxBytes) {
+  const contentLenHeader = res.headers?.get?.('content-length');
+  if (contentLenHeader !== null && contentLenHeader !== undefined && contentLenHeader !== '') {
+    const declared = Number(contentLenHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      try {
+        await res.body?.cancel?.();
+      } catch {
+        // Ignore stream cancellation errors.
+      }
+      throw new Error(`Invalid update archive size (${declared} bytes exceeds ${maxBytes} limit)`);
+    }
+  }
+
+  if (res.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          try {
+            await reader.cancel();
+          } catch {
+            // Ignore stream cancellation errors.
+          }
+          throw new Error(`Invalid update archive size (${total} bytes exceeds ${maxBytes} limit)`);
+        }
+        chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+      }
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {
+        // Ignore lock release errors.
+      }
+    }
+    return Buffer.concat(chunks, total);
+  }
+
+  if (res.body && typeof res.body[Symbol.asyncIterator] === 'function') {
+    const chunks = [];
+    let total = 0;
+    for await (const chunk of res.body) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
+      if (total > maxBytes) {
+        throw new Error(`Invalid update archive size (${total} bytes exceeds ${maxBytes} limit)`);
+      }
+      chunks.push(buf);
+    }
+    return Buffer.concat(chunks, total);
+  }
+
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (buf.length > maxBytes) {
+    throw new Error(`Invalid update archive size (${buf.length} bytes exceeds ${maxBytes} limit)`);
+  }
+  return buf;
+}
+
+function syncExtractedTree(srcDir, destDir, isRoot = false) {
+  mkdirSync(destDir, { recursive: true });
+  for (const entry of readdirSync(srcDir, { withFileTypes: true })) {
+    if (isRoot && PRESERVE_LOCAL_FILES.has(entry.name)) continue;
+    const srcPath = join(srcDir, entry.name);
+    const destPath = join(destDir, entry.name);
+    if (entry.isDirectory()) {
+      if (existsSync(destPath) && !lstatSync(destPath).isDirectory()) {
+        rmSync(destPath, { recursive: true, force: true });
+      }
+      syncExtractedTree(srcPath, destPath, false);
+    } else {
+      if (existsSync(destPath) && lstatSync(destPath).isDirectory()) {
+        rmSync(destPath, { recursive: true, force: true });
+      }
+      cpSync(srcPath, destPath, { force: true });
+    }
+  }
+}
+
+function pruneObsoleteEntries(destDir, srcDir, isRoot = false) {
+  const srcNames = new Set(readdirSync(srcDir));
+  for (const entry of readdirSync(destDir, { withFileTypes: true })) {
+    if (isRoot && PRESERVE_LOCAL_FILES.has(entry.name)) continue;
+    const destPath = join(destDir, entry.name);
+    const srcPath = join(srcDir, entry.name);
+    if (!srcNames.has(entry.name)) {
+      rmSync(destPath, { recursive: true, force: true });
+      continue;
+    }
+    if (entry.isDirectory()) {
+      let srcStat;
+      try {
+        srcStat = lstatSync(srcPath);
+      } catch {
+        continue;
+      }
+      if (srcStat.isDirectory()) {
+        pruneObsoleteEntries(destPath, srcPath, false);
+      }
+    }
+  }
+}
 
 export function parseSemver(raw) {
   const clean = String(raw || '').trim().replace(/^v/i, '');
@@ -127,11 +238,16 @@ async function inspectGitState(realRoot, runCmd) {
 export function createPluginUpdater({
   repoRoot = DEFAULT_REPO_ROOT,
   branch = DEFAULT_BRANCH,
+  maxTarballBytes = MAX_TARBALL_BYTES,
   fetchFn = globalThis.fetch,
   execFileFn = null,
   execFileSyncFn = null,
   nowFn = () => Date.now(),
 } = {}) {
+  const safeMaxTarballBytes =
+    Number.isFinite(Number(maxTarballBytes)) && Number(maxTarballBytes) > 0
+      ? Number(maxTarballBytes)
+      : MAX_TARBALL_BYTES;
   let cachedCheck = null;
   let updateInFlight = false;
 
@@ -248,9 +364,9 @@ export function createPluginUpdater({
     if (!res.ok) {
       throw new Error(`Failed to download update archive (HTTP ${res.status})`);
     }
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length === 0 || buf.length > MAX_TARBALL_BYTES) {
-      throw new Error(`Invalid update archive size (${buf.length} bytes)`);
+    const buf = await readBoundedResponseBuffer(res, safeMaxTarballBytes);
+    if (buf.length === 0) {
+      throw new Error('Invalid update archive size (0 bytes)');
     }
 
     const stageDir = mkdtempSync(join(tmpdir(), 'agy-cu-update-'));
@@ -282,12 +398,8 @@ export function createPluginUpdater({
         throw new Error('Downloaded archive failed plugin identity verification');
       }
 
-      for (const entry of readdirSync(extractedRoot, { withFileTypes: true })) {
-        if (PRESERVE_LOCAL_FILES.has(entry.name)) continue;
-        const src = join(extractedRoot, entry.name);
-        const dest = join(realRoot, entry.name);
-        cpSync(src, dest, { recursive: true, force: true });
-      }
+      syncExtractedTree(extractedRoot, realRoot, true);
+      pruneObsoleteEntries(realRoot, extractedRoot, true);
 
       // Keep optional AGY Market receipt version in sync when present.
       const receiptPath = join(realRoot, '.agy-market-receipt.json');
@@ -343,6 +455,13 @@ export function createPluginUpdater({
             'Local plugin directory has uncommitted changes; commit or stash them before auto-updating',
           );
           err.code = 'DIRTY_WORKTREE';
+          throw err;
+        }
+        if (!check.localBranch || check.localBranch !== branch) {
+          const err = new Error(
+            `Local git checkout is on branch "${check.localBranch || 'detached'}" instead of "${branch}"; refusing automatic git update`,
+          );
+          err.code = 'BRANCH_MISMATCH';
           throw err;
         }
         await runCmd('git', ['fetch', 'origin', branch], {

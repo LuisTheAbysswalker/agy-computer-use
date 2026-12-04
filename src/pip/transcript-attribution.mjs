@@ -169,12 +169,16 @@ function extractMcpToolCalls(entry) {
   return calls;
 }
 
-function extractArgIdentifiers(toolArgs) {
+function extractArgIdentifiers(toolArgs, toolName = '') {
   const session = typeof toolArgs?.session === 'string' ? toolArgs.session.trim() : '';
   let pid = Number(toolArgs?.pid);
   let windowId = Number(toolArgs?.window_id ?? toolArgs?.windowId);
   let app = String(
-    toolArgs?.bundle_id || toolArgs?.app || toolArgs?.name || toolArgs?.app_name || '',
+    toolArgs?.bundle_id ||
+      toolArgs?.app ||
+      toolArgs?.app_name ||
+      (toolName === 'launch_app' ? toolArgs?.name : '') ||
+      '',
   ).trim();
 
   pid = Number.isInteger(pid) && pid > 0 ? pid : null;
@@ -183,7 +187,18 @@ function extractArgIdentifiers(toolArgs) {
   // For batched `run_steps`, inspect nested observe/step targets if top-level omitted them.
   if ((!pid || !windowId || !app) && Array.isArray(toolArgs?.steps)) {
     for (const step of toolArgs.steps) {
-      const src = step?.args || step?.arguments || step;
+      if (!step || typeof step !== 'object') continue;
+      let stepTool = String(step.tool || step.action || '').trim();
+      let src = step.args || step.arguments || step;
+      if (!stepTool) {
+        const objEntries = Object.entries(step).filter(
+          ([, v]) => v && typeof v === 'object' && !Array.isArray(v),
+        );
+        if (objEntries.length === 1) {
+          stepTool = objEntries[0][0];
+          src = objEntries[0][1];
+        }
+      }
       if (!src || typeof src !== 'object') continue;
       if (!pid) {
         const p = Number(src.pid);
@@ -194,7 +209,13 @@ function extractArgIdentifiers(toolArgs) {
         if (Number.isInteger(w) && w > 0) windowId = w;
       }
       if (!app) {
-        const a = String(src.bundle_id || src.app || src.name || src.app_name || '').trim();
+        const a = String(
+          src.bundle_id ||
+            src.app ||
+            src.app_name ||
+            (stepTool === 'launch_app' ? src.name : '') ||
+            '',
+        ).trim();
         if (a) app = a;
       }
     }
@@ -233,7 +254,7 @@ function appsCompatible(appA, appB) {
 
 function scoreToolCallMatch(call, query, ageMs) {
   const sameTool = !query.tool || call.toolName === query.tool;
-  const arg = extractArgIdentifiers(call.toolArgs);
+  const arg = extractArgIdentifiers(call.toolArgs, call.toolName);
 
   // Hard disqualifiers prevent false attribution across sibling conversations.
   if (query.session && arg.session && query.session !== arg.session) return -1;

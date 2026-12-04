@@ -42,6 +42,10 @@ export function createUpdateCoordinator({
     if (!isSameMajorVersion(latestUpdateNotice.currentVersion || PLUGIN_VERSION, targetVer)) return false;
     if (pipManager) {
       if (typeof pipManager.hasActiveRuns === 'function' && pipManager.hasActiveRuns()) return false;
+      if (typeof pipManager.getRecordingStatus === 'function') {
+        const recSt = pipManager.getRecordingStatus();
+        if (recSt && (recSt.active || recSt.starting || recSt.stopping)) return false;
+      }
       const pipSt = pipManager.getStatus();
       if (pipSt.visible || pipSt.expanded || pipSt.inflightCount > 0) return false;
       if (pipSt.lastActivityAt && Date.now() - pipSt.lastActivityAt < idleHotUpdateGraceMs) return false;

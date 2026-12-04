@@ -1,6 +1,7 @@
 // Authenticated Server-Sent Events (SSE) broadcast hub for real-time Sidecar updates (`src/sidecar/events.mjs`).
 
 export const MAX_SSE_CLIENTS = 24;
+export const RESERVED_ADMIN_SSE_SLOTS = 4;
 export const SSE_HEARTBEAT_MS = 15_000;
 
 const SAFE_EVENT_RE = /^[a-z][a-z0-9_-]{0,47}$/i;
@@ -41,9 +42,25 @@ function writeSseChunk(res, chunk) {
 
 export function createEventHub({
   maxClients = MAX_SSE_CLIENTS,
+  adminReservedSlots = null,
   heartbeatMs = SSE_HEARTBEAT_MS,
   getDefaultConversationId = null,
 } = {}) {
+  const safeMaxClients =
+    Number.isInteger(Number(maxClients)) && Number(maxClients) > 0
+      ? Number(maxClients)
+      : MAX_SSE_CLIENTS;
+  const reservedAdmin =
+    adminReservedSlots !== null &&
+    adminReservedSlots !== undefined &&
+    Number.isInteger(Number(adminReservedSlots)) &&
+    Number(adminReservedSlots) >= 0
+      ? Math.min(safeMaxClients, Number(adminReservedSlots))
+      : safeMaxClients > RESERVED_ADMIN_SSE_SLOTS
+        ? RESERVED_ADMIN_SSE_SLOTS
+        : Math.floor(safeMaxClients / 2);
+  const maxViewerClients = Math.max(0, safeMaxClients - reservedAdmin);
+
   const clients = new Set();
   let heartbeatTimer = null;
   let eventSeq = 0;
@@ -80,14 +97,30 @@ export function createEventHub({
     heartbeatTimer.unref?.();
   }
 
-  function attach(req, res, { conversationId = '', initialPayload = null } = {}) {
-    if (closed || clients.size >= maxClients) {
+  function attach(req, res, { conversationId = '', isAdmin = true, initialPayload = null } = {}) {
+    if (closed || clients.size >= safeMaxClients) {
       return {
         accepted: false,
         status: 503,
         code: 'TOO_MANY_STREAMS',
         error: 'Too many active SSE streams',
       };
+    }
+
+    const adminClient = Boolean(isAdmin);
+    if (!adminClient) {
+      let viewerCount = 0;
+      for (const c of clients) {
+        if (!c.isAdmin) viewerCount += 1;
+      }
+      if (viewerCount >= maxViewerClients) {
+        return {
+          accepted: false,
+          status: 503,
+          code: 'TOO_MANY_STREAMS',
+          error: 'Too many active viewer SSE streams',
+        };
+      }
     }
 
     const cleanConvId = String(conversationId || '').trim().slice(0, 128);
@@ -107,6 +140,7 @@ export function createEventHub({
       req,
       res,
       conversationId: cleanConvId,
+      isAdmin: adminClient,
       closed: false,
     };
     clients.add(client);
@@ -145,39 +179,51 @@ export function createEventHub({
     return { accepted: true };
   }
 
-  function broadcast(eventType, payloadOrFn = {}, { conversationId = '' } = {}) {
+  function broadcast(eventType, payloadOrFn = {}, { conversationId = '', adminOnly = false } = {}) {
     if (closed || clients.size === 0) return 0;
     const type = String(eventType || '').trim();
     if (!SAFE_EVENT_RE.test(type)) return 0;
 
     const targetConvId = String(conversationId || '').trim();
     const isDynamic = typeof payloadOrFn === 'function';
+    const restrictToAdmin = Boolean(adminOnly) || type === 'activity';
     const defaultConvId =
       typeof getDefaultConversationId === 'function' ? String(getDefaultConversationId() || '').trim() : '';
 
-    let staticFrame = '';
+    let staticAdminFrame = '';
+    let staticViewerFrame = '';
     if (!isDynamic) {
       const safePayload = scrubSensitivePayload(payloadOrFn ?? {});
-      staticFrame = `id: ${++eventSeq}\nevent: ${type}\ndata: ${JSON.stringify(safePayload)}\n\n`;
+      staticAdminFrame = `id: ${++eventSeq}\nevent: ${type}\ndata: ${JSON.stringify(safePayload)}\n\n`;
+      if (type === 'recording') {
+        const viewerRec = { active: Boolean(payloadOrFn?.active) };
+        staticViewerFrame = `id: ${++eventSeq}\nevent: ${type}\ndata: ${JSON.stringify(viewerRec)}\n\n`;
+      } else {
+        staticViewerFrame = staticAdminFrame;
+      }
     }
 
     let delivered = 0;
     for (const client of [...clients]) {
+      if (restrictToAdmin && !client.isAdmin) continue;
       const effectiveClientConv = client.conversationId || defaultConvId;
       if (targetConvId && effectiveClientConv && targetConvId !== effectiveClientConv) {
         continue;
       }
-      let frame = staticFrame;
+      let frame = client.isAdmin ? staticAdminFrame : staticViewerFrame;
       if (isDynamic) {
         let clientPayload;
         try {
-          clientPayload = payloadOrFn({ conversationId: client.conversationId });
+          clientPayload = payloadOrFn({ conversationId: client.conversationId, isAdmin: client.isAdmin });
         } catch {
           continue;
         }
         if (clientPayload === null || clientPayload === undefined) continue;
-        const safePayload = scrubSensitivePayload(clientPayload);
-        frame = `id: ${++eventSeq}\nevent: ${type}\ndata: ${JSON.stringify(safePayload)}\n\n`;
+        const shaped =
+          type === 'recording' && !client.isAdmin
+            ? { active: Boolean(clientPayload?.active) }
+            : scrubSensitivePayload(clientPayload);
+        frame = `id: ${++eventSeq}\nevent: ${type}\ndata: ${JSON.stringify(shaped)}\n\n`;
       }
       if (writeSseChunk(client.res, frame)) {
         delivered += 1;

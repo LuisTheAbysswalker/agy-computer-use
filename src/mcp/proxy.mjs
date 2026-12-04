@@ -238,7 +238,7 @@ export function createMcpFilterProxy({
     }
   }
 
-  function extractResultTarget(result) {
+  function extractResultTarget(result, toolName = '') {
     let sc = result?.structuredContent;
     if (!sc && Array.isArray(result?.content)) {
       for (const item of result.content) {
@@ -270,12 +270,12 @@ export function createMcpFilterProxy({
     const pid = Number.isInteger(rawPid) && rawPid > 0 ? rawPid : null;
     const windowId = Number.isInteger(rawWid) && rawWid > 0 ? rawWid : null;
     const app = String(
-      sc.windows?.[0]?.app_name ??
-        sc.window?.app_name ??
-        sc.app_name ??
-        sc.name ??
-        sc.app ??
-        sc.bundle_id ??
+      sc.windows?.[0]?.app_name ||
+        sc.window?.app_name ||
+        sc.app_name ||
+        sc.app ||
+        sc.bundle_id ||
+        (toolName === 'launch_app' ? sc.name : '') ||
         '',
     ).trim();
     const snapshotId = String(
@@ -611,13 +611,19 @@ export function createMcpFilterProxy({
         ) {
           const session = typeof meta.toolArgs?.session === 'string' ? meta.toolArgs.session : '';
           const convId = meta.reqActivity?.conversationId || '';
-          const hit = !msg.result.isError ? extractResultTarget(msg.result) : null;
+          const hit = !msg.result.isError ? extractResultTarget(msg.result, meta.toolName) : null;
           const mergedPid = hit?.pid || meta.reqActivity?.pid || null;
           const mergedWid = hit?.windowId || meta.reqActivity?.windowId || null;
           const mergedApp =
             hit?.app ||
             meta.reqActivity?.app ||
-            String(meta.toolArgs?.app || meta.toolArgs?.name || meta.toolArgs?.bundle_id || '').trim();
+            String(
+              meta.toolArgs?.app ||
+                meta.toolArgs?.app_name ||
+                meta.toolArgs?.bundle_id ||
+                (meta.toolName === 'launch_app' ? meta.toolArgs?.name : '') ||
+                '',
+            ).trim();
           if (hit?.snapshotId && (mergedPid || mergedWid)) {
             rememberBounded(snapshotTargets, hit.snapshotId, {
               pid: mergedPid,

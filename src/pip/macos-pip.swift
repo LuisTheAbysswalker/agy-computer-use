@@ -306,6 +306,9 @@ final class WindowVideoRecorder: @unchecked Sendable {
     private let recorderQueue = DispatchQueue(label: "com.agy.pip.recorder", qos: .userInitiated)
     private let stateLock = NSLock()
     private var _isRecording: Bool = false
+    private var _isStarting: Bool = false
+    private var _isStopping: Bool = false
+    private var _recordedWindowId: CGWindowID = 0
     private var _inFlightFrames: Int = 0
     private let maxInFlightFrames: Int = 2
     private let writerFactory: PixelBufferWriterFactory = CompatAssetWriterFactory()
@@ -322,6 +325,7 @@ final class WindowVideoRecorder: @unchecked Sendable {
     private var frameCount: Int = 0
     private var sessionStarted: Bool = false
     private var isStopping: Bool = false
+    private var lastWrittenPixelBuffer: CVPixelBuffer? = nil
     private var pendingStopCompletions: [(([String: Any]) -> Void)] = []
     private lazy var ciContext: CIContext = CIContext(options: [.useSoftwareRenderer: false])
 
@@ -333,9 +337,28 @@ final class WindowVideoRecorder: @unchecked Sendable {
         return _isRecording
     }
 
-    private func setRecordingFlag(_ active: Bool) {
+    var isActive: Bool {
         stateLock.lock()
-        _isRecording = active
+        defer { stateLock.unlock() }
+        return _isRecording || _isStarting || _isStopping
+    }
+
+    var recordedWindowId: CGWindowID {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return (_isRecording || _isStarting || _isStopping) ? _recordedWindowId : 0
+    }
+
+    private func setStateFlags(recording: Bool, starting: Bool, stopping: Bool, windowId: CGWindowID? = nil) {
+        stateLock.lock()
+        _isRecording = recording
+        _isStarting = starting
+        _isStopping = stopping
+        if let wid = windowId {
+            _recordedWindowId = wid
+        } else if !recording && !starting && !stopping {
+            _recordedWindowId = 0
+        }
         stateLock.unlock()
     }
 
@@ -381,28 +404,38 @@ final class WindowVideoRecorder: @unchecked Sendable {
         frameCount = 0
         sessionStarted = false
         isStopping = false
+        lastWrittenPixelBuffer = nil
     }
 
-    func start(outputPath rawPath: String, fps: Int = 60) {
+    func start(
+        outputPath rawPath: String,
+        fps: Int = 60,
+        windowId: CGWindowID = 0,
+        seedPixelBuffer: CVPixelBuffer? = nil
+    ) {
         let cleanPath = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
         let clampedFps = max(1, min(60, fps))
+        var claimedStart = false
+        stateLock.lock()
+        if !_isRecording && !_isStarting && !_isStopping {
+            _isStarting = true
+            _recordedWindowId = windowId
+            claimedStart = true
+        }
+        stateLock.unlock()
+
         recorderQueue.async { [weak self] in
             guard let self = self else { return }
-            guard !cleanPath.isEmpty,
-                  cleanPath.hasPrefix("/"),
-                  cleanPath.lowercased().hasSuffix(".mp4") else {
-                self.notifyState(self.makeStateEvent(
-                    active: false,
-                    outputPath: cleanPath,
-                    startedAt: 0,
-                    durationMs: 0,
-                    frameCount: 0,
-                    bytes: 0,
-                    error: "invalid_output_path"
-                ))
+            self.stateLock.lock()
+            let stillStarting = self._isStarting
+            self.stateLock.unlock()
+            if claimedStart && !stillStarting {
                 return
             }
-            if self.isRecording || self.isStopping {
+            if !claimedStart || self.isRecording || self.isStopping {
+                if claimedStart {
+                    self.setStateFlags(recording: self.isRecording, starting: false, stopping: self.isStopping)
+                }
                 let elapsed = self.startedAtMs > 0 ? max(0, self.nowEpochMs() - self.startedAtMs) : 0
                 self.notifyState(self.makeStateEvent(
                     active: self.isRecording,
@@ -415,6 +448,21 @@ final class WindowVideoRecorder: @unchecked Sendable {
                 ))
                 return
             }
+            guard !cleanPath.isEmpty,
+                  cleanPath.hasPrefix("/"),
+                  cleanPath.lowercased().hasSuffix(".mp4") else {
+                self.setStateFlags(recording: false, starting: false, stopping: false, windowId: 0)
+                self.notifyState(self.makeStateEvent(
+                    active: false,
+                    outputPath: cleanPath,
+                    startedAt: 0,
+                    durationMs: 0,
+                    frameCount: 0,
+                    bytes: 0,
+                    error: "invalid_output_path"
+                ))
+                return
+            }
 
             let url = URL(fileURLWithPath: cleanPath)
             let parentDir = url.deletingLastPathComponent()
@@ -424,6 +472,7 @@ final class WindowVideoRecorder: @unchecked Sendable {
                     try FileManager.default.removeItem(at: url)
                 }
             } catch {
+                self.setStateFlags(recording: false, starting: false, stopping: false, windowId: 0)
                 self.notifyState(self.makeStateEvent(
                     active: false,
                     outputPath: cleanPath,
@@ -441,17 +490,58 @@ final class WindowVideoRecorder: @unchecked Sendable {
             self.outputPath = cleanPath
             self.targetFps = clampedFps
             self.startedAtMs = self.nowEpochMs()
-            self.setRecordingFlag(true)
+            self.setStateFlags(recording: true, starting: false, stopping: false, windowId: windowId)
+
+            // Seed frame 0 immediately when a recent captured frame is available so completely static
+            // windows (which only emit .idle frames afterwards) produce a valid playable MP4.
+            if let seed = seedPixelBuffer {
+                let seedPTS = CMClockGetTime(CMClockGetHostTimeClock())
+                self.processFrameOnQueue(pixelBuffer: seed, presentationTime: seedPTS)
+                if !self.isRecording {
+                    return
+                }
+            }
 
             self.notifyState(self.makeStateEvent(
                 active: true,
                 outputPath: cleanPath,
                 startedAt: self.startedAtMs,
                 durationMs: 0,
-                frameCount: 0,
+                frameCount: self.frameCount,
                 bytes: 0,
                 error: nil
             ))
+        }
+    }
+
+    func fail(error reason: String) {
+        let cleanReason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalReason = cleanReason.isEmpty ? "stream_error" : cleanReason
+        recorderQueue.async { [weak self] in
+            guard let self = self else { return }
+            if self.isStopping {
+                return
+            }
+            if !self.isRecording {
+                self.stateLock.lock()
+                let wasStarting = self._isStarting
+                self._isStarting = false
+                self._recordedWindowId = 0
+                self.stateLock.unlock()
+                if wasStarting {
+                    self.notifyState(self.makeStateEvent(
+                        active: false,
+                        outputPath: self.outputPath,
+                        startedAt: self.startedAtMs,
+                        durationMs: 0,
+                        frameCount: 0,
+                        bytes: 0,
+                        error: finalReason
+                    ))
+                }
+                return
+            }
+            self.failActiveRecordingOnQueue(reason: finalReason)
         }
     }
 
@@ -498,11 +588,14 @@ final class WindowVideoRecorder: @unchecked Sendable {
         let started = startedAtMs
         let frames = frameCount
         let elapsed = started > 0 ? max(0, nowEpochMs() - started) : 0
-        setRecordingFlag(false)
+        setStateFlags(recording: false, starting: false, stopping: false, windowId: 0)
         writerSession?.cancelWriting()
+        if frames == 0 && !path.isEmpty {
+            try? FileManager.default.removeItem(atPath: path)
+        }
         resetWriterStateOnQueue()
         startedAtMs = 0
-        notifyState(makeStateEvent(
+        let ev = makeStateEvent(
             active: false,
             outputPath: path,
             startedAt: started,
@@ -510,7 +603,13 @@ final class WindowVideoRecorder: @unchecked Sendable {
             frameCount: frames,
             bytes: 0,
             error: reason
-        ))
+        )
+        notifyState(ev)
+        let callbacks = pendingStopCompletions
+        pendingStopCompletions.removeAll()
+        for cb in callbacks {
+            cb(ev)
+        }
     }
 
     private func scalePixelBufferOnQueue(_ source: CVPixelBuffer, session: PixelBufferWriterSession) -> CVPixelBuffer? {
@@ -582,6 +681,9 @@ final class WindowVideoRecorder: @unchecked Sendable {
         if session.append(bufferToAppend, withPresentationTime: presentationTime) {
             lastFramePTS = presentationTime
             frameCount += 1
+            // Retain only the first written buffer so a 1-frame static recording can append a tail frame on stop
+            // without holding an extra IOSurface during normal multi-frame capture.
+            lastWrittenPixelBuffer = (frameCount == 1) ? bufferToAppend : nil
         } else if session.writerStatus == .failed {
             failActiveRecordingOnQueue(reason: session.writerError?.localizedDescription ?? "append_failed")
         }
@@ -590,24 +692,56 @@ final class WindowVideoRecorder: @unchecked Sendable {
     func stop(emitIfIdle: Bool = true, completion: (([String: Any]) -> Void)? = nil) {
         recorderQueue.async { [weak self] in
             guard let self = self else { return }
-            self.stopOnQueue(emitIfIdle: emitIfIdle, completion: completion)
+            self.stopOnQueue(emitIfIdle: emitIfIdle, notifyCallback: true, completion: completion)
         }
     }
 
-    func stopSync(timeout: TimeInterval = 2.5) {
+    private final class SyncStopWaitState: @unchecked Sendable {
+        private let lock = NSLock()
+        private var timedOut: Bool = false
+        private var event: [String: Any]? = nil
+
+        func complete(with ev: [String: Any]) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            event = ev
+            return timedOut
+        }
+
+        func markTimedOutAndTakeEvent() -> [String: Any]? {
+            lock.lock()
+            defer { lock.unlock() }
+            timedOut = true
+            return event
+        }
+    }
+
+    @discardableResult
+    func stopSync(timeout: TimeInterval = 2.5, notifyCallback: Bool = true) -> (event: [String: Any]?, alreadyNotified: Bool) {
         let sem = DispatchSemaphore(value: 0)
+        let waitState = SyncStopWaitState()
         var shouldWait = false
+        var wasAlreadyStopping = false
         recorderQueue.sync {
-            if self.isRecording || self.isStopping {
+            if self.isActive {
                 shouldWait = true
-                self.stopOnQueue(emitIfIdle: false) { _ in
+                let alreadyStopping = self.isStopping
+                wasAlreadyStopping = alreadyStopping
+                self.stopOnQueue(emitIfIdle: false, notifyCallback: notifyCallback) { [weak self] ev in
+                    let callerTimedOut = waitState.complete(with: ev)
+                    if callerTimedOut && !notifyCallback && !alreadyStopping {
+                        self?.notifyState(ev)
+                    }
                     sem.signal()
                 }
             }
         }
-        if shouldWait {
-            _ = sem.wait(timeout: .now() + timeout)
+        guard shouldWait else {
+            return (nil, false)
         }
+        _ = sem.wait(timeout: .now() + timeout)
+        let capturedEvent = waitState.markTimedOutAndTakeEvent()
+        return (capturedEvent, wasAlreadyStopping)
     }
 
     private func computeDurationMs(first: CMTime, last: CMTime, startedAt: Int64) -> Int64 {
@@ -632,8 +766,9 @@ final class WindowVideoRecorder: @unchecked Sendable {
         return num.int64Value
     }
 
-    private func stopOnQueue(emitIfIdle: Bool, completion: (([String: Any]) -> Void)?) {
+    private func stopOnQueue(emitIfIdle: Bool, notifyCallback: Bool, completion: (([String: Any]) -> Void)?) {
         if !isRecording && !isStopping {
+            setStateFlags(recording: false, starting: false, stopping: false, windowId: 0)
             let idleEvent = makeStateEvent(
                 active: false,
                 outputPath: outputPath,
@@ -643,7 +778,7 @@ final class WindowVideoRecorder: @unchecked Sendable {
                 bytes: 0,
                 error: nil
             )
-            if emitIfIdle {
+            if emitIfIdle && notifyCallback {
                 notifyState(idleEvent)
             }
             completion?(idleEvent)
@@ -656,8 +791,25 @@ final class WindowVideoRecorder: @unchecked Sendable {
             return
         }
 
+        // Static-window single-frame tail: duplicate frame 0 at current host clock (minimum +0.25s offset)
+        // so QuickTime/AVPlayer plays single-frame static recordings cleanly with durationMs > 0.
+        if let activeSession = writerSession,
+           frameCount == 1,
+           activeSession.writerStatus == .writing,
+           let tailBuffer = lastWrittenPixelBuffer,
+           lastFramePTS.isValid {
+            let nowPTS = CMClockGetTime(CMClockGetHostTimeClock())
+            let minTailPTS = CMTimeAdd(lastFramePTS, CMTime(seconds: 0.25, preferredTimescale: 600))
+            let tailPTS = CMTimeCompare(nowPTS, minTailPTS) >= 0 ? nowPTS : minTailPTS
+            if activeSession.isReadyForMoreMediaData,
+               activeSession.append(tailBuffer, withPresentationTime: tailPTS) {
+                lastFramePTS = tailPTS
+                frameCount += 1
+            }
+        }
+
         isStopping = true
-        setRecordingFlag(false)
+        setStateFlags(recording: false, starting: false, stopping: true)
         if let completion = completion {
             pendingStopCompletions.append(completion)
         }
@@ -678,18 +830,7 @@ final class WindowVideoRecorder: @unchecked Sendable {
         frameCount = 0
         sessionStarted = false
         startedAtMs = 0
-
-        let flushCompletions: ([String: Any]) -> Void = { [weak self] ev in
-            guard let self = self else { return }
-            self.recorderQueue.async {
-                self.isStopping = false
-                let callbacks = self.pendingStopCompletions
-                self.pendingStopCompletions.removeAll()
-                for cb in callbacks {
-                    cb(ev)
-                }
-            }
-        }
+        lastWrittenPixelBuffer = nil
 
         guard let activeSession = capturedSession,
               capturedFrames > 0,
@@ -707,8 +848,11 @@ final class WindowVideoRecorder: @unchecked Sendable {
                 bytes: 0,
                 error: capturedFrames == 0 ? "no_frames_captured" : (capturedSession?.writerError?.localizedDescription ?? "writer_not_writing")
             )
-            notifyState(ev)
             isStopping = false
+            setStateFlags(recording: false, starting: false, stopping: false, windowId: 0)
+            if notifyCallback {
+                notifyState(ev)
+            }
             let callbacks = pendingStopCompletions
             pendingStopCompletions.removeAll()
             for cb in callbacks {
@@ -734,8 +878,18 @@ final class WindowVideoRecorder: @unchecked Sendable {
                 bytes: bytes,
                 error: errStr
             )
-            self.notifyState(ev)
-            flushCompletions(ev)
+            self.recorderQueue.async {
+                self.isStopping = false
+                self.setStateFlags(recording: false, starting: false, stopping: false, windowId: 0)
+                if notifyCallback {
+                    self.notifyState(ev)
+                }
+                let callbacks = self.pendingStopCompletions
+                self.pendingStopCompletions.removeAll()
+                for cb in callbacks {
+                    cb(ev)
+                }
+            }
         }
     }
 }
@@ -765,6 +919,8 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
     private var paused: Bool = false
     private var deliveredFirstFrame: Bool = false
     private var streamEpoch: Int = 0
+    private var lastCapturedPixelBuffer: CVPixelBuffer? = nil
+    private var lastCapturedWindowId: CGWindowID = 0
     private var lastLowPowerCheckAt: TimeInterval = 0
     private var lastResizeReconfigAt: TimeInterval = 0
     private var lastWindowFrameCheckAt: TimeInterval = 0
@@ -775,6 +931,7 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
 
     var onStateChange: ((Bool, Int, Bool) -> Void)?
     var onSourceSizeChange: ((CGSize) -> Void)?
+    var onStreamError: ((String) -> Void)?
 
     init(targetLayer: CALayer) {
         self.targetLayer = targetLayer
@@ -789,6 +946,26 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
         stateLock.lock()
         paused = next
         stateLock.unlock()
+    }
+
+    func latestCapturedPixelBuffer(for windowId: CGWindowID) -> CVPixelBuffer? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        guard windowId > 0, lastCapturedWindowId == windowId, activeWindowId == windowId else {
+            return nil
+        }
+        return lastCapturedPixelBuffer
+    }
+
+    func isStreamingOrStarting(windowId: CGWindowID) -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return windowId > 0 && activeWindowId == windowId && (stream != nil || isStarting)
+    }
+
+    private func clearCapturedFrameLocked() {
+        lastCapturedPixelBuffer = nil
+        lastCapturedWindowId = 0
     }
 
     private func readSnapshot() -> (paused: Bool, deliveredFirstFrame: Bool, epoch: Int, fps: Int) {
@@ -812,7 +989,7 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
         cfg.width = width
         cfg.height = height
         cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(1, fps)))
-        cfg.queueDepth = 3
+        cfg.queueDepth = 6
         cfg.showsCursor = false
         cfg.pixelFormat = kCVPixelFormatType_32BGRA
         cfg.scalesToFit = true
@@ -952,8 +1129,9 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
         wantVirtualCursor = includeVirtualCursor
         compositingNativeCursor = false
         deliveredFirstFrame = false
-        stateLock.unlock()
         isStarting = true
+        clearCapturedFrameLocked()
+        stateLock.unlock()
         lastLowPowerCheckAt = ProcessInfo.processInfo.systemUptime
         lastResizeReconfigAt = 0
         lastWindowFrameCheckAt = 0
@@ -962,11 +1140,20 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
             guard let self = self else { return }
             DispatchQueue.main.async { [weak self] in
                 guard let self = self, myEpoch == self.readSnapshot().epoch else { return }
+                self.stateLock.lock()
                 self.isStarting = false
+                self.stateLock.unlock()
                 guard error == nil,
                       let shareable = content,
                       let win = shareable.windows.first(where: { $0.windowID == windowId }) else {
+                    self.stateLock.lock()
                     self.activeWindowId = 0
+                    self.clearCapturedFrameLocked()
+                    self.stateLock.unlock()
+                    let errReason = error != nil
+                        ? "stream_content_failed: \(error!.localizedDescription)"
+                        : "target_window_not_found"
+                    self.onStreamError?(errReason)
                     self.onStateChange?(false, 0, false)
                     return
                 }
@@ -1013,19 +1200,26 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
                 do {
                     try nextStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: self.outputQueue)
                 } catch {
+                    self.stateLock.lock()
                     self.activeWindowId = 0
+                    self.clearCapturedFrameLocked()
+                    self.stateLock.unlock()
                     self.compositingNativeCursor = false
+                    self.onStreamError?("stream_output_failed: \(error.localizedDescription)")
                     self.onStateChange?(false, 0, false)
                     return
                 }
 
+                self.stateLock.lock()
                 self.stream = nextStream
+                self.stateLock.unlock()
                 nextStream.startCapture { [weak self] startErr in
                     guard let self = self else { return }
-                    if startErr != nil {
+                    if let startErr = startErr {
                         DispatchQueue.main.async {
                             guard myEpoch == self.readSnapshot().epoch else { return }
-                            self.stop()
+                            self.onStreamError?("stream_start_failed: \(startErr.localizedDescription)")
+                            self.stopInternal(notifyFallback: true)
                         }
                     }
                 }
@@ -1045,15 +1239,16 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
         streamEpoch += 1
         let wasActive = deliveredFirstFrame
         deliveredFirstFrame = false
-        stateLock.unlock()
         isStarting = false
+        let prev = stream
+        stream = nil
+        activeWindowId = 0
+        clearCapturedFrameLocked()
+        stateLock.unlock()
         pendingResizeWork?.cancel()
         pendingResizeWork = nil
         pendingSourceSize = nil
         pendingSourceScale = nil
-        let prev = stream
-        stream = nil
-        activeWindowId = 0
         compositingNativeCursor = false
         activeDisplayFrame = .zero
         sourceWindowFrame = .zero
@@ -1094,9 +1289,16 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
         let snap = readSnapshot()
+        let recordingNow: Bool
+        #if canImport(AVFoundation)
+        recordingNow = videoRecorder?.isRecording ?? false
+        #else
+        recordingNow = false
+        #endif
         // Allow exactly one hydration frame when resuming a stopped stream while paused (e.g. Cmd+Tab return),
-        // then drop all subsequent frames until unpaused so the paused preview never shows a blank box.
-        guard type == .screen, !(snap.paused && snap.deliveredFirstFrame), sampleBuffer.isValid else { return }
+        // and ALWAYS accept frames while recording so pausing preview never starves the active MP4 recorder.
+        let allowPreviewVisual = !(snap.paused && snap.deliveredFirstFrame)
+        guard type == .screen, (allowPreviewVisual || recordingNow), sampleBuffer.isValid else { return }
         guard let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
               let firstAtt = attachments.first,
               let statusRaw = firstAtt[.status] as? Int,
@@ -1104,16 +1306,31 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
               status == .complete else {
             return
         }
-        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer),
-              let surfaceRef = CVPixelBufferGetIOSurface(pixelBuffer)?.takeUnretainedValue() else {
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
             return
         }
+        let myEpoch = snap.epoch
+        stateLock.lock()
+        if myEpoch == streamEpoch {
+            lastCapturedPixelBuffer = pixelBuffer
+            lastCapturedWindowId = activeWindowId
+        }
+        stateLock.unlock()
+
         #if canImport(AVFoundation)
         if let recorder = videoRecorder, recorder.isRecording {
             let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
             recorder.append(pixelBuffer: pixelBuffer, presentationTime: pts)
         }
         #endif
+
+        // When preview is paused and already hydrated, skip visual layer updates without starving recording.
+        if !allowPreviewVisual {
+            return
+        }
+        guard let surfaceRef = CVPixelBufferGetIOSurface(pixelBuffer)?.takeUnretainedValue() else {
+            return
+        }
 
         var liveContentSize: CGSize? = nil
         if let rectDict = firstAtt[.contentRect] as? NSDictionary,
@@ -1123,7 +1340,6 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
         }
         let liveScale: CGFloat? = (firstAtt[.scaleFactor] as? NSNumber).map { CGFloat($0.doubleValue) }
 
-        let myEpoch = snap.epoch
         let fps = snap.fps
         // Retain pixelBuffer through layer commit so SCStream cannot recycle its IOSurface backing mid-transaction.
         DispatchQueue.main.async { [weak self] in
@@ -1308,6 +1524,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     private var userHasDragged: Bool = false
     private var userHasResized: Bool = false
     private var programmaticMoveDepth: Int = 0
+    private var pendingAnimatedFrame: NSRect? = nil
     private var isProgrammaticMove: Bool { programmaticMoveDepth > 0 }
     private var isUserDragging: Bool = false
     private var dragStartMouse: NSPoint = .zero
@@ -1671,12 +1888,16 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
                 activeMenu?.cancelTracking()
                 isMenuOpen = false
             }
-            stopNativeStream()
+            // Never tear down SCStream on focus loss while an active recording is running.
+            let recordingAlive = isRecorderActive()
+            if !recordingAlive {
+                stopNativeStream()
+            }
             resetCursorIfOwned()
             if panel.isVisible {
                 panel.orderOut(nil)
             }
-            notifyJs("window.__agyPipSync && window.__agyPipSync({ hidden: true, nativeStream: false })")
+            notifyJs("window.__agyPipSync && window.__agyPipSync({ hidden: true, nativeStream: \(recordingAlive && nativeStreamActive ? "true" : "false") })")
         }
     }
 
@@ -1809,8 +2030,20 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             let recorder = WindowVideoRecorder()
             recorder.onStateChange = { [weak self] payload in
                 guard let self = self else { return }
-                self.isRecordingActive = (payload["active"] as? Bool) ?? false
+                let active = (payload["active"] as? Bool) ?? false
+                self.isRecordingActive = active
                 self.emit(payload)
+                // If recording finished/failed while panel was hidden (e.g. Cmd+Tab or non-interactive hide),
+                // release the background capture stream cleanly.
+                if !active && (!self.logicallyVisible || !self.panel.isVisible) {
+                    self.syncNativeStream()
+                }
+            }
+            streamer.onStreamError = { [weak self] reason in
+                guard let self = self else { return }
+                if let rec = self.videoRecorderAny as? WindowVideoRecorder, rec.isActive {
+                    rec.fail(error: reason)
+                }
             }
             streamer.videoRecorder = recorder
             videoRecorderAny = recorder
@@ -1870,9 +2103,36 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         ])
     }
 
+    private func isRecorderActive() -> Bool {
+        #if canImport(ScreenCaptureKit) && canImport(AVFoundation)
+        if #available(macOS 12.3, *), let recorder = videoRecorderAny as? WindowVideoRecorder {
+            return recorder.isActive
+        }
+        #endif
+        return isRecordingActive
+    }
+
+    private func finalizeRecordingBeforeTargetSwitch(nextWindowId: CGWindowID) {
+        #if canImport(ScreenCaptureKit) && canImport(AVFoundation)
+        if #available(macOS 12.3, *), let recorder = videoRecorderAny as? WindowVideoRecorder, recorder.isActive {
+            let recordedWid = recorder.recordedWindowId
+            let effectiveOldWid = recordedWid > 0 ? recordedWid : currentWindowId
+            if nextWindowId != effectiveOldWid {
+                let res = recorder.stopSync(timeout: 2.5, notifyCallback: false)
+                isRecordingActive = false
+                // If stopSync completed within timeout, emit synchronously before switching streams;
+                // if it timed out, SyncStopWaitState guarantees late notifyState(ev) emits the final path/bytes.
+                if let ev = res.event, !res.alreadyNotified {
+                    emit(ev)
+                }
+            }
+        }
+        #endif
+    }
+
     private func computeDesiredStreamEdge(forFrame frameOverride: NSRect? = nil) -> CGFloat {
         let scale = max(1.0, panel?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
-        let frame = frameOverride ?? panel?.frame ?? NSRect(origin: .zero, size: compactSize)
+        let frame = frameOverride ?? pendingAnimatedFrame ?? panel?.frame ?? NSRect(origin: .zero, size: compactSize)
         let panelLong = max(frame.width, frame.height) * scale
         if expanded {
             return max(1600, min(2400, panelLong))
@@ -1883,7 +2143,8 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     private func syncNativeStream(targetFrame: NSRect? = nil) {
         #if canImport(ScreenCaptureKit)
         if #available(macOS 12.3, *), let streamer = nativeStreamerAny as? NativeWindowStreamer {
-            if panel.isVisible, currentWindowId > 0, hasNativeScreenAccess() {
+            let keepAliveForRecording = isRecorderActive()
+            if (panel.isVisible || keepAliveForRecording), currentWindowId > 0, hasNativeScreenAccess() {
                 streamer.start(
                     windowId: currentWindowId,
                     fps: currentFps,
@@ -1921,21 +2182,37 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         ])
     }
 
-    private func startRecordingCommand(outputPath: String, fps: Int) {
+    private func startRecordingCommand(outputPath: String, fps: Int, windowId requestedWindowId: CGWindowID = 0) {
         #if canImport(ScreenCaptureKit) && canImport(AVFoundation)
-        if #available(macOS 12.3, *), let recorder = videoRecorderAny as? WindowVideoRecorder {
+        if #available(macOS 12.3, *),
+           let recorder = videoRecorderAny as? WindowVideoRecorder,
+           let streamer = nativeStreamerAny as? NativeWindowStreamer {
+            if recorder.isActive {
+                recorder.start(outputPath: outputPath, fps: fps)
+                return
+            }
             guard hasNativeScreenAccess() else {
                 emitRecordingError("screen_recording_permission_required", outputPath: outputPath)
                 return
             }
-            guard currentWindowId > 0 else {
+            let targetWid = requestedWindowId > 0 ? requestedWindowId : currentWindowId
+            guard targetWid > 0 else {
                 emitRecordingError("no_target_window", outputPath: outputPath)
                 return
             }
-            if !nativeStreamActive {
-                syncNativeStream()
+            if targetWid != currentWindowId {
+                currentWindowId = targetWid
             }
-            recorder.start(outputPath: outputPath, fps: fps)
+            if !streamer.isStreamingOrStarting(windowId: targetWid) {
+                syncNativeStream(targetFrame: pendingAnimatedFrame)
+            }
+            // Fail closed: NEVER report active:true if SCStream cannot start (e.g. panel hidden with no stream).
+            guard streamer.isStreamingOrStarting(windowId: targetWid) else {
+                emitRecordingError("stream_not_active", outputPath: outputPath)
+                return
+            }
+            let seedBuffer = streamer.latestCapturedPixelBuffer(for: targetWid)
+            recorder.start(outputPath: outputPath, fps: fps, windowId: targetWid, seedPixelBuffer: seedBuffer)
             return
         }
         #endif
@@ -1967,7 +2244,10 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     private func stopRecordingSyncIfActive() {
         #if canImport(ScreenCaptureKit) && canImport(AVFoundation)
         if #available(macOS 12.3, *), let recorder = videoRecorderAny as? WindowVideoRecorder {
-            recorder.stopSync(timeout: 2.5)
+            let res = recorder.stopSync(timeout: 2.5, notifyCallback: false)
+            if let ev = res.event, !res.alreadyNotified {
+                emit(ev)
+            }
         }
         #endif
         isRecordingActive = false
@@ -2477,6 +2757,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         completion: (() -> Void)? = nil
     ) {
         programmaticMoveDepth += 1
+        pendingAnimatedFrame = targetFrame
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = duration
             if let timing = timing {
@@ -2486,6 +2767,9 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         }, completionHandler: { [weak self] in
             if let self = self {
                 self.programmaticMoveDepth = max(0, self.programmaticMoveDepth - 1)
+                if self.programmaticMoveDepth == 0 {
+                    self.pendingAnimatedFrame = nil
+                }
             }
             completion?()
         })
@@ -2643,6 +2927,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
                 if currentWindowId > 0 && currentWindowId != wid {
                     windowChanged = true
                 }
+                finalizeRecordingBeforeTargetSwitch(nextWindowId: wid)
                 currentWindowId = wid
             }
             if windowChanged {
@@ -2749,11 +3034,14 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
                 syncNativeStream(targetFrame: pendingCompactFrame)
                 notifyJs("window.__agyPipRefresh && window.__agyPipRefresh({ expanded: \(expanded ? "true" : "false"), pinned: \(pinnedOverride ? "true" : "false"), ghostMode: \(ghostMode ? "true" : "false"), virtualCursor: \(virtualCursorEnabled ? "true" : "false"), nativeCursorComposited: \(nativeCursorComposited ? "true" : "false"), hidden: false\(pausedSyncArg), nativeStream: \(nativeStreamActive ? "true" : "false"), nativeFps: \(activeNativeFps) })")
             } else {
-                stopNativeStream()
+                let recordingAlive = isRecorderActive()
+                if !recordingAlive {
+                    stopNativeStream()
+                }
                 if panel.isVisible {
                     panel.orderOut(nil)
                 }
-                notifyJs("window.__agyPipSync && window.__agyPipSync({ expanded: \(expanded ? "true" : "false"), pinned: \(pinnedOverride ? "true" : "false"), ghostMode: \(ghostMode ? "true" : "false"), virtualCursor: \(virtualCursorEnabled ? "true" : "false"), nativeCursorComposited: false, hidden: true\(pausedSyncArg), nativeStream: false })")
+                notifyJs("window.__agyPipSync && window.__agyPipSync({ expanded: \(expanded ? "true" : "false"), pinned: \(pinnedOverride ? "true" : "false"), ghostMode: \(ghostMode ? "true" : "false"), virtualCursor: \(virtualCursorEnabled ? "true" : "false"), nativeCursorComposited: \(recordingAlive && nativeCursorComposited ? "true" : "false"), hidden: true\(pausedSyncArg), nativeStream: \(recordingAlive && nativeStreamActive ? "true" : "false") })")
             }
             emit([
                 "event": "shown",
@@ -2800,6 +3088,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
 
         case "target":
             if let wid = (msg["windowId"] as? NSNumber)?.uint32Value {
+                finalizeRecordingBeforeTargetSwitch(nextWindowId: wid)
                 currentWindowId = wid
             }
             if let autoVal = msg["autoFps"] as? Bool {
@@ -2828,13 +3117,10 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             }
 
         case "startRecording":
-            if let wid = (msg["windowId"] as? NSNumber)?.uint32Value, wid > 0, wid != currentWindowId {
-                currentWindowId = wid
-                syncNativeStream()
-            }
+            let reqWid = (msg["windowId"] as? NSNumber)?.uint32Value ?? 0
             let outPath = (msg["outputPath"] as? String) ?? ""
             let recFps = (msg["fps"] as? NSNumber)?.intValue ?? 60
-            startRecordingCommand(outputPath: outPath, fps: recFps)
+            startRecordingCommand(outputPath: outPath, fps: recFps, windowId: reqWid)
 
         case "stopRecording":
             stopRecordingCommand(emitIfIdle: true)
@@ -2899,13 +3185,19 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             isMenuOpen = false
         }
         setNativePaused(false)
-        stopRecordingCommand(emitIfIdle: false)
-        stopNativeStream()
+        // Explicit user close finalizes any active recording; non-interactive hide keeps recording & SCStream alive.
+        let keepRecordingAlive = !userInitiated && isRecorderActive()
+        if userInitiated {
+            stopRecordingCommand(emitIfIdle: false)
+        }
+        if !keepRecordingAlive {
+            stopNativeStream()
+        }
         resetCursorIfOwned()
         if !panel.isVisible {
             expanded = false
             applyVideoTransform(zoom: 1, panX: 0, panY: 0)
-            notifyJs("window.__agyPipSync && window.__agyPipSync({ expanded: false, hidden: true, paused: false, nativeStream: false })")
+            notifyJs("window.__agyPipSync && window.__agyPipSync({ expanded: false, hidden: true, paused: false, nativeStream: \(keepRecordingAlive && nativeStreamActive ? "true" : "false") })")
             emit(["event": userInitiated ? "closed" : "hidden"])
             return
         }
@@ -2917,7 +3209,8 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             self.panel.orderOut(nil)
             self.expanded = false
             self.applyVideoTransform(zoom: 1, panX: 0, panY: 0)
-            self.notifyJs("window.__agyPipSync && window.__agyPipSync({ expanded: false, hidden: true, paused: false, nativeStream: false })")
+            let streamStillAlive = !userInitiated && self.isRecorderActive() && self.nativeStreamActive
+            self.notifyJs("window.__agyPipSync && window.__agyPipSync({ expanded: false, hidden: true, paused: false, nativeStream: \(streamStillAlive ? "true" : "false") })")
             self.emit(["event": userInitiated ? "closed" : "hidden"])
         })
     }
@@ -2936,6 +3229,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             if let v = body["paused"] as? Bool { setNativePaused(v) }
         case "setTarget":
             if let wid = (body["windowId"] as? NSNumber)?.uint32Value, wid > 0, wid != currentWindowId {
+                finalizeRecordingBeforeTargetSwitch(nextWindowId: wid)
                 currentWindowId = wid
                 syncNativeStream()
             }

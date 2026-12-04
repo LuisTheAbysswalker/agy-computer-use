@@ -1,7 +1,7 @@
 // Section III route handlers: SSE events, activity filmstrip/export, recording orchestration, AX elements, and cua-driver cockpit (`src/sidecar/routes-driver.mjs`).
 
 import { spawn } from 'node:child_process';
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { CuaError, normalizeDriverConfig } from '../cua/bridge.mjs';
 import { resolveDefaultRecordingDir } from '../pip/manager.mjs';
@@ -80,6 +80,26 @@ export function verifyRecordingRevealPath(rawPath, recordingDir) {
     };
   }
 
+  let st;
+  try {
+    st = statSync(realTarget);
+  } catch {
+    return {
+      ok: false,
+      status: 404,
+      code: 'RECORDING_NOT_FOUND',
+      error: 'Recording file not found',
+    };
+  }
+  if (!st.isFile()) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'FORBIDDEN_PATH',
+      error: 'Recording path must point to a regular .mp4 file',
+    };
+  }
+
   return { ok: true, path: realTarget };
 }
 
@@ -92,9 +112,11 @@ export function createDriverRouteHandler({
   pipManager,
   eventHub,
   getPipStatus,
+  redactPipForViewer = null,
   getRecordingStatus,
   getWindowElements,
   clearToolsCatalogCache,
+  syncConversationContextIfIdle = null,
 }) {
   let driverStatusCache = null;
   let driverStatusFetchedAt = 0;
@@ -158,12 +180,16 @@ export function createDriverRouteHandler({
 
   async function handleGet(req, res, url, pathname) {
     if (pathname === '/api/events') {
+      const isAdmin = auth.isAdmin(req, url);
       const conversationId = String(url.searchParams.get('conversationId') || '').trim().slice(0, 128);
+      const recStatus = getRecordingStatus();
+      const pipStatus = getPipStatus({ conversationId: conversationId || null });
       const attached = eventHub.attach(req, res, {
         conversationId,
+        isAdmin,
         initialPayload: {
-          pip: getPipStatus({ conversationId: conversationId || null }),
-          recording: getRecordingStatus(),
+          pip: isAdmin || typeof redactPipForViewer !== 'function' ? pipStatus : redactPipForViewer(pipStatus),
+          recording: isAdmin ? recStatus : { active: Boolean(recStatus?.active) },
         },
       });
       if (!attached.accepted && !res.headersSent) {
@@ -177,6 +203,14 @@ export function createDriverRouteHandler({
     }
 
     if (pathname === '/api/activity/thumbnail') {
+      if (!auth.isAdmin(req, url)) {
+        sendJson(res, 403, {
+          ok: false,
+          code: 'READ_ONLY_SCOPE',
+          error: 'Activity thumbnails require sidecar admin token',
+        });
+        return true;
+      }
       const thumbId = String(url.searchParams.get('id') || '').trim();
       if (!THUMB_ID_RE.test(thumbId)) {
         sendJson(res, 400, { ok: false, code: 'INVALID_ARGUMENT', error: 'Invalid thumbnail id' });
@@ -211,6 +245,9 @@ export function createDriverRouteHandler({
       }
       const format = String(url.searchParams.get('format') || 'run_steps').trim();
       const conversationId = String(url.searchParams.get('conversationId') || '').trim();
+      if (!conversationId && typeof syncConversationContextIfIdle === 'function') {
+        await syncConversationContextIfIdle({ conversationId });
+      }
       const entries =
         typeof pipManager?.getActivityLog === 'function'
           ? pipManager.getActivityLog({ limit: 40, conversationId })
@@ -221,6 +258,14 @@ export function createDriverRouteHandler({
     }
 
     if (pathname === '/api/window/elements') {
+      if (!auth.isAdmin(req, url)) {
+        sendJson(res, 403, {
+          ok: false,
+          code: 'READ_ONLY_SCOPE',
+          error: 'Window element inspection requires sidecar admin token',
+        });
+        return true;
+      }
       const pid = Number(url.searchParams.get('pid'));
       const windowId = Number(url.searchParams.get('window_id') ?? url.searchParams.get('windowId'));
       const force = url.searchParams.get('force') === '1';
@@ -236,6 +281,14 @@ export function createDriverRouteHandler({
     }
 
     if (pathname === '/api/driver/status') {
+      if (!auth.isAdmin(req, url)) {
+        sendJson(res, 403, {
+          ok: false,
+          code: 'READ_ONLY_SCOPE',
+          error: 'Driver status requires sidecar admin token',
+        });
+        return true;
+      }
       const force = url.searchParams.get('force') === '1';
       const status = await fetchDriverStatus({ force });
       sendJson(res, 200, { ok: true, ...status });
@@ -281,7 +334,7 @@ export function createDriverRouteHandler({
             sendJson(res, 400, { ok: false, code: err.code, error: err.message });
             return true;
           }
-          if (err.code === 'RECORDING_ALREADY_ACTIVE') {
+          if (err.code === 'RECORDING_ALREADY_ACTIVE' || err.code === 'RECORDING_STOPPING') {
             sendJson(res, 409, { ok: false, code: err.code, error: err.message });
             return true;
           }

@@ -20,6 +20,7 @@ export const GUI_ACTIVITY_TOOLS = new Set([
   'double_click',
   'right_click',
   'drag',
+  'move_cursor',
   'type_text',
   'press_key',
   'hotkey',
@@ -44,18 +45,77 @@ const STRUCTURAL_NUMERIC_KEYS = Object.freeze([
   'nth',
   'delta_x',
   'delta_y',
+  'amount',
+  'count',
 ]);
 
 const STRUCTURAL_STRING_KEYS = Object.freeze([
   'app',
+  'window',
   'button',
   'role',
   'name',
   'key',
   'direction',
+  'by',
+  'bundle_id',
 ]);
 
-const STRUCTURAL_ARRAY_KEYS = Object.freeze(['keys', 'menu_path']);
+const STRUCTURAL_ARRAY_KEYS = Object.freeze(['keys', 'modifier', 'modifiers', 'path', 'menu_path']);
+
+const SHORTHAND_STEP_TOOLS = new Set([
+  'click',
+  'double_click',
+  'right_click',
+  'set_value',
+  'type_text',
+  'press_key',
+  'hotkey',
+  'scroll',
+  'drag',
+  'move_cursor',
+  'invoke_menu',
+  'launch_app',
+  'bring_to_front',
+  'kill_app',
+  'set_window_frame',
+  'wait',
+]);
+
+export function parseRunStepItem(step) {
+  if (!step || typeof step !== 'object' || Array.isArray(step)) return null;
+  const explicitTool =
+    typeof step.tool === 'string' && step.tool.trim()
+      ? step.tool.trim()
+      : typeof step.action === 'string' && step.action.trim()
+        ? step.action.trim()
+        : '';
+  if (explicitTool) {
+    const stepArgs =
+      (step.args && typeof step.args === 'object' && !Array.isArray(step.args) && step.args) ||
+      (step.arguments && typeof step.arguments === 'object' && !Array.isArray(step.arguments) && step.arguments) ||
+      step;
+    return { tool: explicitTool, args: stepArgs };
+  }
+  // Support cua-driver shorthand step objects: `{ click: { x: 10, y: 20 } }`
+  for (const [k, v] of Object.entries(step)) {
+    if (
+      k !== 'run_steps' &&
+      (SHORTHAND_STEP_TOOLS.has(k) || GUI_ACTIVITY_TOOLS.has(k)) &&
+      v &&
+      typeof v === 'object' &&
+      !Array.isArray(v)
+    ) {
+      const merged = { ...v };
+      if (step.delay_ms !== undefined && merged.delay_ms === undefined) merged.delay_ms = step.delay_ms;
+      if (step.post_action_wait !== undefined && merged.post_action_wait === undefined) {
+        merged.post_action_wait = step.post_action_wait;
+      }
+      return { tool: k, args: merged };
+    }
+  }
+  return null;
+}
 
 function sanitizeStructuralArgs(args) {
   const out = {};
@@ -70,6 +130,8 @@ function sanitizeStructuralArgs(args) {
       if (Number.isInteger(num) && num > 0) out[key] = num;
     } else if (key === 'nth') {
       if (Number.isInteger(num) && num >= 0) out[key] = num;
+    } else if (key === 'count') {
+      if (Number.isInteger(num) && num > 0 && num <= 20) out[key] = num;
     } else {
       out[key] = Math.round(num * 100) / 100;
     }
@@ -90,7 +152,11 @@ function sanitizeStructuralArgs(args) {
         .slice(0, 12)
         .map((item) => item.trim().slice(0, 48));
       if (cleaned.length > 0) out[key] = cleaned;
-    } else if (key === 'menu_path' && typeof raw === 'string' && raw.trim()) {
+    } else if (
+      (key === 'menu_path' || key === 'path' || key === 'modifier' || key === 'modifiers') &&
+      typeof raw === 'string' &&
+      raw.trim()
+    ) {
       out[key] = raw.trim().slice(0, 96);
     }
   }
@@ -98,11 +164,36 @@ function sanitizeStructuralArgs(args) {
   return out;
 }
 
-export function sanitizeStepSpec(toolName, args = {}, depth = 0) {
+export function sanitizeStepSpec(toolName, args = {}, optionsOrDepth = {}) {
+  const opts =
+    typeof optionsOrDepth === 'number'
+      ? { depth: optionsOrDepth, resolveElement: null }
+      : optionsOrDepth && typeof optionsOrDepth === 'object'
+        ? optionsOrDepth
+        : {};
+  const depth = Number.isInteger(opts.depth) ? opts.depth : 0;
+  const resolveElement = typeof opts.resolveElement === 'function' ? opts.resolveElement : null;
+
   const cleanTool = typeof toolName === 'string' ? toolName.trim().slice(0, 64) : '';
   if (!cleanTool) return null;
 
   const cleanArgs = sanitizeStructuralArgs(args);
+
+  // Resolve ephemeral `element_token` into stable `{ role, name }` when missing so exported steps stay replayable.
+  if (resolveElement && typeof args?.element_token === 'string' && args.element_token.trim()) {
+    const parsedTok = parseElementTokenRow(args.element_token);
+    if (parsedTok.snapshotId && parsedTok.elementIndex !== null) {
+      const resolvedEl = resolveElement(parsedTok.snapshotId, parsedTok.elementIndex);
+      if (resolvedEl && typeof resolvedEl === 'object') {
+        if (!cleanArgs.role && typeof resolvedEl.role === 'string' && resolvedEl.role.trim()) {
+          cleanArgs.role = resolvedEl.role.trim().slice(0, 96);
+        }
+        if (!cleanArgs.name && typeof resolvedEl.name === 'string' && resolvedEl.name.trim()) {
+          cleanArgs.name = resolvedEl.name.trim().slice(0, 96);
+        }
+      }
+    }
+  }
 
   // Privacy invariant: NEVER store clipboard content, and ALWAYS redact input text/value.
   if (cleanTool === 'type_text') {
@@ -123,14 +214,9 @@ export function sanitizeStepSpec(toolName, args = {}, depth = 0) {
     const cleanSteps = [];
     for (const step of args.steps) {
       if (cleanSteps.length >= MAX_CURSOR_STEPS) break;
-      if (!step || typeof step !== 'object') continue;
-      const stepTool = String(step.tool || step.action || '').trim();
-      if (!stepTool) continue;
-      const stepArgs =
-        (step.args && typeof step.args === 'object' && step.args) ||
-        (step.arguments && typeof step.arguments === 'object' && step.arguments) ||
-        step;
-      const subSpec = sanitizeStepSpec(stepTool, stepArgs, depth + 1);
+      const parsed = parseRunStepItem(step);
+      if (!parsed) continue;
+      const subSpec = sanitizeStepSpec(parsed.tool, parsed.args, { depth: depth + 1, resolveElement });
       if (subSpec) cleanSteps.push(subSpec);
     }
     return { tool: 'run_steps', args: cleanArgs, steps: cleanSteps };
@@ -145,13 +231,9 @@ export function isForegroundToolCall(toolName, args = {}) {
     if (args.delivery_mode === 'foreground') return true;
     if (toolName === 'run_steps' && Array.isArray(args.steps)) {
       for (const step of args.steps) {
-        if (!step || typeof step !== 'object') continue;
-        const stepTool = String(step.tool || step.action || '').trim();
-        const stepArgs =
-          (step.args && typeof step.args === 'object' && step.args) ||
-          (step.arguments && typeof step.arguments === 'object' && step.arguments) ||
-          step;
-        if (stepTool === 'bring_to_front' || stepArgs?.delivery_mode === 'foreground') {
+        const parsed = parseRunStepItem(step);
+        if (!parsed) continue;
+        if (parsed.tool === 'bring_to_front' || parsed.args?.delivery_mode === 'foreground') {
           return true;
         }
       }
@@ -165,6 +247,7 @@ export const CURSOR_ACTION_TOOLS = new Set([
   'double_click',
   'right_click',
   'drag',
+  'move_cursor',
   'scroll',
   'type_text',
   'set_value',
@@ -289,11 +372,13 @@ export function extractCursorStepsFromToolArgs(toolName, args = {}, { resolveEle
     for (const step of args.steps) {
       if (steps.length >= MAX_CURSOR_STEPS) break;
       if (!step || typeof step !== 'object') continue;
-      const stepTool = String(step.tool || step.action || '').trim();
-      const stepArgs =
-        (step.args && typeof step.args === 'object' && step.args) ||
-        (step.arguments && typeof step.arguments === 'object' && step.arguments) ||
-        step;
+      const parsed = parseRunStepItem(step);
+      const stepTool = parsed ? parsed.tool : String(step.tool || step.action || '').trim();
+      const stepArgs = parsed
+        ? parsed.args
+        : (step.args && typeof step.args === 'object' && step.args) ||
+          (step.arguments && typeof step.arguments === 'object' && step.arguments) ||
+          step;
       const extracted = extractSingleCursorStep(stepTool || 'click', stepArgs, {
         resolveElement,
         defaultDelayMs: batchDelayMs,
@@ -312,11 +397,13 @@ export function extractCursorHintFromToolArgs(toolName, args = {}) {
     for (let i = args.steps.length - 1; i >= 0; i -= 1) {
       const step = args.steps[i];
       if (!step || typeof step !== 'object') continue;
-      const stepTool = String(step.tool || step.action || step.name || '').trim();
-      const stepArgs =
-        (step.args && typeof step.args === 'object' && step.args) ||
-        (step.arguments && typeof step.arguments === 'object' && step.arguments) ||
-        step;
+      const parsed = parseRunStepItem(step);
+      const stepTool = parsed ? parsed.tool : String(step.tool || step.action || step.name || '').trim();
+      const stepArgs = parsed
+        ? parsed.args
+        : (step.args && typeof step.args === 'object' && step.args) ||
+          (step.arguments && typeof step.arguments === 'object' && step.arguments) ||
+          step;
       const nested = extractCursorHintFromToolArgs(stepTool || 'click', stepArgs);
       if (nested) return nested;
     }
@@ -437,13 +524,19 @@ export function extractSnapshotIdFromToken(token) {
   return m ? m[1] : '';
 }
 
-function readTargetFields(obj) {
+function readTargetFields(obj, toolName = '') {
   if (!obj || typeof obj !== 'object') {
     return { pid: null, windowId: null, app: '', elementToken: '' };
   }
   const rawPid = Number(obj.pid);
   const rawWid = Number(obj.window_id ?? obj.windowId);
-  const app = String(obj.app || obj.name || obj.app_name || obj.bundle_id || '').trim();
+  const app = String(
+    obj.app ||
+      obj.app_name ||
+      obj.bundle_id ||
+      (toolName === 'launch_app' ? obj.name : '') ||
+      '',
+  ).trim();
   const elementToken = typeof obj.element_token === 'string' ? obj.element_token.trim() : '';
   return {
     pid: Number.isInteger(rawPid) && rawPid > 0 ? rawPid : null,
@@ -503,7 +596,7 @@ export function extractActivityFromToolCall(
   }
   if (!GUI_ACTIVITY_TOOLS.has(toolName)) return null;
 
-  const top = readTargetFields(args);
+  const top = readTargetFields(args, toolName);
   let { pid, windowId, app, elementToken } = top;
 
   // For batched `run_steps`, also inspect nested steps and observe target if top-level omitted them.
@@ -512,17 +605,20 @@ export function extractActivityFromToolCall(
     if (Array.isArray(args.steps)) {
       for (const step of args.steps) {
         if (step && typeof step === 'object') {
-          nestedSources.push(step);
-          if (step.args && typeof step.args === 'object') nestedSources.push(step.args);
-          if (step.arguments && typeof step.arguments === 'object') nestedSources.push(step.arguments);
+          const parsed = parseRunStepItem(step);
+          const stepTool = parsed ? parsed.tool : String(step.tool || step.action || '').trim();
+          nestedSources.push({ src: step, tool: stepTool });
+          if (parsed && parsed.args !== step) nestedSources.push({ src: parsed.args, tool: stepTool });
+          if (step.args && typeof step.args === 'object') nestedSources.push({ src: step.args, tool: stepTool });
+          if (step.arguments && typeof step.arguments === 'object') nestedSources.push({ src: step.arguments, tool: stepTool });
         }
       }
     }
     if (args.observe && typeof args.observe === 'object') {
-      nestedSources.push(args.observe);
+      nestedSources.push({ src: args.observe, tool: '' });
     }
-    for (const src of nestedSources) {
-      const f = readTargetFields(src);
+    for (const item of nestedSources) {
+      const f = readTargetFields(item.src, item.tool);
       if (!pid && f.pid) pid = f.pid;
       if (!windowId && f.windowId) windowId = f.windowId;
       if (!app && f.app) app = f.app;
@@ -548,7 +644,7 @@ export function extractActivityFromToolCall(
   const cursorHint = extractCursorHintFromToolArgs(toolName, args);
   const cursorSteps = extractCursorStepsFromToolArgs(toolName, args, { resolveElement });
   const foreground = isForegroundToolCall(toolName, args);
-  const stepSpec = sanitizeStepSpec(toolName, args);
+  const stepSpec = sanitizeStepSpec(toolName, args, { resolveElement });
   const activity = {
     tool: toolName,
     pid,
