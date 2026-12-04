@@ -15,8 +15,8 @@
   ],
   "screenshots": [
     "assets/screenshots/pip-zh.png",
-    "assets/screenshots/settings-zh.png",
     "assets/screenshots/auxpane-zh.png",
+    "assets/screenshots/settings-zh.png",
     "assets/screenshots/mcp-tools-zh.png"
   ],
   "minAntigravityVersion": "2.0.0",

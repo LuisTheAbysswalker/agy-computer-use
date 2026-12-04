@@ -28,17 +28,17 @@
   <img src="assets/screenshots/pip-en.png" alt="AGY Computer Use Floating PiP inside Antigravity (English)" width="100%" />
 </p>
 
-### Full-Width Settings & Diagnostics + Native Right Split Console
+### HD Lightbox X-Ray AX Picker + Host-Themed Settings & Diagnostics
 
 <table>
   <tr>
-    <td width="68%" align="center" valign="top">
-      <img src="assets/screenshots/settings-en.png" alt="AGY Computer Use Settings and Diagnostics (English)" width="100%" />
-      <br /><sub><b>Full-Width Settings &amp; Diagnostics</b> — Live KPIs, PiP controls, one-click update &amp; auto-refresh, macOS permissions</sub>
+    <td width="50%" align="center" valign="top">
+      <img src="assets/screenshots/auxpane-en.png" alt="AGY Computer Use HD Lightbox X-Ray AX Picker and Right Split Console (English)" width="100%" />
+      <br /><sub><b>X-Ray AX Picker &amp; Right Split Console</b> — 1600px HD Lightbox, live SSE timeline, <code>run_steps</code> / <code>cua_script</code> export &amp; session manager</sub>
     </td>
-    <td width="32%" align="center" valign="top">
-      <img src="assets/screenshots/auxpane-en.png" alt="AGY Computer Use Right Split Console (English)" width="100%" />
-      <br /><sub><b>Right Split Console</b> — Live JPEG stream, Virtual Display toggle &amp; monitorable window list</sub>
+    <td width="50%" align="center" valign="top">
+      <img src="assets/screenshots/settings-en.png" alt="AGY Computer Use Settings and Diagnostics (English)" width="100%" />
+      <br /><sub><b>Host-Themed Settings &amp; Diagnostics</b> — Live KPIs, PiP controls, <code>cua-driver</code> cockpit, macOS permissions &amp; one-click updates</sub>
     </td>
   </tr>
 </table>
@@ -46,7 +46,7 @@
 ### Visual MCP Tool Filtering (`-38%` to `-71%` Schema Size)
 
 <p align="center">
-  <img src="assets/screenshots/mcp-tools-en.png" alt="AGY Computer Use MCP Tool Profiles (English)" width="92%" />
+  <img src="assets/screenshots/mcp-tools-en.png" alt="AGY Computer Use MCP Tool Profiles (English)" width="100%" />
 </p>
 
 <details>
@@ -57,16 +57,16 @@
 </p>
 <table>
   <tr>
-    <td width="68%" align="center" valign="top">
-      <img src="assets/screenshots/settings-zh.png" alt="AGY Computer Use Settings (Simplified Chinese)" width="100%" />
+    <td width="50%" align="center" valign="top">
+      <img src="assets/screenshots/auxpane-zh.png" alt="AGY Computer Use HD Lightbox X-Ray AX Picker and Right Split Console (Simplified Chinese)" width="100%" />
     </td>
-    <td width="32%" align="center" valign="top">
-      <img src="assets/screenshots/auxpane-zh.png" alt="AGY Computer Use Right Split Console (Simplified Chinese)" width="100%" />
+    <td width="50%" align="center" valign="top">
+      <img src="assets/screenshots/settings-zh.png" alt="AGY Computer Use Settings (Simplified Chinese)" width="100%" />
     </td>
   </tr>
 </table>
 <p align="center">
-  <img src="assets/screenshots/mcp-tools-zh.png" alt="AGY Computer Use MCP Tools (Simplified Chinese)" width="92%" />
+  <img src="assets/screenshots/mcp-tools-zh.png" alt="AGY Computer Use MCP Tools (Simplified Chinese)" width="100%" />
 </p>
 </details>
 

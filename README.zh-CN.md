@@ -28,17 +28,17 @@
   <img src="assets/screenshots/pip-zh.png" alt="AGY Computer Use 悬浮 PiP 效果（简体中文）" width="100%" />
 </p>
 
-### 全宽设置与诊断页 + 原生右侧分屏控制台
+### 高清灯箱 X-Ray 控件透视 + 跟随宿主主题的设置与诊断大屏
 
 <table>
   <tr>
-    <td width="68%" align="center" valign="top">
-      <img src="assets/screenshots/settings-zh.png" alt="AGY Computer Use 全宽设置与诊断页（简体中文）" width="100%" />
-      <br /><sub><b>全宽设置与诊断页</b> — 驱动状态 KPI、PiP 配置、一键检查更新并自动刷新 Antigravity、macOS 权限引导</sub>
+    <td width="50%" align="center" valign="top">
+      <img src="assets/screenshots/auxpane-zh.png" alt="AGY Computer Use 高清灯箱 X-Ray 控件透视与右侧分屏控制台（简体中文）" width="100%" />
+      <br /><sub><b>X-Ray 控件透视与右侧分屏控制台</b> — 1600px 高清灯箱、SSE 审计时间线、<code>run_steps</code> / <code>cua_script</code> 导出与活跃会话管理</sub>
     </td>
-    <td width="32%" align="center" valign="top">
-      <img src="assets/screenshots/auxpane-zh.png" alt="AGY Computer Use 右侧分屏控制台（简体中文）" width="100%" />
-      <br /><sub><b>右侧分屏控制台</b> — 实时低延迟画面流、虚拟屏开关与可监控窗口列表</sub>
+    <td width="50%" align="center" valign="top">
+      <img src="assets/screenshots/settings-zh.png" alt="AGY Computer Use 全宽设置与诊断页（简体中文）" width="100%" />
+      <br /><sub><b>宿主主题设置与诊断大屏</b> — 实时 KPI、悬浮 PiP 控制、<code>cua-driver</code> 驾驶舱、macOS 权限引导与一键更新</sub>
     </td>
   </tr>
 </table>
@@ -46,7 +46,7 @@
 ### 可视化 MCP 工具档位精简（省 38%–71% Schema）
 
 <p align="center">
-  <img src="assets/screenshots/mcp-tools-zh.png" alt="AGY Computer Use MCP 工具精简页（简体中文）" width="92%" />
+  <img src="assets/screenshots/mcp-tools-zh.png" alt="AGY Computer Use MCP 工具精简页（简体中文）" width="100%" />
 </p>
 
 <details>
@@ -57,16 +57,16 @@
 </p>
 <table>
   <tr>
-    <td width="68%" align="center" valign="top">
-      <img src="assets/screenshots/settings-en.png" alt="AGY Computer Use Settings (English)" width="100%" />
+    <td width="50%" align="center" valign="top">
+      <img src="assets/screenshots/auxpane-en.png" alt="AGY Computer Use HD Lightbox X-Ray AX Picker and Right Split Console (English)" width="100%" />
     </td>
-    <td width="32%" align="center" valign="top">
-      <img src="assets/screenshots/auxpane-en.png" alt="AGY Computer Use Right Split Console (English)" width="100%" />
+    <td width="50%" align="center" valign="top">
+      <img src="assets/screenshots/settings-en.png" alt="AGY Computer Use Settings (English)" width="100%" />
     </td>
   </tr>
 </table>
 <p align="center">
-  <img src="assets/screenshots/mcp-tools-en.png" alt="AGY Computer Use MCP Tool Profiles (English)" width="92%" />
+  <img src="assets/screenshots/mcp-tools-en.png" alt="AGY Computer Use MCP Tool Profiles (English)" width="100%" />
 </p>
 </details>
 
