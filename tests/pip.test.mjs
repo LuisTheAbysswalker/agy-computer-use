@@ -2491,3 +2491,88 @@ test('createPipManager caches anchorRect across rapid auto calls and invalidates
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('createLivePaneServer resolves real window elements via bridge.callTool and populates pip.cursor on POST /api/pip/activity', async () => {
+  const dir = makeTempDir();
+  const settingsStore = createSettingsStore({ filePath: join(dir, 'settings.json') });
+  let elementsQueries = 0;
+  const fakeBridge = {
+    getStatus: () => ({ binaryFound: true, binaryPath: '/fake/cua-driver', running: true }),
+    listTools: async () => [],
+    callTool: async (name, args) => {
+      if (name === 'list_windows') {
+        return {
+          structuredContent: {
+            windows: [
+              {
+                pid: 86188,
+                window_id: 87453,
+                app_name: '计算器',
+                title: '计算器',
+                bounds: { x: 371, y: 372, width: 230, height: 408 },
+                is_on_screen: true,
+              },
+            ],
+          },
+        };
+      }
+      if (name === 'get_window_state' && args?.tree_format === 'elements') {
+        elementsQueries += 1;
+        return {
+          structuredContent: {
+            elements: [
+              { element_index: 5, role: 'AXButton', label: '7', description: '7', frame: { x: 381, y: 559, w: 48, h: 48 } },
+              { element_index: 8, role: 'AXButton', label: '乘', description: '乘', frame: { x: 543, y: 559, w: 48, h: 48 } },
+            ],
+          },
+        };
+      }
+      if (name === 'agent_display') return { structuredContent: { displays: [] } };
+      if (name === 'list_sessions') return { structuredContent: { sessions: [] } };
+      if (name === 'check_permissions') return { structuredContent: { accessibility: true, screen_recording: true } };
+      return { structuredContent: {} };
+    },
+    destroy() {},
+  };
+
+  const srv = await createLivePaneServer({
+    port: 0,
+    bridge: fakeBridge,
+    settingsStore,
+    enablePipManager: true,
+    enableHostInjector: false,
+    autoUpdateCheck: false,
+  });
+  try {
+    const startRes = await fetch(`${srv.origin}/api/pip/activity`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Sidecar-Token': srv.adminToken },
+      body: JSON.stringify({
+        tool: 'run_steps',
+        pid: 86188,
+        windowId: 87453,
+        app: '计算器',
+        session: 'srv-elem-test',
+        phase: 'start',
+        ended: false,
+        cursorSteps: [
+          { action: 'click', button: 'left', role: 'AXButton', name: '7', postActionWait: 'none', delayMs: 0 },
+          { action: 'click', button: 'left', role: 'AXButton', name: '乘', postActionWait: 'none', delayMs: 0 },
+        ],
+      }),
+    }).then((r) => r.json());
+    assert.equal(startRes.ok, true);
+
+    await new Promise((r) => setTimeout(r, 40));
+    const st = await fetch(`${srv.origin}/api/state`, {
+      headers: { 'X-Sidecar-Token': srv.adminToken },
+    }).then((r) => r.json());
+    assert.equal(elementsQueries, 1, 'server.mjs default resolveWindowElements must call bridge get_window_state(tree_format:elements)');
+    assert.ok(st.pip?.cursor, 'server.mjs must populate pip.cursor in real time during run_steps');
+    assert.ok(Math.abs(st.pip.cursor.nx - (405 - 371) / 230) < 0.005);
+    assert.ok(Math.abs(st.pip.cursor.ny - (583 - 372) / 408) < 0.005);
+  } finally {
+    await srv.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

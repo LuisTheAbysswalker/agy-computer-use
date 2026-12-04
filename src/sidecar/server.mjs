@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHostSidebarInjector } from '../cdp/injector.mjs';
-import { CuaError, CuaMcpBridge } from '../cua/bridge.mjs';
+import { CuaError, CuaMcpBridge, extractStructuredContent } from '../cua/bridge.mjs';
 import { FrameCaptureService } from '../cua/capture.mjs';
 import { DiscoveryService } from '../cua/discovery.mjs';
 import { DESKTOP_CORE_TOOLS, MINIMAL_TOOLS, createToolPolicy } from '../mcp/profiles.mjs';
@@ -206,7 +206,10 @@ export async function createLivePaneServer(options = {}) {
         }
         windowElementsCache.set(key, { ts: Date.now(), elements });
         return elements;
-      } catch {
+      } catch (err) {
+        if (err instanceof ReferenceError || err instanceof TypeError || err instanceof SyntaxError) {
+          process.stderr.write(`[agy-computer-use/sidecar] resolveWindowElements error: ${err.message}\n`);
+        }
         return null;
       } finally {
         windowElementsInflight.delete(key);
