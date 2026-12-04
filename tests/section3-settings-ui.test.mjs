@@ -373,8 +373,14 @@ function createSettingsHarness({ fetchHandler, lang = 'zh-CN' }) {
     el.options = [];
   }
 
-  // Section III #11: Driver Runtime Cockpit DOM inside #tab-overview
+  // Section III #11: Collapsible Permissions & Driver Runtime Cockpit DOM inside #tab-overview
   const tabOverview = doc.getElementById('tab-overview');
+  make('button', 'btn-overview-pip-hide', 'btn-secondary', {}, tabOverview);
+  make('button', 'btn-pip-hide', 'btn-secondary', {}, doc.getElementById('tab-preview'));
+  const permCard = make('div', 'card-permissions', 'card', {}, tabOverview);
+  make('span', 'perm-summary-pill', 'status-pill hidden', {}, permCard);
+  const permToggle = make('button', 'btn-perm-toggle', 'btn-ghost perm-toggle-btn', {}, permCard);
+  make('span', 'btn-perm-toggle-label', '', {}, permToggle);
   const cockpitCard = make('div', 'card-driver-cockpit', 'card', {}, tabOverview);
   make('span', 'driver-cockpit-version', 'about-ver-pill', {}, cockpitCard);
   make('span', 'driver-update-pill', 'status-pill', {}, cockpitCard);
@@ -403,8 +409,10 @@ function createSettingsHarness({ fetchHandler, lang = 'zh-CN' }) {
 
   make('button', 'btn-driver-diagnose', 'btn-secondary', {}, cockpitCard);
   make('button', 'btn-driver-diagnose-copy', 'btn-ghost hidden', {}, cockpitCard);
-  make('span', 'driver-tcc-bundle', 'tcc-v mono', {}, cockpitCard);
-  make('span', 'driver-tcc-responsible', 'tcc-v mono', {}, cockpitCard);
+  const tccBundleBtn = make('button', '', 'driver-tcc-cell is-copyable', { 'data-copy-tcc': 'bundle' }, cockpitCard);
+  make('span', 'driver-tcc-bundle', 'tcc-v mono', {}, tccBundleBtn);
+  const tccRespBtn = make('button', '', 'driver-tcc-cell is-copyable', { 'data-copy-tcc': 'responsible' }, cockpitCard);
+  make('span', 'driver-tcc-responsible', 'tcc-v mono', {}, tccRespBtn);
   make('span', 'driver-tcc-daemon', 'tcc-v mono', {}, cockpitCard);
   make('span', 'driver-tcc-status', 'tcc-v mono', {}, cockpitCard);
   const diagDetails = make('details', 'driver-diagnose-details', 'driver-details hidden', {}, cockpitCard);
@@ -497,7 +505,7 @@ function createSettingsHarness({ fetchHandler, lang = 'zh-CN' }) {
   vm.runInContext(readUi('i18n.js'), sandbox);
   vm.runInContext(readUi('settings.js'), sandbox);
 
-  return { sandbox, doc, clipboardWrites };
+  return { sandbox, doc, clipboardWrites, winListeners };
 }
 
 test('SHARED.computeContainRect computes exact contain geometry and handles edge cases safely', () => {
@@ -1260,4 +1268,168 @@ test('P2-3/P2-4 normalizeSelfTestResult classifies screen_recording/rec/capture 
   await flushMicrotasks();
   assert.equal(doc.getElementById('toast').classList.contains('error'), true);
   assert.match(doc.getElementById('toast').textContent, /HTTP 502/);
+});
+
+test('Settings UI/UX polish: no split dividers before subpanels, recessed well tokens, 2-col effects/pair grids, consolidated doctor, no duplicate language row', () => {
+  const html = readUi('settings.html');
+  const css = readUi('settings.css');
+
+  // 1. Both subpanels in #card-driver-cockpit must be preceded by .row-item.row-has-subpanel (zero split divider)
+  const hasSubpanelMatches = [...html.matchAll(/class="row-item row-has-subpanel"/g)];
+  assert.equal(hasSubpanelMatches.length, 2, 'self-test and diagnose header rows must both use .row-has-subpanel');
+  assert.match(css, /\.row-item\.row-has-subpanel\s*\{[^}]*border-bottom:\s*0/);
+  assert.match(css, /\.driver-subpanel\s*\{[^}]*padding:\s*2px 18px 16px/);
+
+  // 2. Recessed --s-well tokens and 2-column grids for effects + float/halo pair
+  assert.match(css, /--s-well:/);
+  assert.match(css, /\.cursor-effects-list\s*\{[^}]*grid-template-columns:\s*repeat\(2,/);
+  assert.match(css, /\.cursor-pair-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2,/);
+
+  // 3. Doctor consolidated inside #card-driver-cockpit and duplicate Tab 4 #set-language select removed
+  const cockpitStart = html.indexOf('id="card-driver-cockpit"');
+  const previewStart = html.indexOf('id="tab-preview"');
+  const doctorPos = html.indexOf('id="btn-run-doctor"');
+  assert.ok(doctorPos > cockpitStart && doctorPos < previewStart, '#btn-run-doctor must live inside #card-driver-cockpit');
+  assert.equal(html.includes('id="set-language"'), false, 'duplicate Tab 4 language select must be removed');
+
+  // 4. Collapsible permissions card & copyable TCC cells present
+  assert.match(html, /id="perm-summary-pill"/);
+  assert.match(html, /id="btn-perm-toggle"/);
+  assert.match(html, /data-copy-tcc="bundle"/);
+  assert.match(html, /data-copy-tcc="responsible"/);
+
+  // 5. All new i18n keys present in both zh-CN and en
+  const i18nSrc = readUi('i18n.js');
+  for (const key of [
+    'perm.summary.all_ready',
+    'perm.summary.needs_attention',
+    'perm.summary.expand',
+    'perm.summary.collapse',
+    'settings.driver.doctor_btn',
+    'settings.driver.tcc_copied',
+    'settings.driver.tcc_copy_tip',
+    'settings.cursor_workshop.motion_toggles_title',
+    'settings.cursor_workshop.motion_toggles_desc',
+  ]) {
+    const matches = [...i18nSrc.matchAll(new RegExp(`'${key.replace(/\./g, '\\.')}'`, 'g'))];
+    assert.equal(matches.length, 2, `i18n key ${key} must appear in both zh-CN and en`);
+  }
+});
+
+test('Settings UX behavior: auto-collapses permissions when 3/3 ready, non-blocking driver load, smart KPI jump, keyboard shortcuts & TCC click-to-copy', async () => {
+  let resolveDriverStatus;
+  let updateCheckCalled = false;
+
+  const { doc, clipboardWrites, winListeners } = createSettingsHarness({
+    fetchHandler: async (url) => {
+      if (url.startsWith('/api/settings')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            hostLanguage: 'zh-CN',
+            settings: {
+              language: 'zh-CN',
+              toolProfile: 'desktop',
+              extraTools: [],
+              disableTools: [],
+              autoPip: true,
+              streamFormat: 'jpeg',
+              jpegQuality: 82,
+              compactDimension: 680,
+              expandedDimension: 1600,
+              defaultFps: 'auto',
+              autoFollow: true,
+              virtualDisplayWidth: 1280,
+              virtualDisplayHeight: 800,
+              virtualDisplayName: 'Agent Desktop',
+              leftSidebarEntry: true,
+              autoCheckUpdates: true,
+            },
+            defaults: {},
+            toolsCatalog: [],
+            profileSets: { desktop: [], 'desktop+browser': [], minimal: [] },
+          }),
+        };
+      }
+      if (url.startsWith('/api/diagnostics')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            version: '0.3.22',
+            platform: 'darwin',
+            bridge: { binaryFound: true, binaryPath: '/usr/local/bin/cua-driver', serverInfo: { version: '0.73.0' } },
+            permissions: { accessibility: true, screenRecording: true },
+            pip: { supported: true, visible: false, nativeScreenCaptureAccess: true },
+            cdp: { enabled: true, mounted: true, cdpPort: 50011 },
+          }),
+        };
+      }
+      if (url.startsWith('/api/driver/status')) {
+        return new Promise((resolve) => {
+          resolveDriverStatus = () =>
+            resolve({
+              ok: true,
+              status: 200,
+              json: async () => ({
+                ok: true,
+                available: true,
+                version: '0.73.0',
+                channel: { current_channel: 'stable', selected_channel: 'stable' },
+                permissions: {
+                  accessibility: true,
+                  screen_recording: true,
+                  daemon_running: true,
+                  source: { bundle_id: 'com.trycua.driver', responsible_bundle_id: 'com.trycua.driver' },
+                },
+                config: { cursor: { style: 'signature_arc', timing: 'steady', effects: {} } },
+                themes: ['cua.default'],
+              }),
+            });
+        });
+      }
+      if (url.startsWith('/api/update/check')) {
+        updateCheckCalled = true;
+        return { ok: true, status: 200, json: async () => ({ ok: true, hasUpdate: false, currentVersion: '0.3.22' }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    },
+  });
+
+  const permCard = doc.getElementById('card-permissions');
+
+  await flushMicrotasks();
+  await flushMicrotasks();
+  await flushMicrotasks();
+
+  // 1. Non-blocking startup: /api/update/check must fire BEFORE slow /api/driver/status finishes!
+  assert.equal(updateCheckCalled, true, 'plugin update check must not be blocked by slow /api/driver/status');
+  // 2. Permissions auto-collapsed when 3/3 ready, manual toggle expands, and PiP hide buttons disabled when not visible
+  assert.equal(permCard.classList.contains('is-collapsed'), true, '3/3 ready permissions must auto-collapse');
+  doc.getElementById('btn-perm-toggle').click();
+  assert.equal(permCard.classList.contains('is-collapsed'), false, 'manual toggle must expand permissions card');
+  assert.equal(doc.getElementById('btn-overview-pip-hide').disabled, true, 'Hide PiP button must be disabled when PiP not visible');
+
+  // Resolve slow driver status
+  resolveDriverStatus();
+  await flushMicrotasks();
+  await flushMicrotasks();
+
+  // 3. Clicking copyable TCC Bundle ID copies to clipboard
+  doc.querySelector('[data-copy-tcc="bundle"]').click();
+  await flushMicrotasks();
+  assert.deepEqual(clipboardWrites, ['com.trycua.driver']);
+
+  // 4. Keyboard shortcut Cmd+2 switches to preview tab
+  const keyListeners = winListeners.get('keydown') || [];
+  let prevented = false;
+  for (const fn of keyListeners) {
+    fn({ key: '2', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, preventDefault: () => { prevented = true; } });
+  }
+  assert.equal(prevented, true);
+  assert.equal(doc.getElementById('tab-preview').classList.contains('hidden'), false, 'Cmd+2 must switch to preview tab');
+  assert.equal(doc.getElementById('tab-overview').classList.contains('hidden'), true);
 });

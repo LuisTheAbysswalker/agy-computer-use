@@ -19,6 +19,8 @@
   const CURSOR_ROTATES = ['heading', 'lean', 'off'];
   const DRIVER_CHECK_KEYS = ['permissions', 'screen', 'pointer', 'typing'];
 
+  const TAB_STORAGE_KEY = 'agy-cu-settings-tab';
+
   const state = {
     tab: 'overview',
     settings: null,
@@ -35,6 +37,9 @@
     selectedToolName: '',
     resetArmed: false,
     resetTimer: null,
+    permsCollapsed: false,
+    permsUserToggled: false,
+    refreshBusy: false,
     // Section III #11: Driver Runtime Cockpit & Virtual Cursor Workshop
     driverStatus: null,
     driverLoading: true,
@@ -83,8 +88,9 @@
     document.title = t('settings.page_title');
   }
 
-  function switchTab(nextTab) {
+  function switchTab(nextTab, { preserveScroll = false, persist = true } = {}) {
     if (!TAB_KEYS.includes(nextTab)) return;
+    const changed = state.tab !== nextTab;
     state.tab = nextTab;
     document.querySelectorAll('.nav-item').forEach((btn) => {
       const active = btn.dataset.tab === nextTab;
@@ -94,7 +100,38 @@
     document.querySelectorAll('.tab-panel').forEach((panel) => {
       panel.classList.toggle('hidden', panel.id !== `tab-${nextTab}`);
     });
+    if (persist) {
+      try {
+        window.sessionStorage?.setItem(TAB_STORAGE_KEY, nextTab);
+      } catch {
+        // Ignore storage restrictions.
+      }
+    }
+    if (changed && !preserveScroll) {
+      const scrollEl = $('main-scroll');
+      if (scrollEl) scrollEl.scrollTop = 0;
+    }
     updateSectionHeader();
+  }
+
+  function pulseHighlight(el) {
+    if (!el) return;
+    el.classList.remove('row-highlight');
+    void el.offsetWidth;
+    el.classList.add('row-highlight');
+    setTimeout(() => el.classList.remove('row-highlight'), 1800);
+  }
+
+  function renderPermissionsCollapse() {
+    const permCard = $('card-permissions');
+    const toggleBtn = $('btn-perm-toggle');
+    const toggleLabel = $('btn-perm-toggle-label');
+    if (!permCard) return;
+    permCard.classList.toggle('is-collapsed', Boolean(state.permsCollapsed));
+    if (toggleBtn) toggleBtn.setAttribute('aria-expanded', state.permsCollapsed ? 'false' : 'true');
+    if (toggleLabel) {
+      toggleLabel.textContent = state.permsCollapsed ? t('perm.summary.expand') : t('perm.summary.collapse');
+    }
   }
 
   function classifyToolCategory(name) {
@@ -587,7 +624,7 @@
     const d = state.diagnostics;
     if (!d) return;
 
-    const verText = `v${d.version || BOOT.version || '0.3.21'}`;
+    const verText = `v${d.version || BOOT.version || '0.3.22'}`;
     if ($('nav-version')) $('nav-version').textContent = verText;
     if ($('about-version')) $('about-version').textContent = verText;
 
@@ -659,6 +696,25 @@
       if (btnPermAgy) {
         btnPermAgy.className = pip.nativeScreenCaptureAccess === true ? 'btn-secondary' : 'btn-primary';
       }
+      const allThreeReady = Boolean(perms?.accessibility && perms?.screenRecording && pip.nativeScreenCaptureAccess === true);
+      const permSummaryPill = $('perm-summary-pill');
+      if (permSummaryPill) {
+        if (allThreeReady) {
+          permSummaryPill.textContent = t('perm.summary.all_ready');
+          permSummaryPill.className = 'status-pill ok';
+        } else if (perms || typeof pip.nativeScreenCaptureAccess === 'boolean') {
+          permSummaryPill.textContent = t('perm.summary.needs_attention');
+          permSummaryPill.className = 'status-pill warn';
+        } else {
+          permSummaryPill.className = 'status-pill hidden';
+        }
+      }
+      if (!state.permsUserToggled) {
+        state.permsCollapsed = allThreeReady;
+      } else if (!allThreeReady) {
+        state.permsCollapsed = false;
+      }
+      renderPermissionsCollapse();
     }
 
     // Profile KPI
@@ -703,11 +759,13 @@
     }
 
     const navPipBtn = $('btn-nav-pip');
+    const isFloating = Boolean(pip.supported && pip.visible);
     if (navPipBtn) {
-      const isFloating = Boolean(pip.supported && pip.visible);
       navPipBtn.classList.toggle('pip-active', isFloating);
       navPipBtn.textContent = isFloating ? t('settings.nav.pip_active') : t('settings.nav.pop_pip');
     }
+    if ($('btn-overview-pip-hide')) $('btn-overview-pip-hide').disabled = !isFloating;
+    if ($('btn-pip-hide')) $('btn-pip-hide').disabled = !isFloating;
 
     const pipDetail = $('pip-status-detail');
     if (pipDetail) {
@@ -872,7 +930,7 @@
     } catch (err) {
       if (!silent) {
         state.updateError = err.message || 'unknown';
-        showToast(t('ops.update.failed', { err: state.updateError }));
+        showToast(t('ops.update.failed', { err: state.updateError }), { error: true });
       }
     } finally {
       state.updateBusy = false;
@@ -917,7 +975,7 @@
       }
     } catch (err) {
       state.updateError = err.message || 'update_failed';
-      showToast(t('ops.update.failed', { err: state.updateError }));
+      showToast(t('ops.update.failed', { err: state.updateError }), { error: true });
     } finally {
       state.updateBusy = false;
       renderUpdateState();
@@ -1211,7 +1269,10 @@
     const diagBtn = $('btn-driver-diagnose');
     const diagCopyBtn = $('btn-driver-diagnose-copy');
 
-    if (refreshBtn) refreshBtn.disabled = loading;
+    if (refreshBtn) {
+      refreshBtn.disabled = loading;
+      refreshBtn.classList.toggle('is-spinning', Boolean(loading));
+    }
     loadBanner?.classList.toggle('hidden', !loading);
     offBanner?.classList.toggle('hidden', loading || available);
     card.classList.toggle('is-offline', !loading && !available);
@@ -1718,7 +1779,7 @@
     }
   }
 
-  async function loadAll({ force = false } = {}) {
+  async function loadAll({ force = false, awaitDriver = false } = {}) {
     const driverPromise = loadDriverStatus({ force, silent: true });
     try {
       const diagUrl = force ? '/api/diagnostics?force=1' : '/api/diagnostics';
@@ -1743,7 +1804,11 @@
     } catch (err) {
       showToast(t('toast.load_failed', { err: err.message }), { error: true });
     }
-    await driverPromise;
+    if (awaitDriver || force) {
+      await driverPromise;
+    } else {
+      void driverPromise.catch(() => {});
+    }
   }
 
   async function savePatch(patch, toastMsg = '') {
@@ -1775,7 +1840,7 @@
       }
     } catch (err) {
       renderSettingsControls();
-      showToast(t('toast.save_failed', { err: err.message }));
+      showToast(t('toast.save_failed', { err: err.message }), { error: true });
     }
   }
 
@@ -1804,17 +1869,44 @@
       $('btn-close-header')?.addEventListener('click', closeHostOverlay);
     }
 
-    // Pressing Esc closes the Tool Detail Modal first, then closes embedded Settings cleanly!
+    // Keyboard shortcuts: Esc (modal -> clear search -> blur -> close host), Cmd/Ctrl+1..4 tabs, '/' MCP search
     window.addEventListener('keydown', (ev) => {
+      const activeEl = document.activeElement;
+      const activeTag = activeEl?.tagName;
+      const isTyping = activeTag === 'INPUT' || activeTag === 'SELECT' || activeTag === 'TEXTAREA' || activeEl?.isContentEditable;
+
+      if ((ev.metaKey || ev.ctrlKey) && !ev.altKey && !ev.shiftKey && ['1', '2', '3', '4'].includes(ev.key)) {
+        const idx = Number(ev.key) - 1;
+        if (TAB_KEYS[idx]) {
+          ev.preventDefault();
+          switchTab(TAB_KEYS[idx]);
+          return;
+        }
+      }
+
+      if (ev.key === '/' && !ev.metaKey && !ev.ctrlKey && !ev.altKey && !isTyping && state.tab === 'mcp') {
+        const searchEl = $('tool-search');
+        if (searchEl) {
+          ev.preventDefault();
+          searchEl.focus();
+          return;
+        }
+      }
+
       if (ev.key !== 'Escape') return;
       if (state.selectedToolName) {
         closeToolModal();
         return;
       }
+      if (activeEl && activeEl.id === 'tool-search' && activeEl.value) {
+        activeEl.value = '';
+        state.searchQuery = '';
+        renderToolsSection();
+        return;
+      }
       if (IS_EMBEDDED_HOST) {
-        const activeTag = document.activeElement?.tagName;
-        if (activeTag === 'INPUT' || activeTag === 'SELECT' || activeTag === 'TEXTAREA') {
-          document.activeElement.blur();
+        if (isTyping) {
+          activeEl.blur();
           return;
         }
         closeHostOverlay();
@@ -1873,8 +1965,29 @@
     $('set-language')?.addEventListener('change', (ev) => onSelectLanguage(ev.target.value));
 
     $('btn-refresh-diag')?.addEventListener('click', async () => {
-      await loadAll({ force: true });
-      showToast(t('toast.refreshed'));
+      const btn = $('btn-refresh-diag');
+      if (state.refreshBusy) return;
+      state.refreshBusy = true;
+      if (btn) {
+        btn.disabled = true;
+        btn.classList.add('is-spinning');
+      }
+      try {
+        await loadAll({ force: true, awaitDriver: true });
+        showToast(t('toast.refreshed'));
+      } finally {
+        state.refreshBusy = false;
+        if (btn) {
+          btn.disabled = false;
+          btn.classList.remove('is-spinning');
+        }
+      }
+    });
+
+    $('btn-perm-toggle')?.addEventListener('click', () => {
+      state.permsUserToggled = true;
+      state.permsCollapsed = !state.permsCollapsed;
+      renderPermissionsCollapse();
     });
 
     // Clickable KPI quick-jump cards
@@ -1885,14 +1998,29 @@
       } else if (target === 'preview') {
         switchTab('preview');
       } else if (target === 'overview:perms') {
-        switchTab('overview');
+        switchTab('overview', { preserveScroll: true });
         const permCard = $('card-permissions');
         if (permCard && !permCard.classList.contains('hidden')) {
-          permCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          if (state.permsCollapsed) {
+            state.permsUserToggled = true;
+            state.permsCollapsed = false;
+            renderPermissionsCollapse();
+          }
+          permCard.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+          pulseHighlight(permCard);
         }
       } else if (target === 'host:driver') {
-        switchTab('host');
-        $('row-driver-path')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        if (state.diagnostics?.bridge?.binaryFound) {
+          switchTab('overview', { preserveScroll: true });
+          const cockpit = $('card-driver-cockpit');
+          cockpit?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+          pulseHighlight(cockpit);
+        } else {
+          switchTab('host', { preserveScroll: true });
+          const pathRow = $('row-driver-path');
+          pathRow?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+          pulseHighlight(pathRow);
+        }
       }
     };
     document.querySelectorAll('[data-kpi-jump]').forEach((card) => {
@@ -1934,6 +2062,22 @@
       } catch {
         showToast(t('toast.copy_failed'), { error: true });
       }
+    });
+
+    document.querySelectorAll('[data-copy-tcc]').forEach((cell) => {
+      cell.addEventListener('click', async () => {
+        const which = cell.dataset.copyTcc;
+        const valEl = which === 'bundle' ? $('driver-tcc-bundle') : $('driver-tcc-responsible');
+        const val = String(valEl?.textContent || '').trim();
+        if (!val || val === '--') return;
+        const label = which === 'bundle' ? t('settings.driver.tcc_bundle') : t('settings.driver.tcc_responsible');
+        try {
+          await navigator.clipboard.writeText(val);
+          showToast(t('settings.driver.tcc_copied', { label, value: val }));
+        } catch {
+          showToast(t('toast.copy_failed'), { error: true });
+        }
+      });
     });
 
     // Section III #11: Virtual Cursor Workshop events
@@ -2010,7 +2154,7 @@
           outEl.classList.remove('hidden');
         }
         if (!healthy) {
-          showToast(t('ops.doctor.warn_exit', { code: data.exitCode ?? 1 }));
+          showToast(t('ops.doctor.warn_exit', { code: data.exitCode ?? 1 }), { error: true });
         }
       } catch (err) {
         if (outEl) {
@@ -2018,10 +2162,10 @@
           outEl.classList.add('warn');
           outEl.classList.remove('hidden');
         }
-        showToast(t('ops.doctor.failed', { err: err.message || 'failed' }));
+        showToast(t('ops.doctor.failed', { err: err.message || 'failed' }), { error: true });
       } finally {
         btn.disabled = false;
-        btn.textContent = t('ops.doctor.btn');
+        btn.textContent = t('settings.driver.doctor_btn');
       }
     });
 
@@ -2075,7 +2219,7 @@
       } catch (err) {
         btn.disabled = false;
         btn.textContent = t('ops.reload.btn');
-        showToast(t('ops.reload.failed', { err: err.message || 'failed' }));
+        showToast(t('ops.reload.failed', { err: err.message || 'failed' }), { error: true });
       }
     });
 
@@ -2089,7 +2233,7 @@
         if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
         showToast(t(successToastKey));
       } catch (err) {
-        showToast(err.message);
+        showToast(err.message, { error: true });
       }
     }
 
@@ -2119,7 +2263,7 @@
         if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
         showToast(t('toast.perms_launched'));
       } catch (err) {
-        showToast(err.message);
+        showToast(err.message, { error: true });
       }
     });
 
@@ -2136,7 +2280,7 @@
         await loadAll();
       } catch (err) {
         ev.target.checked = !enabled;
-        showToast(err.message);
+        showToast(err.message, { error: true });
       }
     });
 
@@ -2146,7 +2290,7 @@
         await navigator.clipboard.writeText(text);
         showToast(t('toast.diag_copied'));
       } catch {
-        showToast(t('toast.copy_failed'));
+        showToast(t('toast.copy_failed'), { error: true });
       }
     });
 
@@ -2201,7 +2345,7 @@
           renderDiagnostics();
         }
       } catch (err) {
-        showToast(t('toast.pip_show_failed', { err: err.message }));
+        showToast(t('toast.pip_show_failed', { err: err.message }), { error: true });
       }
     }
 
@@ -2309,7 +2453,7 @@
       const blobUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = blobUrl;
-      a.download = `agy-computer-use-settings-v${BOOT.version || '0.3.21'}.json`;
+      a.download = `agy-computer-use-settings-v${BOOT.version || '0.3.22'}.json`;
       document.body.append(a);
       a.click();
       a.remove();
@@ -2343,7 +2487,7 @@
         }
         await savePatch(candidate, t('toast.import_done'));
       } catch {
-        showToast(t('toast.import_invalid'));
+        showToast(t('toast.import_invalid'), { error: true });
       }
     });
 
@@ -2372,9 +2516,10 @@
         state.settings = data.settings;
         renderSettingsControls();
         renderDiagnostics();
+        void loadDriverStatus({ force: true, silent: true });
         showToast(t('toast.reset_done'));
       } catch (err) {
-        showToast(err.message);
+        showToast(err.message, { error: true });
       }
     });
   }
@@ -2421,6 +2566,14 @@
   });
 
   I18N?.applyDom();
+  try {
+    const savedTab = window.sessionStorage?.getItem(TAB_STORAGE_KEY);
+    if (savedTab && TAB_KEYS.includes(savedTab)) {
+      switchTab(savedTab, { preserveScroll: true, persist: false });
+    }
+  } catch {
+    // Ignore storage restrictions.
+  }
   updateSectionHeader();
   wireEvents();
   if (IS_EMBEDDED_HOST) {

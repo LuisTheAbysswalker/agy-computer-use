@@ -5,6 +5,9 @@
   --s-card: var(--card, rgba(255, 255, 255, 0.04));
   --s-card-hover: rgba(255, 255, 255, 0.075);
   --s-surface-subtle: var(--secondary, rgba(255, 255, 255, 0.06));
+  --s-well: rgba(0, 0, 0, 0.22);
+  --s-well-hover: rgba(0, 0, 0, 0.30);
+  --s-well-border: rgba(255, 255, 255, 0.075);
   --s-border: var(--border, rgba(255, 255, 255, 0.1));
   --s-border-strong: rgba(255, 255, 255, 0.17);
   --s-text: var(--foreground, #eef2f7);
@@ -26,6 +29,9 @@
   --s-card: var(--card, #ffffff);
   --s-card-hover: #f1f5f9;
   --s-surface-subtle: rgba(15, 23, 42, 0.05);
+  --s-well: rgba(15, 23, 42, 0.032);
+  --s-well-hover: rgba(15, 23, 42, 0.06);
+  --s-well-border: rgba(15, 23, 42, 0.09);
   --s-border: var(--border, rgba(15, 23, 42, 0.1));
   --s-border-strong: rgba(15, 23, 42, 0.18);
   --s-text: var(--foreground, #0f172a);
@@ -238,6 +244,39 @@ body {
 .btn-icon svg {
   width: 14px;
   height: 14px;
+}
+
+.btn-icon:disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+
+@keyframes cu-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.btn-icon.is-spinning svg {
+  animation: cu-spin 0.72s linear infinite;
+}
+
+/* Keyboard accessibility focus ring across interactive controls */
+.btn-primary:focus-visible,
+.btn-secondary:focus-visible,
+.btn-ghost:focus-visible,
+.btn-danger:focus-visible,
+.btn-icon:focus-visible,
+.btn-pill-check:focus-visible,
+.nav-item:focus-visible,
+.lang-pill:focus-visible,
+.compact-seg-btn:focus-visible,
+.cursor-style-btn:focus-visible,
+.seg-btn:focus-visible,
+.filter-chip:focus-visible,
+.driver-tcc-cell.is-copyable:focus-visible {
+  outline: 2px solid var(--s-accent);
+  outline-offset: 2px;
 }
 
 /* Prominent Top-Right Close + Esc pill */
@@ -583,12 +622,41 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 13px 18px;
+  padding: 14px 18px;
   border-bottom: 1px solid var(--s-border);
+}
+
+.row-item.row-has-subpanel {
+  border-bottom: 0;
+  padding-bottom: 10px;
 }
 
 .row-item:last-child {
   border-bottom: 0;
+}
+
+/* Collapsible macOS permissions card */
+#card-permissions.is-collapsed .card-head-collapsible {
+  border-bottom: 0;
+}
+
+#card-permissions.is-collapsed .perm-rows-body {
+  display: none;
+}
+
+.perm-toggle-btn {
+  padding: 0 9px;
+  gap: 4px;
+}
+
+.perm-chevron {
+  width: 13px;
+  height: 13px;
+  transition: transform 0.16s ease;
+}
+
+#card-permissions.is-collapsed .perm-chevron {
+  transform: rotate(-90deg);
 }
 
 .row-item.row-disabled {
@@ -1525,15 +1593,16 @@ body {
 .row-item.row-stack {
   flex-direction: column;
   align-items: stretch;
-  gap: 10px;
+  gap: 12px;
+  padding: 14px 18px 16px;
 }
 
 .driver-banner {
-  margin: 12px 18px 0;
+  margin: 12px 18px 4px;
   padding: 9px 12px;
   border-radius: 10px;
   border: 1px solid var(--s-border);
-  background: var(--s-surface-subtle);
+  background: var(--s-well);
   color: var(--s-muted);
   font-size: 12px;
   display: flex;
@@ -1558,7 +1627,7 @@ body {
 }
 
 .driver-subpanel {
-  padding: 0 18px 14px;
+  padding: 2px 18px 16px;
   border-bottom: 1px solid var(--s-border);
   display: flex;
   flex-direction: column;
@@ -1569,30 +1638,34 @@ body {
   border-bottom: 0;
 }
 
+.driver-inline-pre {
+  margin: 0;
+}
+
 .compact-segmented {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  padding: 2px;
+  padding: 3px;
   border-radius: 9px;
-  border: 1px solid var(--s-border);
-  background: var(--s-surface-subtle);
+  border: 1px solid var(--s-well-border);
+  background: var(--s-well);
   flex-shrink: 0;
   flex-wrap: wrap;
 }
 
 .compact-seg-btn {
-  height: 25px;
+  height: 24px;
   padding: 0 10px;
   border: 0;
-  border-radius: 7px;
+  border-radius: 6px;
   background: transparent;
   color: var(--s-muted);
   font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
-  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+  transition: background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
 }
 
 .compact-seg-btn:hover:not(:disabled):not(.active) {
@@ -1615,17 +1688,17 @@ body {
 .driver-checks-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
+  gap: 10px;
 }
 
 .driver-check-pill {
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 8px 10px;
-  border-radius: 9px;
-  border: 1px solid var(--s-border);
-  background: var(--s-surface-subtle);
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--s-well-border);
+  background: var(--s-well);
   font-size: 11.5px;
 }
 
@@ -1634,12 +1707,12 @@ body {
   height: 7px;
   border-radius: 50%;
   background: var(--s-muted);
-  opacity: 0.5;
+  opacity: 0.45;
   flex-shrink: 0;
 }
 
 .driver-check-pill .check-label {
-  font-weight: 550;
+  font-weight: 540;
   color: var(--s-text);
   flex: 1;
   min-width: 0;
@@ -1656,7 +1729,7 @@ body {
 }
 
 .driver-check-pill.pass {
-  border-color: rgba(52, 211, 153, 0.36);
+  border-color: rgba(52, 211, 153, 0.34);
   background: rgba(52, 211, 153, 0.08);
 }
 
@@ -1701,19 +1774,32 @@ body {
 .driver-tcc-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  gap: 10px;
 }
 
 .driver-tcc-cell {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 7px 11px;
-  border-radius: 9px;
-  border: 1px solid var(--s-border);
-  background: var(--s-surface-subtle);
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--s-well-border);
+  background: var(--s-well);
   min-width: 0;
+  width: 100%;
+  font: inherit;
+  text-align: left;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.driver-tcc-cell.is-copyable {
+  cursor: pointer;
+}
+
+.driver-tcc-cell.is-copyable:hover {
+  background: var(--s-well-hover);
+  border-color: var(--s-border-strong);
 }
 
 .driver-tcc-cell .tcc-k {
@@ -1723,7 +1809,7 @@ body {
 }
 
 .driver-tcc-cell .tcc-v {
-  font-size: 11px;
+  font-size: 11.5px;
   color: var(--s-text);
   white-space: nowrap;
   overflow: hidden;
@@ -1732,9 +1818,9 @@ body {
 
 .driver-details {
   border-radius: 10px;
-  border: 1px solid var(--s-border);
-  background: var(--s-card);
-  padding: 7px 11px;
+  border: 1px solid var(--s-well-border);
+  background: var(--s-well);
+  padding: 8px 12px;
 }
 
 .driver-details summary {
@@ -1756,7 +1842,7 @@ body {
 .cursor-style-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
+  gap: 9px;
 }
 
 .cursor-style-btn {
@@ -1764,10 +1850,10 @@ body {
   flex-direction: column;
   align-items: flex-start;
   gap: 2px;
-  padding: 9px 11px;
+  padding: 10px 12px;
   border-radius: 10px;
-  border: 1px solid var(--s-border);
-  background: transparent;
+  border: 1px solid var(--s-well-border);
+  background: var(--s-well);
   color: var(--s-text);
   cursor: pointer;
   text-align: left;
@@ -1800,26 +1886,61 @@ body {
 }
 
 .cursor-effects-list {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
 }
 
 .cursor-effect-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 6px 10px;
-  border-radius: 9px;
-  border: 1px solid var(--s-border);
-  background: var(--s-surface-subtle);
+  gap: 10px;
+  padding: 7px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--s-well-border);
+  background: var(--s-well);
+  min-width: 0;
 }
 
 .cursor-effect-name {
   font-size: 12px;
   font-weight: 500;
   color: var(--s-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cursor-pair-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.cursor-pair-cell {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--s-well-border);
+  background: var(--s-well);
+  min-width: 0;
+}
+
+.cursor-pair-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.cursor-pair-desc {
+  font-size: 11px;
+  color: var(--s-muted);
+  line-height: 1.4;
 }
 
 .cursor-themes-chips {
@@ -1869,6 +1990,10 @@ body {
   .driver-tcc-grid,
   .cursor-style-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .cursor-effects-list,
+  .cursor-pair-grid {
+    grid-template-columns: 1fr;
   }
   .row-item {
     flex-direction: column;
