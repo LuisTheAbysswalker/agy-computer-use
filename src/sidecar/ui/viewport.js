@@ -8,6 +8,7 @@
   lbZoomLabel,
   isViewer,
   isExpanded,
+  onRender = null,
 }) {
   let bitmap = null;
   let zoom = 1;
@@ -77,6 +78,9 @@
   }
 
   function scheduleRender() {
+    if (typeof onRender === 'function') {
+      onRender({ zoom, panX, panY });
+    }
     if (rafId) return;
     rafId = requestAnimationFrame(renderNow);
   }
@@ -218,6 +222,9 @@
   return {
     get hasFrame() {
       return Boolean(bitmap);
+    },
+    getTransform() {
+      return { zoom, panX, panY };
     },
     setBitmap,
     clearBitmap,

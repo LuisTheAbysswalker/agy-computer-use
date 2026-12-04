@@ -981,7 +981,7 @@ body {
 /* Segmented Profile Selector */
 .segmented {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
   padding: 15px 18px 10px;
 }
@@ -1496,10 +1496,16 @@ body {
     padding: 4px 16px 32px;
   }
   .segmented {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .row-item {
     flex-direction: column;
     align-items: flex-start;
+  }
+}
+
+@media (max-width: 480px) {
+  .segmented {
+    grid-template-columns: 1fr;
   }
 }

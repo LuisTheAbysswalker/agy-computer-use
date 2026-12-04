@@ -177,6 +177,411 @@
     }
   }
 
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const VIRTUAL_CURSOR_SVG =
+    '<svg viewBox="0 0 24 24" fill="none" aria-hidden="true">' +
+    '<path d="M4.2 3.2L19.4 10.6L12.6 12.8L10.1 19.6L4.2 3.2Z" ' +
+    'fill="#ffffff" stroke="rgba(15, 23, 42, 0.92)" stroke-width="1.65" stroke-linejoin="round"/></svg>';
+
+  function createSvgEl(doc, tag) {
+    if (typeof doc?.createElementNS === 'function') {
+      return doc.createElementNS(SVG_NS, tag);
+    }
+    return doc?.createElement?.(tag) || null;
+  }
+
+  /**
+   * Reusable cross-platform virtual AI agent cursor overlay shared across
+   * Aux Pane preview, Lightbox, and standalone HD `/viewer`.
+   * Maps normalized window coordinates using contain/aspect-fit (`resizeAspect`)
+   * plus optional `{ zoom, panX, panY }` transforms.
+   */
+  function createVirtualCursorOverlay({
+    layerEl = null,
+    viewportEl = null,
+    getSourceSize = null,
+    getTransform = null,
+    fadeMs = 3_800,
+    trailFadeMs = 900,
+    clickPulseMs = 140,
+    maxEventAgeMs = 4_500,
+    nowFn = () => Date.now(),
+    rafFn = null,
+    cancelRafFn = null,
+  } = {}) {
+    let enabled = true;
+    let visible = false;
+    let destroyed = false;
+    let lastSeq = 0;
+    let sourceSize = null;
+    let lastCursor = null;
+    let fadeTimer = null;
+    let clickTimer = null;
+    let trailTimer = null;
+    let pendingRafId = null;
+    let rafGen = 0;
+    let ownedNodes = [];
+
+    let trailEl = layerEl?.querySelector?.('.vcursor-trail') || null;
+    let trailLineEl = layerEl?.querySelector?.('.vcursor-trail-line') || null;
+    let rippleEl = layerEl?.querySelector?.('.vcursor-ripple') || null;
+    let pointerEl = layerEl?.querySelector?.('.vcursor-pointer') || null;
+
+    if (layerEl && (!trailEl || !trailLineEl || !rippleEl || !pointerEl)) {
+      const doc = layerEl.ownerDocument || (typeof document !== 'undefined' ? document : null);
+      if (doc && typeof doc.createElement === 'function') {
+        if (!trailEl) {
+          trailEl = createSvgEl(doc, 'svg');
+          if (trailEl) {
+            trailEl.setAttribute?.('class', 'vcursor-trail');
+            if (trailEl.classList?.add) trailEl.classList.add('vcursor-trail');
+            trailLineEl = createSvgEl(doc, 'line');
+            if (trailLineEl) {
+              trailLineEl.setAttribute?.('class', 'vcursor-trail-line');
+              if (trailLineEl.classList?.add) trailLineEl.classList.add('vcursor-trail-line');
+              trailLineEl.setAttribute?.('x1', '0');
+              trailLineEl.setAttribute?.('y1', '0');
+              trailLineEl.setAttribute?.('x2', '0');
+              trailLineEl.setAttribute?.('y2', '0');
+              trailEl.appendChild?.(trailLineEl);
+            }
+            layerEl.appendChild?.(trailEl);
+            ownedNodes.push(trailEl);
+          }
+        }
+        if (!rippleEl) {
+          rippleEl = doc.createElement('div');
+          rippleEl.className = 'vcursor-ripple';
+          layerEl.appendChild?.(rippleEl);
+          ownedNodes.push(rippleEl);
+        }
+        if (!pointerEl) {
+          pointerEl = doc.createElement('div');
+          pointerEl.className = 'vcursor-pointer';
+          pointerEl.innerHTML = VIRTUAL_CURSOR_SVG;
+          layerEl.appendChild?.(pointerEl);
+          ownedNodes.push(pointerEl);
+        }
+      }
+    }
+
+    function scheduleRaf(cb) {
+      cancelPendingRaf();
+      const gen = ++rafGen;
+      const run = () => {
+        pendingRafId = null;
+        if (destroyed || gen !== rafGen) return;
+        cb();
+      };
+      if (typeof rafFn === 'function') {
+        pendingRafId = rafFn(run);
+      } else if (typeof requestAnimationFrame === 'function') {
+        pendingRafId = requestAnimationFrame(run);
+      } else {
+        run();
+      }
+    }
+
+    function cancelPendingRaf() {
+      rafGen += 1;
+      if (pendingRafId !== null && pendingRafId !== undefined) {
+        if (typeof cancelRafFn === 'function') {
+          cancelRafFn(pendingRafId);
+        } else if (typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(pendingRafId);
+        }
+        pendingRafId = null;
+      }
+    }
+
+    function resolveAspectRatio(tf) {
+      const explicitAspect = Number(tf?.resizeAspect);
+      if (Number.isFinite(explicitAspect) && explicitAspect > 0) {
+        return explicitAspect;
+      }
+      const dynamicSize = typeof getSourceSize === 'function' ? getSourceSize() : null;
+      const dw = Number(dynamicSize?.width || 0);
+      const dh = Number(dynamicSize?.height || 0);
+      if (Number.isFinite(dw) && Number.isFinite(dh) && dw > 0 && dh > 0) {
+        return dw / dh;
+      }
+      const tfW = Number(tf?.sourceWidth || 0);
+      const tfH = Number(tf?.sourceHeight || 0);
+      if (Number.isFinite(tfW) && Number.isFinite(tfH) && tfW > 0 && tfH > 0) {
+        return tfW / tfH;
+      }
+      if (sourceSize && sourceSize.width > 0 && sourceSize.height > 0) {
+        return sourceSize.width / sourceSize.height;
+      }
+      return 0;
+    }
+
+    function mapPoint(nx, ny) {
+      const rect = viewportEl?.getBoundingClientRect?.();
+      if (!rect || !Number.isFinite(rect.width) || !Number.isFinite(rect.height) || rect.width < 4 || rect.height < 4) {
+        return null;
+      }
+      const boxW = rect.width;
+      const boxH = rect.height;
+      const tf = typeof getTransform === 'function' ? getTransform() || {} : {};
+      const srcAspect = resolveAspectRatio(tf);
+
+      let vw = boxW;
+      let vh = boxH;
+      let vx = 0;
+      let vy = 0;
+      if (srcAspect > 0) {
+        const boxAspect = boxW / boxH;
+        if (srcAspect > boxAspect) {
+          vh = boxW / srcAspect;
+          vy = (boxH - vh) / 2;
+        } else {
+          vw = boxH * srcAspect;
+          vx = (boxW - vw) / 2;
+        }
+      }
+
+      const rawX = vx + Math.max(0, Math.min(1, Number(nx))) * vw;
+      const rawY = vy + Math.max(0, Math.min(1, Number(ny))) * vh;
+      const zoomRaw = Number(tf.zoom);
+      const zoom = Number.isFinite(zoomRaw) && zoomRaw > 0 ? zoomRaw : 1;
+      const panX = Number.isFinite(Number(tf.panX)) ? Number(tf.panX) : 0;
+      const panY = Number.isFinite(Number(tf.panY)) ? Number(tf.panY) : 0;
+
+      return {
+        x: Math.round((boxW / 2 + (rawX - boxW / 2) * zoom + panX) * 10) / 10,
+        y: Math.round((boxH / 2 + (rawY - boxH / 2) * zoom + panY) * 10) / 10,
+      };
+    }
+
+    function clearVisualClasses() {
+      pointerEl?.classList?.remove('visible', 'clicking', 'instant');
+      rippleEl?.classList?.remove('active', 'double', 'right', 'soft');
+      trailEl?.classList?.remove('visible');
+    }
+
+    function hide({ resetSeq = false } = {}) {
+      clearTimeout(fadeTimer);
+      clearTimeout(clickTimer);
+      clearTimeout(trailTimer);
+      fadeTimer = null;
+      clickTimer = null;
+      trailTimer = null;
+      cancelPendingRaf();
+      clearVisualClasses();
+      visible = false;
+      lastCursor = null;
+      if (resetSeq) {
+        lastSeq = 0;
+      }
+    }
+
+    function setEnabled(nextEnabled) {
+      enabled = Boolean(nextEnabled);
+      if (!enabled) {
+        hide();
+      }
+    }
+
+    function setSourceSize(width, height) {
+      const w = Number(width || 0);
+      const h = Number(height || 0);
+      if (Number.isFinite(w) && Number.isFinite(h) && w > 16 && h > 16) {
+        sourceSize = { width: w, height: h };
+        if (visible) reposition({ instant: true });
+      }
+    }
+
+    function reposition({ instant = true } = {}) {
+      if (destroyed || !enabled || !visible || !lastCursor || !pointerEl) return false;
+      const pt = mapPoint(lastCursor.nx, lastCursor.ny);
+      if (!pt) return false;
+      if (instant) pointerEl.classList?.add('instant');
+      else pointerEl.classList?.remove('instant');
+      if (pointerEl.style) {
+        pointerEl.style.transform = `translate3d(${pt.x}px, ${pt.y}px, 0)`;
+      }
+      if (
+        trailEl?.classList?.contains?.('visible') &&
+        trailLineEl &&
+        lastCursor.fromNx !== null &&
+        lastCursor.fromNy !== null
+      ) {
+        const fromPt = mapPoint(lastCursor.fromNx, lastCursor.fromNy);
+        if (fromPt) {
+          trailLineEl.setAttribute?.('x1', String(fromPt.x));
+          trailLineEl.setAttribute?.('y1', String(fromPt.y));
+          trailLineEl.setAttribute?.('x2', String(pt.x));
+          trailLineEl.setAttribute?.('y2', String(pt.y));
+        }
+      }
+      return true;
+    }
+
+    function apply(payload, { forceReplay = false } = {}) {
+      if (destroyed) return false;
+      if (!enabled) {
+        hide();
+        return false;
+      }
+      if (!payload || typeof payload !== 'object' || !pointerEl) return false;
+
+      const seq = Number(payload.seq || 0);
+      if (!forceReplay && seq > 0 && seq <= lastSeq) return false;
+      const ts = Number(payload.ts || 0);
+      const nowMs = nowFn();
+      if (ts > 0 && nowMs - ts > maxEventAgeMs) return false;
+
+      const nx = Number(payload.nx);
+      const ny = Number(payload.ny);
+      if (!Number.isFinite(nx) || !Number.isFinite(ny)) return false;
+
+      const sw = Number(payload.sourceWidth || 0);
+      const sh = Number(payload.sourceHeight || 0);
+      if (sw > 16 && sh > 16) {
+        sourceSize = { width: sw, height: sh };
+      }
+
+      const targetPt = mapPoint(nx, ny);
+      if (!targetPt) return false;
+
+      if (seq > 0) lastSeq = seq;
+
+      const action = String(payload.action || 'click');
+      const button = String(payload.button || 'left');
+      const fromNx = payload.fromNx !== null && payload.fromNx !== undefined ? Number(payload.fromNx) : null;
+      const fromNy = payload.fromNy !== null && payload.fromNy !== undefined ? Number(payload.fromNy) : null;
+      const hasDragFrom =
+        action === 'drag' &&
+        fromNx !== null &&
+        fromNy !== null &&
+        Number.isFinite(fromNx) &&
+        Number.isFinite(fromNy);
+
+      const prevCursor = lastCursor;
+      const isNearDupRipple =
+        Boolean(prevCursor) &&
+        prevCursor.action === action &&
+        nowMs - (prevCursor.at || 0) < 220 &&
+        Math.hypot(nx - prevCursor.nx, ny - prevCursor.ny) < 0.015;
+
+      lastCursor = {
+        nx,
+        ny,
+        fromNx: hasDragFrom ? fromNx : null,
+        fromNy: hasDragFrom ? fromNy : null,
+        action,
+        button,
+        at: nowMs,
+      };
+
+      const wasVisible = visible && Boolean(pointerEl.classList?.contains?.('visible'));
+      visible = true;
+
+      if (hasDragFrom) {
+        const fromPt = mapPoint(fromNx, fromNy);
+        if (fromPt && pointerEl.style) {
+          pointerEl.classList?.add('instant', 'visible');
+          pointerEl.style.transform = `translate3d(${fromPt.x}px, ${fromPt.y}px, 0)`;
+          if (trailLineEl && trailEl) {
+            trailLineEl.setAttribute?.('x1', String(fromPt.x));
+            trailLineEl.setAttribute?.('y1', String(fromPt.y));
+            trailLineEl.setAttribute?.('x2', String(targetPt.x));
+            trailLineEl.setAttribute?.('y2', String(targetPt.y));
+            trailEl.classList?.add('visible');
+            clearTimeout(trailTimer);
+            trailTimer = setTimeout(() => {
+              trailTimer = null;
+              trailEl?.classList?.remove('visible');
+            }, trailFadeMs);
+          }
+          scheduleRaf(() => {
+            if (!visible || !enabled || !pointerEl) return;
+            pointerEl.classList?.remove('instant');
+            const latestTarget = mapPoint(nx, ny) || targetPt;
+            if (pointerEl.style) {
+              pointerEl.style.transform = `translate3d(${latestTarget.x}px, ${latestTarget.y}px, 0)`;
+            }
+          });
+        }
+      } else {
+        trailEl?.classList?.remove('visible');
+        if (!wasVisible) {
+          pointerEl.classList?.add('instant');
+        } else {
+          pointerEl.classList?.remove('instant');
+        }
+        if (pointerEl.style) {
+          pointerEl.style.transform = `translate3d(${targetPt.x}px, ${targetPt.y}px, 0)`;
+        }
+        pointerEl.classList?.add('visible');
+        if (!wasVisible) {
+          scheduleRaf(() => {
+            pointerEl?.classList?.remove('instant');
+          });
+        }
+      }
+
+      if (!isNearDupRipple) {
+        pointerEl.classList?.add('clicking');
+        clearTimeout(clickTimer);
+        clickTimer = setTimeout(() => {
+          clickTimer = null;
+          pointerEl?.classList?.remove('clicking');
+        }, clickPulseMs);
+
+        if (rippleEl) {
+          rippleEl.classList?.remove('active', 'double', 'right', 'soft');
+          rippleEl.style?.setProperty?.('--rx', `${targetPt.x}px`);
+          rippleEl.style?.setProperty?.('--ry', `${targetPt.y}px`);
+          if (action === 'double_click') rippleEl.classList?.add('double');
+          if (action === 'right_click' || button === 'right') rippleEl.classList?.add('right');
+          if (action === 'scroll' || action === 'type_text' || action === 'set_value') {
+            rippleEl.classList?.add('soft');
+          }
+          void rippleEl.offsetWidth;
+          rippleEl.classList?.add('active');
+        }
+      }
+
+      clearTimeout(fadeTimer);
+      fadeTimer = setTimeout(() => {
+        fadeTimer = null;
+        visible = false;
+        lastCursor = null;
+        pointerEl?.classList?.remove('visible', 'clicking');
+        trailEl?.classList?.remove('visible');
+      }, fadeMs);
+
+      return true;
+    }
+
+    function destroy() {
+      destroyed = true;
+      hide({ resetSeq: true });
+      for (const node of ownedNodes) {
+        node?.remove?.();
+      }
+      ownedNodes = [];
+    }
+
+    return {
+      mapPoint,
+      apply,
+      reposition,
+      hide,
+      setEnabled,
+      setSourceSize,
+      destroy,
+      get isVisible() {
+        return visible;
+      },
+      get enabled() {
+        return enabled;
+      },
+    };
+  }
+
   globalScope.AgyCuShared = {
     ICONS,
     readAndScrubToken,
@@ -186,5 +591,6 @@
     formatRelativeTime,
     debounce,
     copyPngBlobToBrowserClipboard,
+    createVirtualCursorOverlay,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

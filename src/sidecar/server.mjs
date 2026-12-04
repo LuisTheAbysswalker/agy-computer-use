@@ -7,7 +7,7 @@ import { createHostSidebarInjector } from '../cdp/injector.mjs';
 import { CuaError, CuaMcpBridge, extractStructuredContent } from '../cua/bridge.mjs';
 import { FrameCaptureService } from '../cua/capture.mjs';
 import { DiscoveryService } from '../cua/discovery.mjs';
-import { DESKTOP_CORE_TOOLS, MINIMAL_TOOLS, createToolPolicy } from '../mcp/profiles.mjs';
+import { DESKTOP_BROWSER_TOOLS, DESKTOP_CORE_TOOLS, MINIMAL_TOOLS, createToolPolicy } from '../mcp/profiles.mjs';
 import { createPipManager } from '../pip/manager.mjs';
 import { clearRuntimeEndpoint, writeRuntimeEndpoint } from '../pip/runtime-bridge.mjs';
 import { resolveCallerConversationFromTranscripts } from '../pip/transcript-attribution.mjs';
@@ -650,6 +650,7 @@ export async function createLivePaneServer(options = {}) {
             defaults: DEFAULT_SETTINGS,
             profileSets: {
               desktop: [...DESKTOP_CORE_TOOLS],
+              'desktop+browser': [...DESKTOP_BROWSER_TOOLS],
               minimal: [...MINIMAL_TOOLS],
             },
             toolsCatalog,

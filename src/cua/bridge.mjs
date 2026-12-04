@@ -13,6 +13,27 @@ import { NdjsonLineFramer } from '../shared/ndjson.mjs';
 import { terminateChildProcess } from '../shared/process.mjs';
 
 const execFileAsync = promisify(execFile);
+const SESSION_UNSAFE_RE = /[\u0000-\u0020\u007f\s]/;
+
+export function validateSessionId(sessionId) {
+  if (typeof sessionId !== 'string') {
+    throw new CuaError('INVALID_ARGUMENT', 'session must be a non-empty string');
+  }
+  if (sessionId.length === 0 || sessionId.length > 128) {
+    throw new CuaError('INVALID_ARGUMENT', 'session must be a non-empty string up to 128 characters');
+  }
+  if (SESSION_UNSAFE_RE.test(sessionId)) {
+    throw new CuaError('INVALID_ARGUMENT', 'session must not contain whitespace or control characters');
+  }
+  if (sessionId.startsWith('-')) {
+    throw new CuaError('INVALID_ARGUMENT', 'session must not start with "-"');
+  }
+  const lower = sessionId.toLowerCase();
+  if (lower === '(implicit)' || lower === 'implicit') {
+    throw new CuaError('INVALID_ARGUMENT', 'Implicit/anonymous sessions cannot be individually revoked');
+  }
+  return sessionId;
+}
 
 function isProcessAlive(proc) {
   if (!proc) return false;
@@ -388,7 +409,39 @@ export class CuaMcpBridge {
       windowsHide: true,
     });
     const parsed = JSON.parse(String(stdout || '{}').trim() || '{}');
-    return Array.isArray(parsed.sessions) ? parsed.sessions : [];
+    if (Array.isArray(parsed)) return parsed;
+    return Array.isArray(parsed?.sessions) ? parsed.sessions : [];
+  }
+
+  /**
+   * Revoke a single named session via `cua-driver revoke --session <sessionId>`.
+   * Strictly validates the session ID (fail-closed) to reject empty, anonymous/implicit,
+   * flag-like (`-`-prefixed), or whitespace/control-character payloads.
+   */
+  async revokeSession(sessionId, { timeoutMs = 5_000 } = {}) {
+    const cleanId = validateSessionId(sessionId);
+    let resCli;
+    try {
+      resCli = await this.runCli(['revoke', '--session', cleanId], { timeoutMs });
+    } catch (err) {
+      if (err instanceof CuaError) throw err;
+      if (err?.killed) {
+        throw new CuaError('TIMEOUT', `Revoking session "${cleanId}" timed out after ${timeoutMs}ms`);
+      }
+      const detail = String(err?.stderr || err?.stdout || '').trim();
+      throw new CuaError(
+        'REVOKE_FAILED',
+        detail || `Failed to revoke session "${cleanId}"`,
+        typeof err?.code === 'number' ? { exitCode: err.code } : null,
+      );
+    }
+    return {
+      ok: true,
+      revokedSession: cleanId,
+      stdout: resCli.stdout,
+      stderr: resCli.stderr,
+      output: resCli.stdout || resCli.stderr,
+    };
   }
 
   /**

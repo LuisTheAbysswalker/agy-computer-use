@@ -18,11 +18,20 @@
   const DEFAULT_EXPANDED_DIM = 1600;
   const DEFAULT_STREAM_QUALITY = 82;
   const STATE_POLL_MS = 2200;
+  const STATE_POLL_ACTIVE_MS = 900;
+  const SESSION_REVOKE_ARM_MS = 3500;
 
   const state = {
     windows: [],
     displays: [],
     sessions: [],
+    sessionsOpen: false,
+    sessionsLoaded: false,
+    sessionsError: '',
+    lastSessionsSignature: '',
+    sessionRevokeArmed: '',
+    sessionRevokeTimer: null,
+    sessionRevokeBusy: new Set(),
     ownedDisplayIds: [],
     recentActivity: [],
     activityOpen: false,
@@ -38,6 +47,10 @@
     userCollapsedPreview: false,
     agentTarget: null,
     agentActive: false,
+    virtualCursorEnabled: true,
+    activeTargetBounds: null,
+    pipCursor: null,
+    frameSize: null,
     paused: false,
     expanded: IS_VIEWER,
     fpsMode: 'auto',
@@ -81,6 +94,7 @@
     btnCollapsePreview: document.getElementById('btn-collapse-preview'),
     stageWrap: document.getElementById('stage-wrap'),
     previewCanvas: document.getElementById('preview-canvas'),
+    stageCursorLayer: document.getElementById('stage-cursor-layer'),
     stageEmpty: document.getElementById('stage-empty'),
     stageEmptyText: document.getElementById('stage-empty-text'),
     captionApp: document.getElementById('caption-app'),
@@ -96,6 +110,11 @@
     activityCountBadge: document.getElementById('activity-count-badge'),
     activityList: document.getElementById('activity-list'),
     btnActivityClear: document.getElementById('btn-activity-clear'),
+    sessionsPanel: document.getElementById('sessions-panel'),
+    sessionsHead: document.getElementById('sessions-head'),
+    sessionsChevron: document.getElementById('sessions-chevron'),
+    sessionsCountBadge: document.getElementById('sessions-count-badge'),
+    sessionsList: document.getElementById('sessions-list'),
     fpsSelect: document.getElementById('fps-select'),
     btnOpenSettings: document.getElementById('btn-open-settings'),
     btnPipToggle: document.getElementById('btn-pip-toggle'),
@@ -121,6 +140,7 @@
     lightbox: document.getElementById('lightbox'),
     lbViewport: document.getElementById('lb-viewport'),
     lbCanvas: document.getElementById('lb-canvas'),
+    lbCursorLayer: document.getElementById('lb-cursor-layer'),
     lbTitle: document.getElementById('lb-title'),
     lbDims: document.getElementById('lb-dims'),
     lbLiveDot: document.getElementById('lb-live-dot'),
@@ -142,20 +162,118 @@
     lbZoomLabel: el.lbZoomLabel,
     isViewer: IS_VIEWER,
     isExpanded: () => state.expanded,
+    onRender: () => repositionActiveVirtualCursor(),
   });
 
   let frameAbort = null;
   let frameTimer = null;
-  let pollInterval = null;
+  let pollTimer = null;
   let toastTimer = null;
   let captureSeq = 0;
+  let unloaded = false;
 
-  function showToast(msg) {
+  function getVirtualCursorSourceSize() {
+    if (state.frameSize && state.frameSize.width > 16 && state.frameSize.height > 16) {
+      return state.frameSize;
+    }
+    if (state.activeTargetBounds && state.activeTargetBounds.width > 16 && state.activeTargetBounds.height > 16) {
+      return state.activeTargetBounds;
+    }
+    const win = getSelectedWindow();
+    if (win?.bounds && win.bounds.width > 16 && win.bounds.height > 16) {
+      return { width: win.bounds.width, height: win.bounds.height };
+    }
+    return null;
+  }
+
+  const stageCursorOverlay =
+    !IS_VIEWER &&
+    typeof SHARED.createVirtualCursorOverlay === 'function' &&
+    el.stageCursorLayer &&
+    el.stageWrap
+      ? SHARED.createVirtualCursorOverlay({
+          layerEl: el.stageCursorLayer,
+          viewportEl: el.stageWrap,
+          getSourceSize: getVirtualCursorSourceSize,
+          getTransform: () => ({ zoom: 1, panX: 0, panY: 0 }),
+        })
+      : null;
+
+  const lbCursorOverlay =
+    typeof SHARED.createVirtualCursorOverlay === 'function' && el.lbCursorLayer && el.lbViewport
+      ? SHARED.createVirtualCursorOverlay({
+          layerEl: el.lbCursorLayer,
+          viewportEl: el.lbViewport,
+          getSourceSize: getVirtualCursorSourceSize,
+          getTransform: () => (typeof viewport.getTransform === 'function' ? viewport.getTransform() : { zoom: 1, panX: 0, panY: 0 }),
+        })
+      : null;
+
+  function isSelectedMatchingActiveTarget(selected, activeTarget) {
+    if (!selected || !activeTarget) return false;
+    const selPid = Number(selected.pid || 0);
+    const actPid = Number(activeTarget.pid || 0);
+    if (!selPid || !actPid || selPid !== actPid) return false;
+    const selWid = Number(selected.windowId || 0);
+    const actWid = Number(activeTarget.windowId || 0);
+    if (actWid > 0 && selWid > 0) return selWid === actWid;
+    return true;
+  }
+
+  function hideAllVirtualCursors({ resetSeq = false } = {}) {
+    stageCursorOverlay?.hide({ resetSeq });
+    lbCursorOverlay?.hide({ resetSeq });
+  }
+
+  function repositionActiveVirtualCursor() {
+    if (IS_VIEWER || state.expanded) {
+      lbCursorOverlay?.reposition({ instant: true });
+    } else if (state.previewOpen) {
+      stageCursorOverlay?.reposition({ instant: true });
+    }
+  }
+
+  function syncVirtualCursors() {
+    const enabled = state.virtualCursorEnabled !== false;
+    stageCursorOverlay?.setEnabled(enabled);
+    lbCursorOverlay?.setEnabled(enabled);
+
+    if (state.activeTargetBounds?.width > 16 && state.activeTargetBounds?.height > 16) {
+      stageCursorOverlay?.setSourceSize(state.activeTargetBounds.width, state.activeTargetBounds.height);
+      lbCursorOverlay?.setSourceSize(state.activeTargetBounds.width, state.activeTargetBounds.height);
+    }
+
+    if (!enabled || state.paused || !isSelectedMatchingActiveTarget(state.selected, state.agentTarget)) {
+      hideAllVirtualCursors();
+      return;
+    }
+
+    if (IS_VIEWER) {
+      if (state.pipCursor) lbCursorOverlay?.apply(state.pipCursor);
+      return;
+    }
+
+    if (state.expanded) {
+      stageCursorOverlay?.hide();
+      if (state.pipCursor) lbCursorOverlay?.apply(state.pipCursor);
+    } else if (state.previewOpen) {
+      lbCursorOverlay?.hide();
+      if (state.pipCursor) stageCursorOverlay?.apply(state.pipCursor);
+    } else {
+      hideAllVirtualCursors();
+    }
+  }
+
+  function showToast(msg, { isError = false } = {}) {
     if (!el.toast) return;
     el.toast.textContent = msg;
+    el.toast.classList.toggle('error', Boolean(isError));
     el.toast.classList.remove('hidden');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.toast.classList.add('hidden'), 2400);
+    toastTimer = setTimeout(() => {
+      el.toast.classList.add('hidden');
+      el.toast.classList.remove('error');
+    }, isError ? 3200 : 2400);
   }
 
   function setPill(mode, text) {
@@ -320,13 +438,20 @@
 
   function selectWindowForInlinePreview(win) {
     if (!win?.pid || !win?.windowId) return;
+    const targetChanged =
+      !state.selected || state.selected.pid !== win.pid || state.selected.windowId !== win.windowId;
     state.selected = { pid: win.pid, windowId: win.windowId };
     state.autoFollow = false;
     state.previewOpen = true;
     state.userCollapsedPreview = false;
     state.lastEtag = '';
+    if (targetChanged) {
+      state.frameSize = null;
+      hideAllVirtualCursors({ resetSeq: true });
+    }
     renderWindowList();
     syncControlsUI();
+    syncVirtualCursors();
     scheduleNextFrame(10);
   }
 
@@ -452,6 +577,280 @@
         });
       }
       el.activityList.append(row);
+    }
+  }
+
+  function isImplicitSession(sessionObj) {
+    if (!sessionObj || typeof sessionObj !== 'object') return true;
+    if (sessionObj.implicit === true) return true;
+    const raw = typeof sessionObj.session === 'string' ? sessionObj.session.trim() : '';
+    if (!raw || raw === '(implicit)' || raw === 'implicit') return true;
+    return false;
+  }
+
+  function extractSessionDisplayIds(sessionObj) {
+    if (!sessionObj || typeof sessionObj !== 'object') return [];
+    const list = Array.isArray(sessionObj.displayIds)
+      ? sessionObj.displayIds
+      : Array.isArray(sessionObj.display_ids)
+        ? sessionObj.display_ids
+        : sessionObj.displayId !== undefined && sessionObj.displayId !== null
+          ? [sessionObj.displayId]
+          : [];
+    const seen = new Set();
+    const out = [];
+    for (const raw of list) {
+      const id = Number(raw);
+      if (Number.isInteger(id) && id > 0 && !seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
+    }
+    return out;
+  }
+
+  function disarmSessionRevoke({ rerender = true } = {}) {
+    clearTimeout(state.sessionRevokeTimer);
+    state.sessionRevokeTimer = null;
+    if (!state.sessionRevokeArmed) return;
+    state.sessionRevokeArmed = '';
+    if (rerender) renderSessionsPanel();
+  }
+
+  async function handleSessionRevokeClick(sessionId) {
+    if (IS_VIEWER || !sessionId || state.sessionRevokeBusy.has(sessionId)) return;
+
+    if (state.sessionRevokeArmed !== sessionId) {
+      clearTimeout(state.sessionRevokeTimer);
+      state.sessionRevokeArmed = sessionId;
+      state.lastSessionsSignature = '';
+      renderSessionsPanel();
+      state.sessionRevokeTimer = setTimeout(() => {
+        state.sessionRevokeTimer = null;
+        if (state.sessionRevokeArmed === sessionId) {
+          state.sessionRevokeArmed = '';
+          state.lastSessionsSignature = '';
+          renderSessionsPanel();
+        }
+      }, SESSION_REVOKE_ARM_MS);
+      return;
+    }
+
+    clearTimeout(state.sessionRevokeTimer);
+    state.sessionRevokeTimer = null;
+    state.sessionRevokeArmed = '';
+    state.sessionRevokeBusy.add(sessionId);
+    state.lastSessionsSignature = '';
+    renderSessionsPanel();
+
+    try {
+      const res = await apiFetch('/api/session/revoke', {
+        method: 'POST',
+        body: JSON.stringify({ session: sessionId }),
+      });
+      let data = null;
+      try {
+        data = await res.json();
+      } catch {
+        data = null;
+      }
+      if (!res.ok || !data || data.ok === false) {
+        throw new Error(data?.error || `HTTP ${res.status}`);
+      }
+      showToast(t('aux.sessions.revoke_ok', { session: data.revokedSession || sessionId }));
+      await pollState({ force: true });
+    } catch (err) {
+      showToast(t('aux.sessions.revoke_fail', { err: err?.message || 'failed' }), { isError: true });
+    } finally {
+      state.sessionRevokeBusy.delete(sessionId);
+      state.lastSessionsSignature = '';
+      renderSessionsPanel();
+    }
+  }
+
+  function renderSessionsPanel() {
+    if (IS_VIEWER || !el.sessionsPanel || !el.sessionsList) return;
+    const items = Array.isArray(state.sessions) ? state.sessions : [];
+
+    if (
+      state.sessionRevokeArmed &&
+      !items.some((s) => !isImplicitSession(s) && String(s.session || '').trim() === state.sessionRevokeArmed)
+    ) {
+      disarmSessionRevoke({ rerender: false });
+    }
+
+    if (el.sessionsCountBadge) {
+      el.sessionsCountBadge.textContent = String(items.length);
+      el.sessionsCountBadge.classList.toggle('active', items.length > 0);
+    }
+    if (el.sessionsChevron) {
+      el.sessionsChevron.classList.toggle('open', state.sessionsOpen);
+    }
+    if (el.sessionsHead) {
+      el.sessionsHead.setAttribute('aria-expanded', state.sessionsOpen ? 'true' : 'false');
+    }
+    el.sessionsList.classList.toggle('hidden', !state.sessionsOpen);
+    if (!state.sessionsOpen) return;
+
+    const langKey = I18N?.lang || 'zh-CN';
+    const busySig = [...state.sessionRevokeBusy].sort().join(',');
+    const itemSig = items
+      .map((s) => {
+        const implicit = isImplicitSession(s) ? 1 : 0;
+        const name = implicit ? '' : String(s.session || '').trim();
+        const disp = extractSessionDisplayIds(s).join('.');
+        const owner = String(s.ownerShortId || s.owner_short_id || '');
+        return `${name}:${implicit}:${owner}:${disp}:${s.clientKind || ''}:${s.recordingActive ? 1 : 0}`;
+      })
+      .join('|');
+    const sig = `${langKey}|${state.sessionsLoaded ? 1 : 0}|${state.sessionsError}|${state.sessionRevokeArmed}|${busySig}|${itemSig}`;
+    if (sig === state.lastSessionsSignature) {
+      // Update ticking idleSeconds and active dot in-place without destroying revoke button DOM nodes.
+      const rows = el.sessionsList.querySelectorAll('.session-row');
+      for (let i = 0; i < rows.length && i < items.length; i += 1) {
+        const s = items[i];
+        const idleSec = Math.max(0, Math.round(Number(s.idleSeconds ?? 0)));
+        const dotEl = rows[i].querySelector('.session-dot');
+        if (dotEl) dotEl.classList.toggle('active', idleSec < 15);
+        const metaEl = rows[i].querySelector('.session-meta');
+        if (metaEl) {
+          const ownerShortId = String(s.ownerShortId || s.owner_short_id || '').trim();
+          const metaParts = [
+            String(s.clientKind || 'mcp'),
+            ownerShortId ? `#${ownerShortId}` : '',
+            t('aux.sessions.idle', { sec: idleSec }),
+          ].filter(Boolean);
+          metaEl.textContent = metaParts.join(' · ');
+        }
+      }
+      return;
+    }
+    state.lastSessionsSignature = sig;
+
+    el.sessionsList.innerHTML = '';
+
+    if (!state.sessionsLoaded && !state.sessionsError) {
+      const loading = document.createElement('div');
+      loading.className = 'sessions-list-empty';
+      loading.textContent = t('aux.sessions.loading');
+      el.sessionsList.append(loading);
+      return;
+    }
+
+    if (state.sessionsError) {
+      const errNode = document.createElement('div');
+      errNode.className = 'sessions-list-error';
+      errNode.textContent = t('aux.sessions.load_error', { err: state.sessionsError });
+      el.sessionsList.append(errNode);
+      return;
+    }
+
+    if (items.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'sessions-list-empty';
+      empty.textContent = t('aux.sessions.empty');
+      el.sessionsList.append(empty);
+      return;
+    }
+
+    for (const s of items) {
+      const implicit = isImplicitSession(s);
+      const sessionId = implicit ? '' : String(s.session || '').trim();
+      const displayIds = extractSessionDisplayIds(s);
+      const ownerShortId = String(s.ownerShortId || s.owner_short_id || '').trim();
+      const idleSec = Math.max(0, Math.round(Number(s.idleSeconds ?? 0)));
+
+      const row = document.createElement('div');
+      row.className = `session-row${implicit ? ' is-implicit' : ' is-named'}`;
+      row.setAttribute('role', 'listitem');
+
+      const left = document.createElement('div');
+      left.className = 'session-row-left';
+
+      const dot = document.createElement('span');
+      dot.className = `session-dot${idleSec < 15 ? ' active' : ''}`;
+
+      const info = document.createElement('div');
+      info.className = 'session-info';
+
+      const top = document.createElement('div');
+      top.className = 'session-top';
+
+      const nameEl = document.createElement('span');
+      nameEl.className = `session-name${implicit ? ' implicit' : ''}`;
+      nameEl.textContent = implicit ? t('aux.sessions.implicit_name') : sessionId;
+      top.append(nameEl);
+
+      const typeBadge = document.createElement('span');
+      typeBadge.className = `window-row-badge ${implicit ? 'badge-implicit' : 'badge-named'}`;
+      typeBadge.textContent = implicit ? t('aux.sessions.implicit_tag') : t('aux.sessions.named_tag');
+      top.append(typeBadge);
+
+      if (displayIds.length > 0) {
+        const vdispBadge = document.createElement('span');
+        vdispBadge.className = 'window-row-badge badge-vdisp';
+        vdispBadge.textContent = t('aux.sessions.vdisp_owner', { ids: displayIds.join(', ') });
+        top.append(vdispBadge);
+      }
+
+      if (s.recordingActive) {
+        const recBadge = document.createElement('span');
+        recBadge.className = 'window-row-badge badge-rec';
+        recBadge.textContent = t('aux.sessions.recording');
+        top.append(recBadge);
+      }
+
+      info.append(top);
+
+      const metaParts = [
+        String(s.clientKind || 'mcp'),
+        ownerShortId ? `#${ownerShortId}` : '',
+        t('aux.sessions.idle', { sec: idleSec }),
+      ].filter(Boolean);
+      const metaEl = document.createElement('div');
+      metaEl.className = 'session-meta';
+      metaEl.textContent = metaParts.join(' · ');
+      info.append(metaEl);
+
+      if (implicit) {
+        const hintEl = document.createElement('div');
+        hintEl.className = 'session-hint';
+        hintEl.textContent = t('aux.sessions.implicit_hint');
+        info.append(hintEl);
+      }
+
+      left.append(dot, info);
+
+      const revokeBtn = document.createElement('button');
+      revokeBtn.type = 'button';
+      revokeBtn.className = 'session-revoke-btn';
+      if (implicit) {
+        revokeBtn.disabled = true;
+        revokeBtn.classList.add('is-disabled');
+        revokeBtn.setAttribute('aria-disabled', 'true');
+        revokeBtn.title = t('aux.sessions.implicit_hint');
+        revokeBtn.textContent = t('aux.sessions.revoke');
+      } else {
+        const isBusy = state.sessionRevokeBusy.has(sessionId);
+        const isArmed = !isBusy && state.sessionRevokeArmed === sessionId;
+        revokeBtn.disabled = isBusy;
+        revokeBtn.classList.toggle('is-busy', isBusy);
+        revokeBtn.classList.toggle('armed', isArmed);
+        revokeBtn.setAttribute('aria-disabled', isBusy ? 'true' : 'false');
+        revokeBtn.dataset.session = sessionId;
+        revokeBtn.textContent = isBusy
+          ? t('aux.sessions.revoking')
+          : isArmed
+            ? t('aux.sessions.revoke_confirm')
+            : t('aux.sessions.revoke');
+        revokeBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          void handleSessionRevokeClick(sessionId);
+        });
+      }
+
+      row.append(left, revokeBtn);
+      el.sessionsList.append(row);
     }
   }
 
@@ -741,8 +1140,10 @@
     if (!state.selected && !viewport.hasFrame) return;
     state.expanded = true;
     state.lastEtag = '';
+    stageCursorOverlay?.hide();
     el.lightbox.classList.remove('hidden');
     viewport.resetZoom();
+    syncVirtualCursors();
     scheduleNextFrame(10);
   }
 
@@ -750,8 +1151,10 @@
     if (IS_VIEWER || !el.lightbox) return;
     state.expanded = false;
     state.lastEtag = '';
+    lbCursorOverlay?.hide();
     el.lightbox.classList.add('hidden');
     viewport.scheduleRender();
+    syncVirtualCursors();
     scheduleNextFrame(10);
   }
 
@@ -762,9 +1165,18 @@
       if (FRAME_CONVERSATION_ID) qs.set('conversationId', FRAME_CONVERSATION_ID);
       const suffix = qs.toString() ? `?${qs.toString()}` : '';
       const res = await apiFetch(`/api/state${suffix}`);
-      const data = await res.json();
-      if (!res.ok || !data.ok) {
-        renderOnboardingPanel(data.code === 'BINARY_MISSING' ? 'binary_missing' : 'error', data.error);
+      let data = null;
+      try {
+        data = await res.json();
+      } catch {
+        data = null;
+      }
+      if (!res.ok || !data?.ok) {
+        const errMsg = data?.error || `HTTP ${res.status}`;
+        state.sessionsLoaded = true;
+        state.sessionsError = errMsg;
+        renderSessionsPanel();
+        renderOnboardingPanel(data?.code === 'BINARY_MISSING' ? 'binary_missing' : 'error', errMsg);
         setPill('error', 'ERROR');
         return;
       }
@@ -779,6 +1191,13 @@
       state.windows = data.windows || [];
       state.displays = data.displays || [];
       state.sessions = data.sessions || [];
+      state.sessionsLoaded = true;
+      state.sessionsError =
+        data.status === 'binary_missing'
+          ? t('aux.onboard.missing_title')
+          : data.status === 'permissions_needed'
+            ? t('aux.onboard.perm_title')
+            : '';
       state.ownedDisplayIds = data.ownedDisplayIds || [];
       state.recentActivity = Array.isArray(data.recentActivity) ? data.recentActivity : [];
       state.permissions = data.permissions;
@@ -786,6 +1205,9 @@
         state.pipVisible = Boolean(data.pip.visible);
         state.pipSupported = Boolean(data.pip.supported);
         state.agentTarget = data.pip.activeTarget || null;
+        state.virtualCursorEnabled = data.pip.virtualCursorEnabled !== false;
+        state.activeTargetBounds = data.pip.activeTargetBounds || null;
+        state.pipCursor = data.pip.cursor || null;
         const lastDirect = Number(data.pip.lastDirectActivityAt || 0);
         const hasRecentDirectTool =
           Number(data.pip.inflightCount || 0) > 0 || (lastDirect > 0 && Date.now() - lastDirect < 20_000);
@@ -837,23 +1259,32 @@
         if (changed) {
           state.selected = { ...autoTarget };
           state.lastEtag = '';
+          state.frameSize = null;
+          hideAllVirtualCursors({ resetSeq: true });
           if (state.previewOpen) scheduleNextFrame(10);
         }
       } else if (!stillAlive) {
         state.selected = autoTarget ? { ...autoTarget } : null;
         state.lastEtag = '';
+        state.frameSize = null;
+        hideAllVirtualCursors({ resetSeq: true });
       }
 
       renderWindowOptions();
       renderWindowList();
       renderActivityTimeline();
+      renderSessionsPanel();
       syncControlsUI();
 
       if (!state.selected) {
         viewport.clearBitmap();
+        state.frameSize = null;
+        hideAllVirtualCursors({ resetSeq: true });
         if (el.stageEmpty) el.stageEmpty.classList.remove('hidden');
         if (el.stageEmptyText) el.stageEmptyText.textContent = t('aux.stage_empty_none');
         setPill('idle', 'IDLE');
+      } else {
+        syncVirtualCursors();
       }
 
       if (data.captureStats && el.telePerf) {
@@ -867,6 +1298,9 @@
         el.telePerf.textContent = t('aux.tele_perf', { lat, kb: state.lastSavedKb });
       }
     } catch (err) {
+      state.sessionsLoaded = true;
+      state.sessionsError = err?.message || 'offline';
+      renderSessionsPanel();
       renderOnboardingPanel('error', err.message);
       setPill('error', 'OFFLINE');
     }
@@ -882,8 +1316,8 @@
   function scheduleNextFrame(delayOverride = null) {
     clearTimeout(frameTimer);
     frameTimer = null;
-    // Zero timer churn while collapsed in standby mode!
-    if (!IS_VIEWER && !state.previewOpen) return;
+    // Zero timer churn while collapsed in standby mode or unloaded!
+    if (unloaded || (!IS_VIEWER && !state.previewOpen)) return;
     const intervalMs =
       delayOverride !== null
         ? Math.max(0, Math.round(delayOverride))
@@ -971,7 +1405,10 @@
       }
 
       state.lastEtag = etag;
+      state.frameSize =
+        bitmap.width > 16 && bitmap.height > 16 ? { width: bitmap.width, height: bitmap.height } : null;
       viewport.setBitmap(bitmap);
+      repositionActiveVirtualCursor();
       if (el.stageEmpty) el.stageEmpty.classList.add('hidden');
       hudMeter.recordFrame();
       const nextDelay = SHARED.computeAdaptiveDelay(state, performance.now() - startedAt, false);
@@ -1242,6 +1679,7 @@
       state.previewOpen = false;
       state.userCollapsedPreview = true;
       stopFrameLoop();
+      hideAllVirtualCursors();
       renderWindowList();
       syncControlsUI();
     });
@@ -1264,16 +1702,36 @@
     el.btnActivityClear?.addEventListener('click', async (ev) => {
       ev.stopPropagation();
       try {
-        await apiFetch('/api/activity/clear', { method: 'POST', body: '{}' });
+        const res = await apiFetch('/api/activity/clear', { method: 'POST', body: '{}' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         state.recentActivity = [];
         state.activityOpen = false;
         state.lastActivitySignature = '';
         renderActivityTimeline();
         showToast(t('aux.toast.activity_cleared'));
-      } catch {
-        // Ignore.
+      } catch (err) {
+        showToast(err?.message || 'failed', { isError: true });
       }
     });
+
+    if (!IS_VIEWER) {
+      const toggleSessions = () => {
+        state.sessionsOpen = !state.sessionsOpen;
+        if (!state.sessionsOpen) disarmSessionRevoke({ rerender: false });
+        state.lastSessionsSignature = '';
+        renderSessionsPanel();
+      };
+      el.sessionsHead?.addEventListener('click', (ev) => {
+        if (ev.target.closest('button')) return;
+        toggleSessions();
+      });
+      el.sessionsHead?.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          toggleSessions();
+        }
+      });
+    }
 
     const debouncedFilter = SHARED.debounce((val) => {
       state.windowFilter = val;
@@ -1322,7 +1780,10 @@
       state.selected = { pid, windowId: wid };
       state.autoFollow = false;
       state.lastEtag = '';
+      state.frameSize = null;
+      hideAllVirtualCursors({ resetSeq: true });
       syncControlsUI();
+      syncVirtualCursors();
       scheduleNextFrame(10);
       el.windowSelect.blur();
     });
@@ -1352,8 +1813,13 @@
       ev.stopPropagation();
       state.paused = !state.paused;
       syncControlsUI();
-      if (!state.paused) scheduleNextFrame(10);
-      else setPill('paused', 'PAUSED');
+      if (!state.paused) {
+        syncVirtualCursors();
+        scheduleNextFrame(10);
+      } else {
+        hideAllVirtualCursors();
+        setPill('paused', 'PAUSED');
+      }
     });
 
     el.btnCopySnap?.addEventListener('click', (ev) => {
@@ -1453,12 +1919,17 @@
       setRevokeVisual(false);
       try {
         const res = await apiFetch('/api/revoke', { method: 'POST', body: '{}' });
-        const data = await res.json();
-        if (!res.ok || !data.ok) throw new Error(data.error || 'failed');
+        let data = null;
+        try {
+          data = await res.json();
+        } catch {
+          data = null;
+        }
+        if (!res.ok || !data || data.ok === false) throw new Error(data?.error || `HTTP ${res.status}`);
         showToast(t('aux.toast.revoked'));
         await pollState({ force: true });
       } catch (err) {
-        showToast(err.message);
+        showToast(err.message || 'failed', { isError: true });
       }
     };
     el.btnRevoke?.addEventListener('click', onRevokeClick);
@@ -1493,8 +1964,13 @@
         ev.preventDefault();
         state.paused = !state.paused;
         syncControlsUI();
-        if (!state.paused) scheduleNextFrame(10);
-        else setPill('paused', 'PAUSED');
+        if (!state.paused) {
+          syncVirtualCursors();
+          scheduleNextFrame(10);
+        } else {
+          hideAllVirtualCursors();
+          setPill('paused', 'PAUSED');
+        }
       } else if (ev.key === '+' || ev.key === '=') {
         el.lbZoomIn?.click();
       } else if (ev.key === '-') {
@@ -1512,18 +1988,43 @@
 
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden && !state.paused) {
-        pollState();
+        void pollState();
+        scheduleStatePoll();
         if (IS_VIEWER || state.previewOpen) scheduleNextFrame(20);
+      } else if (document.hidden) {
+        hideAllVirtualCursors();
       }
     });
 
     window.addEventListener('beforeunload', () => {
+      unloaded = true;
       stopFrameLoop();
-      clearInterval(pollInterval);
+      clearTimeout(pollTimer);
+      pollTimer = null;
       clearTimeout(toastTimer);
       clearTimeout(state.revokeTimer);
+      clearTimeout(state.sessionRevokeTimer);
+      stageCursorOverlay?.destroy();
+      lbCursorOverlay?.destroy();
       viewport.destroy();
     });
+  }
+
+  function scheduleStatePoll() {
+    clearTimeout(pollTimer);
+    pollTimer = null;
+    if (unloaded) return;
+    const fastCursorPoll =
+      state.agentActive && (IS_VIEWER || state.previewOpen) && state.virtualCursorEnabled && !state.paused;
+    const delayMs = fastCursorPoll ? STATE_POLL_ACTIVE_MS : STATE_POLL_MS;
+    pollTimer = setTimeout(async () => {
+      pollTimer = null;
+      if (unloaded) return;
+      if (!document.hidden) {
+        await pollState();
+      }
+      if (!unloaded) scheduleStatePoll();
+    }, delayMs);
   }
 
   async function loadUserSettings({ initial = false } = {}) {
@@ -1535,6 +2036,10 @@
       if (!s) return;
       if (s.language && I18N) {
         I18N.setLang(s.language);
+      }
+      if (typeof s.pipVirtualCursor === 'boolean') {
+        state.virtualCursorEnabled = s.pipVirtualCursor;
+        syncVirtualCursors();
       }
       state.streamFormat = s.streamFormat || 'jpeg';
       state.jpegQuality = Number(s.jpegQuality) || DEFAULT_STREAM_QUALITY;
@@ -1574,15 +2079,15 @@
     renderWindowOptions();
     renderWindowList();
     renderActivityTimeline();
+    renderSessionsPanel();
     syncControlsUI();
   });
   wireEvents();
   loadUserSettings({ initial: true })
-    .then(() => pollState({ force: true }))
+    .then(() => (unloaded ? null : pollState({ force: true })))
     .then(() => {
+      if (unloaded) return;
       if (IS_VIEWER || state.previewOpen) scheduleNextFrame(30);
+      scheduleStatePoll();
     });
-  pollInterval = setInterval(() => {
-    if (!document.hidden) pollState();
-  }, STATE_POLL_MS);
 })();

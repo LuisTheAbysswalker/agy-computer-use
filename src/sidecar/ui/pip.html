@@ -44,10 +44,19 @@
 
       <!-- Hover-only whisper-thin top scrim (zero heavy box/border — keeps app titlebar & tabs clean) -->
       <div class="pip-top-scrim">
-        <div class="pip-top-status">
+        <button
+          type="button"
+          id="pip-top-status"
+          class="pip-top-status"
+          data-i18n-title="pip.ui.tip_switch_window"
+          title="切换窗口"
+          aria-label="Switch window"
+          aria-haspopup="menu"
+        >
           <span id="pip-dot" class="pip-dot"></span>
           <span id="pip-label" class="pip-label">Computer Use</span>
-        </div>
+          <span id="pip-switcher-caret" class="pip-switcher-caret hidden" aria-hidden="true">▾</span>
+        </button>
         <span class="pip-meta-wrap">
           <button
             type="button"

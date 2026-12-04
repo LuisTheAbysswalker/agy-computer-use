@@ -54,6 +54,52 @@ function findContainingDisplay(bounds, displays) {
   return best;
 }
 
+function extractSessionDisplayIds(s) {
+  const rawList = Array.isArray(s?.display_ids)
+    ? s.display_ids
+    : Array.isArray(s?.displayIds)
+      ? s.displayIds
+      : Array.isArray(s?.displays)
+        ? s.displays.map((d) => (d && typeof d === 'object' ? (d.display_id ?? d.displayId ?? d.id) : d))
+        : s?.display_id !== undefined && s?.display_id !== null
+          ? [s.display_id]
+          : s?.displayId !== undefined && s?.displayId !== null
+            ? [s.displayId]
+            : [];
+  const seen = new Set();
+  const out = [];
+  for (const item of rawList) {
+    const id = Number(item);
+    if (!Number.isInteger(id) || id <= 0 || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
+export function normalizeSession(s) {
+  const rawSession = typeof s?.session === 'string' ? s.session.trim() : '';
+  const isSentinelImplicit = rawSession.toLowerCase() === '(implicit)';
+  const session = isSentinelImplicit ? '' : rawSession;
+  const implicitFlag = s?.implicit ?? s?.is_implicit ?? s?.isImplicit;
+  const implicit = implicitFlag !== undefined ? Boolean(implicitFlag) || !session : !session;
+  const ownerShortId = String(s?.owner_short_id ?? s?.ownerShortId ?? '').trim();
+  const displayIds = extractSessionDisplayIds(s);
+  const rawIdle = Number(s?.idle_seconds ?? s?.idleSeconds ?? 0);
+  const idleSeconds = Number.isFinite(rawIdle) ? rawIdle : 0;
+
+  return {
+    session,
+    implicit,
+    ownerShortId,
+    displayIds,
+    clientKind: String(s?.client_kind ?? s?.clientKind ?? s?.transport ?? 'mcp'),
+    idleSeconds,
+    recordingActive: Boolean(s?.recording_active ?? s?.recordingActive),
+    cursorVisible: Boolean(s?.cursor_visible ?? s?.cursorVisible),
+  };
+}
+
 /**
  * Pure filtering, virtual-display matching, and auto-follow ranking.
  */
@@ -119,15 +165,30 @@ export function analyzeTargets({
     return a.appName.localeCompare(b.appName);
   });
 
+  const displayIdsBySession = new Map();
+  for (const d of displays || []) {
+    if (!d || typeof d !== 'object') continue;
+    const dispId = Number(d.display_id ?? d.displayId);
+    if (!Number.isInteger(dispId) || dispId <= 0) continue;
+    const ownerSession = typeof d.session === 'string' ? d.session.trim() : '';
+    if (!ownerSession) continue;
+    if (!displayIdsBySession.has(ownerSession)) displayIdsBySession.set(ownerSession, []);
+    displayIdsBySession.get(ownerSession).push(dispId);
+  }
+
   const activeSessions = (sessions || [])
     .filter((s) => s && s.state === 'active')
-    .map((s) => ({
-      session: s.session || '(implicit)',
-      clientKind: s.client_kind || s.transport || 'mcp',
-      idleSeconds: Number(s.idle_seconds ?? 0),
-      recordingActive: Boolean(s.recording_active),
-      cursorVisible: Boolean(s.cursor_visible),
-    }));
+    .map((s) => {
+      const normalized = normalizeSession(s);
+      if (!normalized.implicit && normalized.session && displayIdsBySession.has(normalized.session)) {
+        const merged = new Set(normalized.displayIds);
+        for (const id of displayIdsBySession.get(normalized.session)) {
+          merged.add(id);
+        }
+        normalized.displayIds = [...merged];
+      }
+      return normalized;
+    });
 
   const recommendedTarget =
     cleanedWindows.find((w) => w.inVirtualDisplay && !w.isHostApp) ||

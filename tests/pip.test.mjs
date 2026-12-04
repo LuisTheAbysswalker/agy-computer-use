@@ -1425,8 +1425,9 @@ test('macos-pip.swift guards resize mutations behind throttle gate and resets pa
     'case "show" from hidden state must reset expanded & transform even if hide fade-out had not finished',
   );
   assert.ok(
-    showBlock.includes('if !wasLogicallyVisible || panel.alphaValue < 0.99'),
-    'case "show" must restore alphaValue = 1.0 even when panel.isVisible is still true during hide fade-out',
+    showBlock.includes('if !wasLogicallyVisible || abs(panel.alphaValue - targetAlpha) > 0.02') &&
+      showBlock.includes('let targetAlpha = desiredPanelAlpha()'),
+    'case "show" must restore desiredPanelAlpha() even when panel.isVisible is still true during hide fade-out',
   );
 
   // 1d. webView(_:didFinish:) must sync hidden and paused state
@@ -1464,8 +1465,9 @@ test('macos-pip.swift guards resize mutations behind throttle gate and resets pa
     'syncHostActivationVisibility must not clear JS paused state on brief app-switch',
   );
   assert.ok(
-    hostVisBlock.includes('panel.alphaValue < 0.99'),
-    'syncHostActivationVisibility must restore alphaValue if panel was mid-fade',
+    hostVisBlock.includes('abs(panel.alphaValue - targetAlpha) > 0.02') &&
+      hostVisBlock.includes('let targetAlpha = desiredPanelAlpha()'),
+    'syncHostActivationVisibility must restore desiredPanelAlpha() if panel was mid-fade',
   );
 
   // 4. Background cursor updates for non-activating .accessory NSPanel (SetsCursorInBackground + cursorUpdate + grip hit-test)
@@ -1681,6 +1683,8 @@ function createPipJsSandbox({
     'pip-status-chip',
     'pip-peek-dot',
     'pip-peek-label',
+    'pip-top-status',
+    'pip-switcher-caret',
     'pip-dot',
     'pip-label',
     'pip-hint',
@@ -1704,9 +1708,15 @@ function createPipJsSandbox({
     makeEl(id);
   }
 
+  const storageMap = new Map();
   const timers = [];
   const docEl = { classList: makeClassList(), lang: 'en' };
   const sandbox = {
+    localStorage: {
+      getItem: (k) => (storageMap.has(String(k)) ? storageMap.get(String(k)) : null),
+      setItem: (k, v) => storageMap.set(String(k), String(v)),
+      removeItem: (k) => storageMap.delete(String(k)),
+    },
     URL,
     URLSearchParams,
     Headers,
@@ -2842,6 +2852,7 @@ test('pip.js clamps narrow-window (149x264) tooltips inside shell, syncs hitRegi
   el.get('pip-stop').getBoundingClientRect = () => ({ left: 85.5, top: 232, width: 22, height: 22 });
   el.get('pip-close').getBoundingClientRect = () => ({ left: 107.5, top: 232, width: 22, height: 22 });
   el.get('pip-resize-grip').getBoundingClientRect = () => ({ left: 127, top: 242, width: 22, height: 22 });
+  el.get('pip-top-status').getBoundingClientRect = () => ({ left: 8, top: 8, width: 88, height: 18 });
   el.get('pip-zoom-badge').classList.add('hidden');
   el.get('pip-unlock-gpu').classList.add('hidden');
 
@@ -2850,7 +2861,7 @@ test('pip.js clamps narrow-window (149x264) tooltips inside shell, syncs hitRegi
 
   const hitMsg = nativeMsgs.find((m) => m.action === 'setHitRegions');
   assert.ok(hitMsg, 'Hovering PiP must push setHitRegions to native host');
-  assert.equal(hitMsg.pointer.length, 5, 'Narrow 149x264 mode must report all 5 visible primary buttons including #pip-focus');
+  assert.equal(hitMsg.pointer.length, 6, 'Narrow 149x264 mode must report all 5 visible primary buttons including #pip-focus plus clickable #pip-top-status');
   assert.equal(hitMsg.resize.length, 1);
 
   assert.equal(el.get('pip-focus').dataset.tipAlign, 'left', 'First visible button (#pip-focus) must left-align tooltip');
@@ -2901,4 +2912,310 @@ test('pip.js clamps narrow-window (149x264) tooltips inside shell, syncs hitRegi
   const pipJsSrc = readFileSync(join(REPO_ROOT, 'src/sidecar/ui/pip.js'), 'utf8');
   assert.ok(pipJsSrc.includes('state.expanded && state.zoom > 1.02'));
   assert.equal(pipJsSrc.includes('state.zoom > 1.05'), false);
+});
+
+test('pip.js Smart Rescue switches #pip-focus on inVirtualDisplay, prevents double-submit, and handles move-to-main/display errors fail-closed', async () => {
+  let virtualFlag = true;
+  let moveMainMode = 'pending';
+  let resolveMoveMain = null;
+  let moveDisplayShouldFail = false;
+  const apiCalls = [];
+
+  const { sandbox: sb, elements: el } = createPipJsSandbox({
+    platform: 'darwin',
+    language: 'en',
+    fetchImpl: (url, init = {}) => {
+      const s = String(url);
+      const body = init.body ? JSON.parse(init.body) : null;
+      apiCalls.push({ url: s, body });
+      if (s.includes('/api/settings')) {
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true, settings: {} }) });
+      }
+      if (s.includes('/api/state')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            pip: {},
+            windows: [
+              { pid: 42, windowId: 99, appName: 'Calculator', title: 'Calculator', inVirtualDisplay: virtualFlag },
+            ],
+          }),
+        });
+      }
+      if (s.includes('/api/window/move-to-main')) {
+        if (moveMainMode === 'pending') {
+          return new Promise((resolve) => {
+            resolveMoveMain = resolve;
+          });
+        }
+        return Promise.resolve({
+          ok: false,
+          status: 500,
+          json: async () => ({ ok: false, error: 'frame_failed' }),
+        });
+      }
+      if (s.includes('/api/window/move-to-display')) {
+        if (moveDisplayShouldFail) {
+          return Promise.resolve({
+            ok: false,
+            status: 404,
+            json: async () => ({ ok: false, code: 'NO_VIRTUAL_DISPLAY', error: 'No active virtual display found' }),
+          });
+        }
+        virtualFlag = true;
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true }) });
+      }
+      if (s.includes('/api/window/bring-to-front')) {
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true }) });
+      }
+      return Promise.resolve({ ok: false, status: 500 });
+    },
+  });
+
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(el.get('pip-focus').classList.contains('is-rescue'), true);
+  assert.equal(el.get('pip-focus').classList.contains('is-disabled'), false);
+  assert.match(el.get('pip-focus-glyph').innerHTML, /<rect x="2" y="2\.8"/, 'inVirtualDisplay window must show SHARED.ICONS.toMain');
+  assert.ok(el.get('pip-focus').dataset.tip.length > 0 && el.get('pip-focus').dataset.tip !== 'Focus App');
+
+  // Double-click #pip-focus while in virtual display -> calls move-to-main once with focus: true & holds busy state
+  el.get('pip-focus').dispatch('click');
+  el.get('pip-focus').dispatch('click');
+  const moveCalls = apiCalls.filter((c) => c.url.includes('/api/window/move-to-main'));
+  assert.equal(moveCalls.length, 1);
+  assert.deepEqual(moveCalls[0].body, { pid: 42, windowId: 99, focus: true });
+  assert.equal(el.get('pip-focus').classList.contains('is-busy'), true);
+  assert.equal(el.get('pip-focus').attrs['aria-disabled'], 'true');
+
+  virtualFlag = false;
+  resolveMoveMain({ ok: true, status: 200, json: async () => ({ ok: true }) });
+  await new Promise((r) => setTimeout(r, 25));
+
+  assert.equal(el.get('pip-focus').classList.contains('is-busy'), false);
+  assert.equal(el.get('pip-focus').classList.contains('is-rescue'), false);
+  assert.match(el.get('pip-focus-glyph').innerHTML, /M6\.5 3\.5h6v6/, 'Rescued main-display window must restore SHARED.ICONS.focus');
+  assert.equal(el.get('pip-focus').dataset.tip, 'Focus App');
+  assert.equal(el.get('pip-toast').classList.contains('error'), false);
+
+  // Clicking #pip-focus now calls bring-to-front (not move-to-main)
+  el.get('pip-focus').dispatch('click');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(apiCalls.filter((c) => c.url.includes('/api/window/bring-to-front')).length, 1);
+
+  // Context menu moveToDisplay failure surfaces fail-closed error toast
+  moveDisplayShouldFail = true;
+  sb.__agyPipMenuAction('moveToDisplay', { pid: 42, windowId: 99 });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(el.get('pip-toast').classList.contains('error'), true);
+  assert.match(el.get('pip-toast').textContent, /No active virtual display/);
+
+  // Context menu moveToDisplay success flips icon back to Smart Rescue toMain
+  moveDisplayShouldFail = false;
+  sb.__agyPipMenuAction('moveToDisplay', { pid: 42, windowId: 99 });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(el.get('pip-focus').classList.contains('is-rescue'), true);
+  assert.equal(el.get('pip-toast').classList.contains('error'), false);
+
+  // Move-to-main server error surfaces fail-closed error toast and preserves virtual state
+  moveMainMode = 'error';
+  el.get('pip-focus').dispatch('click');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(el.get('pip-toast').classList.contains('error'), true);
+  assert.match(el.get('pip-toast').textContent, /frame_failed/);
+  assert.equal(el.get('pip-focus').classList.contains('is-rescue'), true);
+});
+
+test('pip.js native NSMenu window switcher, right-click context menu, openSettings, and ghostMode persistence/sync work end-to-end', async () => {
+  const nativeMsgs = [];
+  const apiCalls = [];
+  let activeTarget = { pid: 42, windowId: 99, appName: 'Calculator' };
+
+  const { sandbox: sb, elements: el } = createPipJsSandbox({
+    platform: 'darwin',
+    language: 'en',
+    nativeHost: { postMessage: (msg) => nativeMsgs.push(msg) },
+    fetchImpl: async (url, init = {}) => {
+      const s = String(url);
+      const body = init.body ? JSON.parse(init.body) : null;
+      apiCalls.push({ url: s, body });
+      if (s.includes('/api/settings')) return { ok: true, status: 200, json: async () => ({ ok: true, settings: {} }) };
+      if (s.includes('/api/state')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            pip: { activeTarget },
+            windows: [
+              { pid: 42, windowId: 99, appName: 'Calculator', title: 'Calculator', inVirtualDisplay: false },
+              { pid: 77, windowId: 202, appName: 'Notes', title: 'Sprint Plan', inVirtualDisplay: true },
+            ],
+          }),
+        };
+      }
+      if (s.includes('/api/pip/show')) {
+        activeTarget = { pid: body.pid, windowId: body.windowId, appName: body.appName || '' };
+        return { ok: true, status: 200, json: async () => ({ ok: true, shown: true }) };
+      }
+      if (s.includes('/api/host/open-settings')) {
+        return { ok: true, status: 200, json: async () => ({ ok: true, openedInHost: true }) };
+      }
+      return { ok: false, status: 500, json: async () => ({ ok: false }) };
+    },
+  });
+
+  await new Promise((r) => setTimeout(r, 25));
+
+  // Multiple windows show switcher caret on #pip-top-status
+  assert.equal(el.get('pip-switcher-caret').classList.contains('hidden'), false);
+  el.get('pip-top-status').getBoundingClientRect = () => ({ left: 8, top: 8, width: 96, height: 18 });
+
+  // 1. Clicking #pip-top-status sends showWindowMenu payload with selected & virtual-display metadata
+  nativeMsgs.length = 0;
+  el.get('pip-top-status').dispatch('click');
+  const winMenuMsg = nativeMsgs.find((m) => m.action === 'showWindowMenu');
+  assert.ok(winMenuMsg, 'Clicking .pip-top-status must post showWindowMenu');
+  assert.equal(winMenuMsg.items.length, 2);
+  assert.equal(winMenuMsg.items[0].selected, true);
+  assert.equal(winMenuMsg.items[0].inVirtualDisplay, false);
+  assert.equal(winMenuMsg.items[1].selected, false);
+  assert.equal(winMenuMsg.items[1].inVirtualDisplay, true);
+  assert.equal(winMenuMsg.items[1].subtitle, 'Sprint Plan');
+  assert.deepEqual({ ...winMenuMsg.anchorRect }, { x: 8, y: 8, width: 96, height: 18 });
+
+  // 2. Selecting a window from NSMenu switches target immediately & persists via POST /api/pip/show
+  nativeMsgs.length = 0;
+  sb.__agyPipMenuAction('selectWindow', { pid: 77, windowId: 202 });
+  await new Promise((r) => setTimeout(r, 25));
+  assert.ok(nativeMsgs.some((m) => m.action === 'setTarget' && m.windowId === 202));
+  const showCall = apiCalls.find((c) => c.url.includes('/api/pip/show'));
+  assert.ok(showCall, 'selectWindow must persist target via POST /api/pip/show');
+  assert.deepEqual(showCall.body, { pid: 77, windowId: 202, appName: 'Notes', manual: true });
+  assert.equal(el.get('pip-focus').classList.contains('is-rescue'), true, 'Switching to virtual-display window must activate Smart Rescue');
+
+  // 3. Right-click (contextmenu) on #pip-shell calls preventDefault and posts showContextMenu with full localized labels
+  nativeMsgs.length = 0;
+  let prevented = false;
+  let stopped = false;
+  el.get('pip-shell').dispatch('contextmenu', {
+    preventDefault: () => { prevented = true; },
+    stopPropagation: () => { stopped = true; },
+  });
+  assert.equal(prevented, true);
+  assert.equal(stopped, true);
+  const ctxMsg = nativeMsgs.find((m) => m.action === 'showContextMenu');
+  assert.ok(ctxMsg, 'Right-clicking PiP must post showContextMenu');
+  assert.equal(ctxMsg.inVirtualDisplay, true);
+  assert.equal(ctxMsg.ghostMode, false);
+  assert.deepEqual({ ...ctxMsg.selected }, { pid: 77, windowId: 202 });
+  for (const labelKey of [
+    'switchWindow',
+    'resetLayout',
+    'snapCorner',
+    'cornerTl',
+    'cornerTr',
+    'cornerBl',
+    'cornerBr',
+    'moveToMain',
+    'moveToDisplay',
+    'ghostMode',
+    'openSettings',
+    'noWindows',
+  ]) {
+    assert.ok(typeof ctxMsg.labels[labelKey] === 'string' && ctxMsg.labels[labelKey].length > 0, `Missing label ${labelKey}`);
+  }
+
+  // 4. __agyPipOpenContextMenu() works for native rightMouseDown forwarding
+  nativeMsgs.length = 0;
+  assert.equal(sb.__agyPipOpenContextMenu(), true);
+  assert.equal(nativeMsgs.filter((m) => m.action === 'showContextMenu').length, 1);
+
+  // 5. Ghost mode defaults OFF, syncs without echo when Swift drives it, persists to localStorage, and forwards JS toggle
+  assert.equal(el.get('pip-shell').classList.contains('ghost-mode'), false);
+  nativeMsgs.length = 0;
+  sb.__agyPipMenuAction('toggleGhostMode', { enabled: true });
+  assert.equal(el.get('pip-shell').classList.contains('ghost-mode'), true);
+  assert.equal(sb.localStorage.getItem('agy_cu_pip_ghost_mode'), '1');
+  assert.equal(nativeMsgs.some((m) => m.action === 'setGhostMode'), false, 'Swift-originated ghostMode must not echo setGhostMode');
+
+  // Explicit toggle without payload flips state and informs Swift
+  sb.__agyPipMenuAction('toggleGhostMode');
+  assert.equal(el.get('pip-shell').classList.contains('ghost-mode'), false);
+  assert.equal(sb.localStorage.getItem('agy_cu_pip_ghost_mode'), '0');
+  assert.ok(nativeMsgs.some((m) => m.action === 'setGhostMode' && m.enabled === false));
+
+  // __agyPipSync({ ghostMode: true }) syncs cleanly without echo
+  nativeMsgs.length = 0;
+  sb.__agyPipSync({ ghostMode: true });
+  assert.equal(el.get('pip-shell').classList.contains('ghost-mode'), true);
+  assert.equal(nativeMsgs.some((m) => m.action === 'setGhostMode'), false);
+
+  // 6. openSettings calls POST /api/host/open-settings
+  sb.__agyPipMenuAction('openSettings');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(apiCalls.filter((c) => c.url.includes('/api/host/open-settings')).length, 1);
+
+  // 7. resetLayout resets zoom cleanly
+  sb.__agyPipSync({ expanded: true });
+  el.get('pip-viewport').dispatch('wheel', { deltaY: -100, clientX: 120, clientY: 90 });
+  assert.equal(el.get('pip-zoom-badge').classList.contains('hidden'), false);
+  sb.__agyPipMenuAction('resetLayout', { corner: 'top-left' });
+  assert.equal(el.get('pip-zoom-badge').classList.contains('hidden'), true);
+});
+
+test('macos-pip.swift enforces native NSMenu safety, right-click forwarding, Ghost Opacity, programmaticMoveDepth snap/reset, and macOS 14 availability guard', () => {
+  const swiftSrc = readFileSync(join(REPO_ROOT, 'src/pip/macos-pip.swift'), 'utf8');
+
+  // 1. Right-click interception on both PipWebView and PipHoverContainerView + default WebKit menu suppression
+  assert.ok(swiftSrc.includes('final class PipWebView: WKWebView'));
+  assert.ok(swiftSrc.includes('override func rightMouseDown(with event: NSEvent)'));
+  assert.ok(swiftSrc.includes('override func willOpenMenu(_ menu: NSMenu, with event: NSEvent)'));
+  assert.ok(swiftSrc.includes('menu.removeAllItems()'));
+  assert.ok(swiftSrc.includes('window.__agyPipOpenContextMenu'));
+
+  // 2. Strong NSMenuDelegate / target-action ownership & safe deferred release
+  assert.ok(swiftSrc.includes('private final class PipMenuBridge: NSObject, NSMenuDelegate'));
+  assert.ok(swiftSrc.includes('private var activeMenu: NSMenu? = nil'));
+  assert.ok(swiftSrc.includes('private var activeMenuBridge: PipMenuBridge? = nil'));
+  assert.ok(swiftSrc.includes('menu.autoenablesItems = false'));
+
+  // 3. isMenuOpen pauses hoverExitWatchdog and keeps alphaValue = 1.0, restoring cleanly after popUp/menuDidClose
+  assert.ok(swiftSrc.includes('private var isMenuOpen: Bool = false'));
+  assert.ok(swiftSrc.includes('if self.isUserDragging || self.isUserResizing || self.isMenuOpen { return }'));
+  assert.ok(swiftSrc.includes('func menuDidClose(_ menu: NSMenu)'));
+  assert.ok(swiftSrc.includes('endMenuSession()'));
+
+  // 4. Ghost Mode defaults OFF, uses 0.55 resting alpha, persists via UserDefaults, restores 1.0 on hover/drag/resize/menu
+  assert.ok(swiftSrc.includes('private static let ghostRestAlpha: CGFloat = 0.55'));
+  assert.ok(swiftSrc.includes('private var ghostMode: Bool = false'));
+  assert.ok(swiftSrc.includes('if pointerInsidePanel || isUserDragging || isUserResizing || isMenuOpen'));
+  assert.ok(swiftSrc.includes('UserDefaults.standard.set(ghostMode, forKey: Self.ghostModeDefaultsKey)'));
+
+  // 5. JSON-safe Swift -> JS bridge via JSONSerialization
+  assert.ok(swiftSrc.includes('private func encodeJsonLiteral(_ obj: Any) -> String?'));
+  assert.ok(swiftSrc.includes('window.__agyPipMenuAction && window.__agyPipMenuAction('));
+
+  // 6. snapToCorner & resetLayout use animatePanelFrame (programmaticMoveDepth) and resetLayout restores lastConfiguredCorner (default top-left, never hardcoded bottom-right)
+  const resetStart = swiftSrc.indexOf('private func resetLayout()');
+  const resetEnd = swiftSrc.indexOf('private func activeScreenFrame()', resetStart);
+  assert.ok(resetStart > 0 && resetEnd > resetStart);
+  const resetBlock = swiftSrc.slice(resetStart, resetEnd);
+  assert.equal(
+    resetBlock.includes('"bottom-right"'),
+    false,
+    'resetLayout() must NOT hardcode "bottom-right"; it must restore lastConfiguredCorner (default top-left)',
+  );
+  assert.ok(resetBlock.includes('lastConfiguredCorner') && resetBlock.includes('"top-left"'));
+  assert.ok(resetBlock.includes('lastCorner = corner'));
+  assert.ok(resetBlock.includes('computeFrame(size: compactSize, corner: corner, anchorRect: lastAnchorRect)'));
+  assert.ok(resetBlock.includes('dispatchMenuActionToJs("resetLayout", payload: ["corner": corner])'));
+  assert.ok(resetBlock.includes('emit(["event": "resetLayout", "corner": corner])'));
+  assert.ok(resetBlock.includes('animatePanelFrame('));
+
+  // 7. macOS 14.0+ ScreenCaptureKit shadow guard preserved
+  assert.ok(swiftSrc.includes('if #available(macOS 14.0, *)'));
+  assert.ok(swiftSrc.includes('cfg.ignoreShadowsSingleWindow = true'));
+  assert.ok(swiftSrc.includes('cfg.ignoreShadowsDisplay = true'));
 });

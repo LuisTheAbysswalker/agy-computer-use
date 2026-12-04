@@ -45,6 +45,23 @@ export const DESKTOP_CORE_TOOLS = Object.freeze([
   'get_guide',
 ]);
 
+export const DESKTOP_BROWSER_TOOLS = Object.freeze([
+  ...DESKTOP_CORE_TOOLS,
+  // Curated Browser Tools (12 real cua-driver browser tools)
+  'page',
+  'get_browser_state',
+  'browser_prepare',
+  'browser_navigate',
+  'browser_motion_policy',
+  'browser_click',
+  'browser_type',
+  'browser_select',
+  'browser_dialog',
+  'browser_set_input_files',
+  'browser_download',
+  'browser_pointer',
+]);
+
 export const MINIMAL_TOOLS = Object.freeze([
   'list_apps',
   'list_windows',
@@ -65,11 +82,14 @@ export const MINIMAL_TOOLS = Object.freeze([
 ]);
 
 const DESKTOP_SET = new Set(DESKTOP_CORE_TOOLS);
+const DESKTOP_BROWSER_SET = new Set(DESKTOP_BROWSER_TOOLS);
 const MINIMAL_SET = new Set(MINIMAL_TOOLS);
 
 export function normalizeProfile(raw = process.env.AGY_CU_TOOL_PROFILE) {
   const val = String(raw || 'desktop').trim().toLowerCase();
-  if (val === 'full' || val === 'minimal' || val === 'desktop') return val;
+  if (val === 'full' || val === 'minimal' || val === 'desktop' || val === 'desktop+browser') {
+    return val;
+  }
   return 'desktop';
 }
 
@@ -80,7 +100,7 @@ export function parseToolNameList(raw) {
 }
 
 /**
- * Create a tool-filtering policy supporting base profiles (`desktop`, `minimal`, `full`)
+ * Create a tool-filtering policy supporting base profiles (`desktop`, `desktop+browser`, `minimal`, `full`)
  * plus optional `AGY_CU_EXTRA_TOOLS` / `AGY_CU_DISABLE_TOOLS` overrides.
  */
 export function createToolPolicy({
@@ -99,6 +119,7 @@ export function createToolPolicy({
     if (resolvedProfile === 'full') return true;
     if (extras.has(toolName)) return true;
     if (resolvedProfile === 'minimal') return MINIMAL_SET.has(toolName);
+    if (resolvedProfile === 'desktop+browser') return DESKTOP_BROWSER_SET.has(toolName);
     return DESKTOP_SET.has(toolName);
   };
 
@@ -122,6 +143,7 @@ export function isToolAllowed(toolName, profile = 'desktop') {
   const p = normalizeProfile(profile);
   if (p === 'full') return true;
   if (p === 'minimal') return MINIMAL_SET.has(toolName);
+  if (p === 'desktop+browser') return DESKTOP_BROWSER_SET.has(toolName);
   return DESKTOP_SET.has(toolName);
 }
 

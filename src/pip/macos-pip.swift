@@ -52,6 +52,7 @@ final class FloatingPipPanel: NSPanel {
 final class PipHoverContainerView: NSView {
     var onHoverChange: ((Bool) -> Void)?
     var onMouseMovedInBounds: ((NSPoint) -> Void)?
+    var onRightClick: ((NSEvent) -> Void)?
     private var tracking: NSTrackingArea?
 
     override func updateTrackingAreas() {
@@ -82,6 +83,71 @@ final class PipHoverContainerView: NSView {
 
     override func mouseExited(with event: NSEvent) {
         onHoverChange?(false)
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        if let onRightClick = onRightClick {
+            onRightClick(event)
+            return
+        }
+        super.rightMouseDown(with: event)
+    }
+}
+
+final class PipWebView: WKWebView {
+    var onRightClick: ((NSEvent) -> Void)?
+
+    override func rightMouseDown(with event: NSEvent) {
+        if let onRightClick = onRightClick {
+            onRightClick(event)
+            return
+        }
+        super.rightMouseDown(with: event)
+    }
+
+    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+        // Suppress WebKit's default "Reload" context menu; native PiP NSMenu handles right-click/Ctrl-click.
+        menu.removeAllItems()
+    }
+}
+
+private final class PipMenuActionBox: NSObject {
+    let handler: () -> Void
+    init(_ handler: @escaping () -> Void) {
+        self.handler = handler
+    }
+}
+
+private final class PipMenuBridge: NSObject, NSMenuDelegate {
+    private var actionBoxes: [PipMenuActionBox] = []
+    var onDidClose: (() -> Void)?
+
+    func makeItem(
+        title: String,
+        state: NSControl.StateValue = .off,
+        enabled: Bool = true,
+        handler: (() -> Void)? = nil
+    ) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.state = state
+        item.isEnabled = enabled
+        if enabled, let handler = handler {
+            let box = PipMenuActionBox(handler)
+            actionBoxes.append(box)
+            item.target = self
+            item.action = #selector(handleMenuItem(_:))
+            item.representedObject = box
+        }
+        return item
+    }
+
+    @objc private func handleMenuItem(_ sender: NSMenuItem) {
+        guard let box = sender.representedObject as? PipMenuActionBox else { return }
+        box.handler()
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        onDidClose?()
     }
 }
 
@@ -624,10 +690,13 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
 #endif
 
 final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate {
+    private static let ghostModeDefaultsKey = "agyPipGhostMode"
+    private static let ghostRestAlpha: CGFloat = 0.55
+
     private var panel: FloatingPipPanel!
     private var videoHostView: VideoHostView!
     private var videoLayer: CALayer { videoHostView.videoLayer }
-    private var webView: WKWebView!
+    private var webView: PipWebView!
     private var webViewLoaded: Bool = false
     private var pendingCursorJson: String? = nil
     private var currentUrl: String = ""
@@ -642,6 +711,13 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     private var onlyWhenHostActive: Bool = true
     private var virtualCursorEnabled: Bool = true
     private var pinnedOverride: Bool = false
+    private var ghostMode: Bool = false
+    private var isMenuOpen: Bool = false
+    private var activeMenu: NSMenu? = nil
+    private var activeMenuBridge: PipMenuBridge? = nil
+    private var cachedContextMenuBody: [String: Any]? = nil
+    private var pendingContextMenuPoint: NSPoint? = nil
+    private var contextMenuRequestEpoch: Int = 0
     private var hostBundleId: String = "com.google.antigravity"
     private var expanded: Bool = false
     private var compactSize: NSSize = NSSize(width: 276, height: 184)
@@ -672,19 +748,71 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     private var pendingJsPointerWork: DispatchWorkItem? = nil
     private var hoverExitWatchdog: Timer? = nil
 
+    private func desiredPanelAlpha() -> CGFloat {
+        if !ghostMode { return 1.0 }
+        if pointerInsidePanel || isUserDragging || isUserResizing || isMenuOpen {
+            return 1.0
+        }
+        return Self.ghostRestAlpha
+    }
+
+    private func updateRestingOpacity(animated: Bool = true) {
+        guard logicallyVisible, let panel = panel, panel.isVisible else { return }
+        let target = desiredPanelAlpha()
+        if abs(panel.alphaValue - target) < 0.01 { return }
+        if animated {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.18
+                panel.animator().alphaValue = target
+            }
+        } else {
+            panel.alphaValue = target
+        }
+    }
+
+    private func setGhostMode(_ next: Bool, syncToJs: Bool = true, notifyMenuAction: Bool = false) {
+        let changed = ghostMode != next
+        ghostMode = next
+        UserDefaults.standard.set(ghostMode, forKey: Self.ghostModeDefaultsKey)
+        updateRestingOpacity(animated: true)
+        if syncToJs {
+            notifyJs("window.__agyPipSync && window.__agyPipSync({ ghostMode: \(ghostMode ? "true" : "false") })")
+        }
+        if notifyMenuAction {
+            dispatchMenuActionToJs("toggleGhostMode", payload: ["enabled": ghostMode])
+        }
+        if changed {
+            emit(["event": "ghostMode", "enabled": ghostMode])
+        }
+    }
+
+    private func reconcileHoverAndOpacity() {
+        guard !isUserDragging && !isUserResizing && !isMenuOpen else { return }
+        if let localPt = currentLocalMousePoint() {
+            markPointerInsidePanel()
+            needsFreshCursorCommit = true
+            applyDesiredCursor(at: localPt, forceCommit: true)
+            notifyJs("window.__agyPipHover && window.__agyPipHover(true)")
+        } else if pointerInsidePanel {
+            handlePointerExitedPanel()
+        } else {
+            updateRestingOpacity(animated: true)
+        }
+    }
+
     private func stopHoverExitWatchdog() {
         hoverExitWatchdog?.invalidate()
         hoverExitWatchdog = nil
     }
 
     private func startHoverExitWatchdog() {
-        guard hoverExitWatchdog == nil else { return }
+        guard hoverExitWatchdog == nil, !isMenuOpen else { return }
         // Non-activating NSPanel / WKWebView can drop NSTrackingArea.mouseExited on fast flicks,
         // screenshot hotkeys, or frame animations. Poll mouseLocation at 120ms ONLY while hovered
         // (zero timers at rest) so PiP is guaranteed to return to resting quiet state promptly.
         let timer = Timer(timeInterval: 0.12, repeats: true) { [weak self] _ in
             guard let self = self else { return }
-            if self.isUserDragging || self.isUserResizing { return }
+            if self.isUserDragging || self.isUserResizing || self.isMenuOpen { return }
             guard let panel = self.panel, panel.isVisible,
                   NSPointInRect(NSEvent.mouseLocation, panel.frame) else {
                 self.handlePointerExitedPanel()
@@ -697,10 +825,14 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
 
     private func markPointerInsidePanel() {
         pointerInsidePanel = true
-        startHoverExitWatchdog()
+        if !isMenuOpen {
+            startHoverExitWatchdog()
+        }
+        updateRestingOpacity(animated: true)
     }
 
     private func handlePointerExitedPanel() {
+        if isMenuOpen { return }
         stopHoverExitWatchdog()
         cancelPendingJsPointer()
         let wasInside = pointerInsidePanel
@@ -711,6 +843,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             NSCursor.arrow.set()
             notifyJs("window.__agyPipHover && window.__agyPipHover(false)")
         }
+        updateRestingOpacity(animated: true)
     }
 
     private func cancelPendingJsPointer() {
@@ -943,13 +1076,18 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     private func syncHostActivationVisibility() {
         guard logicallyVisible else { return }
         if isHostAppActive() {
-            if !panel.isVisible || panel.alphaValue < 0.99 {
-                panel.alphaValue = 1.0
+            let targetAlpha = desiredPanelAlpha()
+            if !panel.isVisible || abs(panel.alphaValue - targetAlpha) > 0.02 {
+                panel.alphaValue = targetAlpha
                 panel.orderFrontRegardless()
             }
             syncNativeStream()
-            notifyJs("window.__agyPipSync && window.__agyPipSync({ hidden: false, nativeStream: \(nativeStreamActive ? "true" : "false"), nativeFps: \(activeNativeFps) })")
+            notifyJs("window.__agyPipSync && window.__agyPipSync({ hidden: false, nativeStream: \(nativeStreamActive ? "true" : "false"), nativeFps: \(activeNativeFps), ghostMode: \(ghostMode ? "true" : "false") })")
         } else {
+            if isMenuOpen {
+                activeMenu?.cancelTracking()
+                isMenuOpen = false
+            }
             stopNativeStream()
             resetCursorIfOwned()
             if panel.isVisible {
@@ -961,6 +1099,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        ghostMode = UserDefaults.standard.bool(forKey: Self.ghostModeDefaultsKey)
         enableBackgroundCursorUpdates()
         buildPanel()
         NSWorkspace.shared.notificationCenter.addObserver(
@@ -1016,12 +1155,15 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
                     self.currentCursorKind = "grab"
                 }
                 self.notifyJs("window.__agyPipHover && window.__agyPipHover(true)")
-            } else if !self.isUserDragging && !self.isUserResizing {
+            } else if !self.isUserDragging && !self.isUserResizing && !self.isMenuOpen {
                 self.handlePointerExitedPanel()
             }
         }
         container.onMouseMovedInBounds = { [weak self] localPoint in
             self?.applyDesiredCursor(at: localPoint)
+        }
+        container.onRightClick = { [weak self] event in
+            self?.handleRightClick(with: event)
         }
         container.wantsLayer = true
         container.layer?.cornerRadius = 18
@@ -1069,10 +1211,13 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         // Top transparent overlay WKWebView for controls, action pill, and fallback JPEG canvas
         let config = WKWebViewConfiguration()
         config.userContentController.add(self, name: "pipHost")
-        webView = WKWebView(frame: container.bounds, configuration: config)
+        webView = PipWebView(frame: container.bounds, configuration: config)
         webView.autoresizingMask = [.width, .height]
         webView.setValue(false, forKey: "drawsBackground")
         webView.navigationDelegate = self
+        webView.onRightClick = { [weak self] event in
+            self?.handleRightClick(with: event)
+        }
         container.addSubview(webView)
 
         panel.contentView = container
@@ -1177,7 +1322,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         webViewLoaded = true
         let isHidden = !logicallyVisible || !panel.isVisible
-        notifyJs("window.__agyPipSync && window.__agyPipSync({ expanded: \(expanded ? "true" : "false"), pinned: \(pinnedOverride ? "true" : "false"), virtualCursor: \(virtualCursorEnabled ? "true" : "false"), nativeCursorComposited: \(nativeCursorComposited ? "true" : "false"), hidden: \(isHidden ? "true" : "false"), paused: \(nativePaused ? "true" : "false"), nativeStream: \(nativeStreamActive ? "true" : "false"), nativeFps: \(activeNativeFps) })")
+        notifyJs("window.__agyPipSync && window.__agyPipSync({ expanded: \(expanded ? "true" : "false"), pinned: \(pinnedOverride ? "true" : "false"), ghostMode: \(ghostMode ? "true" : "false"), virtualCursor: \(virtualCursorEnabled ? "true" : "false"), nativeCursorComposited: \(nativeCursorComposited ? "true" : "false"), hidden: \(isHidden ? "true" : "false"), paused: \(nativePaused ? "true" : "false"), nativeStream: \(nativeStreamActive ? "true" : "false"), nativeFps: \(activeNativeFps) })")
         if virtualCursorEnabled, !nativeCursorComposited, panel.isVisible, let pending = pendingCursorJson {
             pendingCursorJson = nil
             notifyJs("window.__agyPipCursor && window.__agyPipCursor(\(pending))")
@@ -1188,6 +1333,345 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         if !currentUrl.isEmpty {
             webView.evaluateJavaScript(js, completionHandler: nil)
         }
+    }
+
+    private func encodeJsonLiteral(_ obj: Any) -> String? {
+        guard JSONSerialization.isValidJSONObject(obj),
+              let data = try? JSONSerialization.data(withJSONObject: obj, options: []),
+              var json = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        json = json.replacingOccurrences(of: "\u{2028}", with: "\\u2028")
+        json = json.replacingOccurrences(of: "\u{2029}", with: "\\u2029")
+        return json
+    }
+
+    private func dispatchMenuActionToJs(_ action: String, payload: [String: Any] = [:]) {
+        guard let actionArr = encodeJsonLiteral([action]),
+              let payloadJson = encodeJsonLiteral(payload) else { return }
+        notifyJs("window.__agyPipMenuAction && window.__agyPipMenuAction((\(actionArr))[0], \(payloadJson))")
+    }
+
+    private func formatWindowMenuItemTitle(_ item: [String: Any], vdispTag: String) -> String {
+        let title = ((item["title"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let subtitle = ((item["subtitle"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let inVirtual = (item["inVirtualDisplay"] as? Bool) ?? false
+        var base = title.isEmpty ? "Window" : title
+        if !subtitle.isEmpty && subtitle != base {
+            let clippedSub = subtitle.count > 28 ? String(subtitle.prefix(27)) + "…" : subtitle
+            base += " — \(clippedSub)"
+        }
+        if base.count > 56 {
+            base = String(base.prefix(55)) + "…"
+        }
+        if inVirtual {
+            let tag = vdispTag.isEmpty ? "Virtual" : vdispTag
+            base += " [\(tag)]"
+        }
+        return base
+    }
+
+    private func populateWindowMenu(
+        _ menu: NSMenu,
+        items rawItems: [[String: Any]],
+        emptyLabel: String,
+        vdispTag: String,
+        bridge: PipMenuBridge
+    ) {
+        menu.autoenablesItems = false
+        var added = 0
+        for item in rawItems {
+            guard let pid = (item["pid"] as? NSNumber)?.intValue,
+                  let wid = (item["windowId"] as? NSNumber)?.intValue,
+                  pid > 0, wid > 0 else {
+                continue
+            }
+            let selected = (item["selected"] as? Bool) ?? false
+            let label = formatWindowMenuItemTitle(item, vdispTag: vdispTag)
+            let menuItem = bridge.makeItem(
+                title: label,
+                state: selected ? .on : .off,
+                enabled: true
+            ) { [weak self] in
+                self?.dispatchMenuActionToJs("selectWindow", payload: ["pid": pid, "windowId": wid])
+            }
+            menu.addItem(menuItem)
+            added += 1
+        }
+        if added == 0 {
+            let emptyItem = bridge.makeItem(
+                title: emptyLabel.isEmpty ? "No windows available" : emptyLabel,
+                state: .off,
+                enabled: false
+            )
+            menu.addItem(emptyItem)
+        }
+    }
+
+    private func localPointFromAnchorRect(_ rawAnchor: Any?) -> NSPoint? {
+        guard let dict = rawAnchor as? [String: Any],
+              let bounds = panel?.contentView?.bounds,
+              bounds.width > 0, bounds.height > 0,
+              let ax = (dict["x"] as? NSNumber)?.doubleValue,
+              let ay = (dict["y"] as? NSNumber)?.doubleValue,
+              let ah = (dict["height"] as? NSNumber)?.doubleValue else {
+            return nil
+        }
+        let lx = max(4, min(bounds.width - 4, CGFloat(ax)))
+        let ly = max(4, min(bounds.height - 4, bounds.height - CGFloat(ay + ah) - 2))
+        return NSPoint(x: lx, y: ly)
+    }
+
+    private func presentPopupMenu(_ menu: NSMenu, bridge: PipMenuBridge, at preferredLocalPoint: NSPoint? = nil) {
+        guard !isMenuOpen, let panel = panel, panel.isVisible, let container = panel.contentView else { return }
+        isMenuOpen = true
+        stopHoverExitWatchdog()
+        cancelPendingJsPointer()
+        updateRestingOpacity(animated: false)
+
+        activeMenu = menu
+        activeMenuBridge = bridge
+        bridge.onDidClose = { [weak self] in
+            self?.handleMenuDidClose()
+        }
+        menu.delegate = bridge
+
+        let localPt: NSPoint
+        if let pt = preferredLocalPoint {
+            localPt = NSPoint(
+                x: max(4, min(container.bounds.width - 4, pt.x)),
+                y: max(4, min(container.bounds.height - 4, pt.y))
+            )
+        } else {
+            let mouse = NSEvent.mouseLocation
+            localPt = NSPoint(
+                x: max(4, min(container.bounds.width - 4, mouse.x - panel.frame.origin.x)),
+                y: max(4, min(container.bounds.height - 4, mouse.y - panel.frame.origin.y))
+            )
+        }
+
+        NSCursor.arrow.set()
+        _ = menu.popUp(positioning: nil, at: localPt, in: container)
+        endMenuSession()
+    }
+
+    private func handleMenuDidClose() {
+        guard isMenuOpen else { return }
+        isMenuOpen = false
+        reconcileHoverAndOpacity()
+    }
+
+    private func endMenuSession() {
+        let wasOpen = isMenuOpen
+        isMenuOpen = false
+        if wasOpen {
+            reconcileHoverAndOpacity()
+        }
+        let finishedMenu = activeMenu
+        let finishedBridge = activeMenuBridge
+        // Release strong menu/bridge refs on next main runloop turn so delayed target-action selectors always complete.
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, !self.isMenuOpen else { return }
+            if self.activeMenu === finishedMenu { self.activeMenu = nil }
+            if self.activeMenuBridge === finishedBridge { self.activeMenuBridge = nil }
+        }
+    }
+
+    private func handleRightClick(with event: NSEvent) {
+        guard !isMenuOpen, let panel = panel, panel.isVisible else { return }
+        let localPt = panel.contentView?.convert(event.locationInWindow, from: nil)
+        pendingContextMenuPoint = localPt
+        if webViewLoaded && !currentUrl.isEmpty {
+            contextMenuRequestEpoch += 1
+            let myEpoch = contextMenuRequestEpoch
+            webView.evaluateJavaScript("Boolean(window.__agyPipOpenContextMenu && window.__agyPipOpenContextMenu())") { [weak self] result, error in
+                DispatchQueue.main.async {
+                    guard let self = self, self.contextMenuRequestEpoch == myEpoch, !self.isMenuOpen else { return }
+                    let handled = (error == nil) && ((result as? Bool) == true)
+                    if !handled {
+                        let pt = self.pendingContextMenuPoint
+                        self.pendingContextMenuPoint = nil
+                        self.showContextMenu(from: self.cachedContextMenuBody ?? [:], at: pt)
+                    }
+                }
+            }
+        } else {
+            pendingContextMenuPoint = nil
+            showContextMenu(from: cachedContextMenuBody ?? [:], at: localPt)
+        }
+    }
+
+    private func showWindowMenu(from body: [String: Any]) {
+        let rawItems = (body["items"] as? [[String: Any]]) ?? []
+        let emptyLabel = (body["emptyLabel"] as? String) ?? "No windows available"
+        let vdispTag = (body["vdispTag"] as? String) ?? "Virtual"
+        let bridge = PipMenuBridge()
+        let menu = NSMenu(title: (body["title"] as? String) ?? "Switch Window")
+        populateWindowMenu(menu, items: rawItems, emptyLabel: emptyLabel, vdispTag: vdispTag, bridge: bridge)
+        let anchorPt = localPointFromAnchorRect(body["anchorRect"])
+        presentPopupMenu(menu, bridge: bridge, at: anchorPt)
+    }
+
+    private func showContextMenu(from body: [String: Any], at preferredLocalPoint: NSPoint? = nil) {
+        let labels = (body["labels"] as? [String: Any]) ?? [:]
+        func lbl(_ key: String, _ fallback: String) -> String {
+            let v = ((labels[key] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return v.isEmpty ? fallback : v
+        }
+
+        let rawItems = (body["items"] as? [[String: Any]]) ?? []
+        let emptyLabel = lbl("noWindows", (body["emptyLabel"] as? String) ?? "No windows available")
+        let vdispTag = (body["vdispTag"] as? String) ?? "Virtual"
+        let selectedDict = body["selected"] as? [String: Any]
+        let selPid = (selectedDict?["pid"] as? NSNumber)?.intValue ?? 0
+        let selWid = (selectedDict?["windowId"] as? NSNumber)?.intValue ?? 0
+        let hasSelected = selPid > 0 && selWid > 0
+        let inVirtualDisplay = (body["inVirtualDisplay"] as? Bool) ?? false
+
+        let bridge = PipMenuBridge()
+        let menu = NSMenu(title: "PiP")
+        menu.autoenablesItems = false
+
+        // 1. Switch Window submenu
+        let switchRoot = NSMenuItem(title: lbl("switchWindow", "Switch Window"), action: nil, keyEquivalent: "")
+        let switchSubmenu = NSMenu(title: lbl("switchWindow", "Switch Window"))
+        populateWindowMenu(switchSubmenu, items: rawItems, emptyLabel: emptyLabel, vdispTag: vdispTag, bridge: bridge)
+        switchRoot.submenu = switchSubmenu
+        menu.addItem(switchRoot)
+
+        menu.addItem(NSMenuItem.separator())
+
+        // 2. Snap to Corner submenu
+        let cornerRoot = NSMenuItem(title: lbl("snapCorner", "Snap to Corner"), action: nil, keyEquivalent: "")
+        let cornerSubmenu = NSMenu(title: lbl("snapCorner", "Snap to Corner"))
+        cornerSubmenu.autoenablesItems = false
+        let cornerSpecs: [(String, String, String)] = [
+            ("top-left", "cornerTl", "Top Left"),
+            ("top-right", "cornerTr", "Top Right"),
+            ("bottom-left", "cornerBl", "Bottom Left"),
+            ("bottom-right", "cornerBr", "Bottom Right"),
+        ]
+        for (cornerKey, labelKey, fallback) in cornerSpecs {
+            let isCurrent = !userHasDragged && !expanded && lastCorner == cornerKey
+            let cornerItem = bridge.makeItem(
+                title: lbl(labelKey, fallback),
+                state: isCurrent ? .on : .off,
+                enabled: true
+            ) { [weak self] in
+                self?.snapToCorner(cornerKey)
+            }
+            cornerSubmenu.addItem(cornerItem)
+        }
+        cornerRoot.submenu = cornerSubmenu
+        menu.addItem(cornerRoot)
+
+        // 3. Reset Position & Size
+        let resetItem = bridge.makeItem(
+            title: lbl("resetLayout", "Reset Position & Size"),
+            state: .off,
+            enabled: true
+        ) { [weak self] in
+            self?.resetLayout()
+        }
+        menu.addItem(resetItem)
+
+        menu.addItem(NSMenuItem.separator())
+
+        // 4. Move to Main Display / Move to Virtual Display
+        let moveTitle = inVirtualDisplay
+            ? lbl("moveToMain", "Move to Main Display")
+            : lbl("moveToDisplay", "Move to Virtual Display")
+        let moveAction = inVirtualDisplay ? "moveToMain" : "moveToDisplay"
+        let moveItem = bridge.makeItem(
+            title: moveTitle,
+            state: .off,
+            enabled: hasSelected
+        ) { [weak self] in
+            self?.dispatchMenuActionToJs(moveAction, payload: ["pid": selPid, "windowId": selWid])
+        }
+        menu.addItem(moveItem)
+
+        // 5. Resting Ghost Opacity
+        let ghostItem = bridge.makeItem(
+            title: lbl("ghostMode", "Resting Ghost Opacity"),
+            state: ghostMode ? .on : .off,
+            enabled: true
+        ) { [weak self] in
+            guard let self = self else { return }
+            self.setGhostMode(!self.ghostMode, syncToJs: true, notifyMenuAction: true)
+        }
+        menu.addItem(ghostItem)
+
+        menu.addItem(NSMenuItem.separator())
+
+        // 6. Open Settings
+        let settingsItem = bridge.makeItem(
+            title: lbl("openSettings", "Open Settings"),
+            state: .off,
+            enabled: true
+        ) { [weak self] in
+            self?.dispatchMenuActionToJs("openSettings", payload: [:])
+        }
+        menu.addItem(settingsItem)
+
+        presentPopupMenu(menu, bridge: bridge, at: preferredLocalPoint)
+    }
+
+    private static let validCorners = ["top-left", "top-right", "bottom-left", "bottom-right"]
+
+    private func snapToCorner(_ rawCorner: String) {
+        let fallbackCorner = Self.validCorners.contains(lastConfiguredCorner) ? lastConfiguredCorner : "top-left"
+        let corner = Self.validCorners.contains(rawCorner) ? rawCorner : fallbackCorner
+        if expanded {
+            expanded = false
+            applyVideoTransform(zoom: 1, panX: 0, panY: 0)
+            notifyJs("window.__agyPipSync && window.__agyPipSync({ expanded: false })")
+            emit(["event": "expanded", "expanded": false])
+        }
+        lastCorner = corner
+        userHasDragged = false
+        savedCompactOrigin = nil
+        let targetFrame = computeFrame(size: compactSize, corner: corner, anchorRect: lastAnchorRect)
+        animatePanelFrame(
+            targetFrame,
+            duration: 0.20,
+            timing: CAMediaTimingFunction(name: .easeOut)
+        ) { [weak self] in
+            self?.reconcileHoverAndOpacity()
+        }
+        syncNativeStream(targetFrame: targetFrame)
+        emit(["event": "snapped", "corner": corner])
+    }
+
+    private func resetLayout() {
+        let corner = Self.validCorners.contains(lastConfiguredCorner) ? lastConfiguredCorner : "top-left"
+        if expanded {
+            expanded = false
+            applyVideoTransform(zoom: 1, panX: 0, panY: 0)
+            notifyJs("window.__agyPipSync && window.__agyPipSync({ expanded: false })")
+            emit(["event": "expanded", "expanded": false])
+        }
+        userHasDragged = false
+        userHasResized = false
+        savedCompactOrigin = nil
+        lastCorner = corner
+        if targetAspect > 0.05 {
+            let box = presetMaxBounds(for: lastSizePreset, isPortrait: targetAspect < 1.0)
+            compactSize = containSize(aspect: targetAspect, maxW: box.width, maxH: box.height, minEdge: 96)
+        } else {
+            compactSize = presetMaxBounds(for: lastSizePreset, isPortrait: false)
+        }
+        let targetFrame = computeFrame(size: compactSize, corner: corner, anchorRect: lastAnchorRect)
+        animatePanelFrame(
+            targetFrame,
+            duration: 0.22,
+            timing: CAMediaTimingFunction(name: .easeInEaseOut)
+        ) { [weak self] in
+            self?.reconcileHoverAndOpacity()
+        }
+        syncNativeStream(targetFrame: targetFrame)
+        dispatchMenuActionToJs("resetLayout", payload: ["corner": corner])
+        emit(["event": "resetLayout", "corner": corner])
     }
 
     private func activeScreenFrame() -> NSRect {
@@ -1554,30 +2038,31 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             }
             let pausedSyncArg = !wasLogicallyVisible ? ", paused: false" : ""
             if isHostAppActive() {
+                let targetAlpha = desiredPanelAlpha()
                 if !panel.isVisible {
                     panel.alphaValue = 0.0
                     panel.orderFrontRegardless()
                     NSAnimationContext.runAnimationGroup { ctx in
                         ctx.duration = 0.18
-                        panel.animator().alphaValue = 1.0
+                        panel.animator().alphaValue = targetAlpha
                     }
                 } else {
                     panel.orderFrontRegardless()
-                    if !wasLogicallyVisible || panel.alphaValue < 0.99 {
+                    if !wasLogicallyVisible || abs(panel.alphaValue - targetAlpha) > 0.02 {
                         NSAnimationContext.runAnimationGroup { ctx in
                             ctx.duration = 0.14
-                            panel.animator().alphaValue = 1.0
+                            panel.animator().alphaValue = targetAlpha
                         }
                     }
                 }
                 syncNativeStream(targetFrame: pendingCompactFrame)
-                notifyJs("window.__agyPipRefresh && window.__agyPipRefresh({ expanded: \(expanded ? "true" : "false"), pinned: \(pinnedOverride ? "true" : "false"), virtualCursor: \(virtualCursorEnabled ? "true" : "false"), nativeCursorComposited: \(nativeCursorComposited ? "true" : "false"), hidden: false\(pausedSyncArg), nativeStream: \(nativeStreamActive ? "true" : "false"), nativeFps: \(activeNativeFps) })")
+                notifyJs("window.__agyPipRefresh && window.__agyPipRefresh({ expanded: \(expanded ? "true" : "false"), pinned: \(pinnedOverride ? "true" : "false"), ghostMode: \(ghostMode ? "true" : "false"), virtualCursor: \(virtualCursorEnabled ? "true" : "false"), nativeCursorComposited: \(nativeCursorComposited ? "true" : "false"), hidden: false\(pausedSyncArg), nativeStream: \(nativeStreamActive ? "true" : "false"), nativeFps: \(activeNativeFps) })")
             } else {
                 stopNativeStream()
                 if panel.isVisible {
                     panel.orderOut(nil)
                 }
-                notifyJs("window.__agyPipSync && window.__agyPipSync({ expanded: \(expanded ? "true" : "false"), pinned: \(pinnedOverride ? "true" : "false"), virtualCursor: \(virtualCursorEnabled ? "true" : "false"), nativeCursorComposited: false, hidden: true\(pausedSyncArg), nativeStream: false })")
+                notifyJs("window.__agyPipSync && window.__agyPipSync({ expanded: \(expanded ? "true" : "false"), pinned: \(pinnedOverride ? "true" : "false"), ghostMode: \(ghostMode ? "true" : "false"), virtualCursor: \(virtualCursorEnabled ? "true" : "false"), nativeCursorComposited: false, hidden: true\(pausedSyncArg), nativeStream: false })")
             }
             emit([
                 "event": "shown",
@@ -1695,13 +2180,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             duration: 0.22,
             timing: CAMediaTimingFunction(name: .easeInEaseOut)
         ) { [weak self] in
-            guard let self = self, !self.isUserDragging, !self.isUserResizing else { return }
-            if let localPt = self.currentLocalMousePoint() {
-                self.markPointerInsidePanel()
-                self.applyDesiredCursor(at: localPt, forceCommit: true)
-            } else if self.pointerInsidePanel {
-                self.handlePointerExitedPanel()
-            }
+            self?.reconcileHoverAndOpacity()
         }
         syncNativeStream(targetFrame: targetFrame)
         notifyJs("window.__agyPipSync && window.__agyPipSync({ expanded: \(expanded ? "true" : "false") })")
@@ -1711,6 +2190,10 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     private func hidePanel(userInitiated: Bool) {
         logicallyVisible = false
         pendingCursorJson = nil
+        if isMenuOpen {
+            activeMenu?.cancelTracking()
+            isMenuOpen = false
+        }
         setNativePaused(false)
         stopNativeStream()
         resetCursorIfOwned()
@@ -1775,10 +2258,32 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             applyVideoTransform(zoom: zoom, panX: panX, panY: panY)
         case "close":
             hidePanel(userInitiated: true)
+        case "showWindowMenu":
+            showWindowMenu(from: body)
+        case "showContextMenu":
+            cachedContextMenuBody = body
+            contextMenuRequestEpoch += 1
+            let pt = pendingContextMenuPoint
+            pendingContextMenuPoint = nil
+            showContextMenu(from: body, at: pt)
+        case "snapToCorner":
+            if let corner = body["corner"] as? String {
+                snapToCorner(corner)
+            }
+        case "resetLayout":
+            resetLayout()
+        case "setGhostMode":
+            if let enabled = body["enabled"] as? Bool {
+                setGhostMode(enabled, syncToJs: false, notifyMenuAction: false)
+            }
+        case "toggleGhostMode":
+            let next = (body["enabled"] as? Bool) ?? !ghostMode
+            setGhostMode(next, syncToJs: true, notifyMenuAction: false)
         case "dragStart":
             cancelPendingJsPointer()
             isUserDragging = true
             dragMovedEnough = false
+            updateRestingOpacity(animated: true)
             // Settle any in-flight spring/snap animator cleanly at the panel's current position before dragging.
             withProgrammaticMove {
                 panel.setFrame(panel.frame, display: true)
@@ -1810,7 +2315,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             isUserDragging = false
             dragMovedEnough = false
             let refreshCursorAfterDrag: () -> Void = { [weak self] in
-                guard let self = self, !self.isUserDragging, !self.isUserResizing else { return }
+                guard let self = self, !self.isUserDragging, !self.isUserResizing, !self.isMenuOpen else { return }
                 if let localPt = self.currentLocalMousePoint() {
                     self.markPointerInsidePanel()
                     self.currentCursorKind = self.resolveCursorKind(at: localPt)
@@ -1912,6 +2417,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         case "resizeStart":
             cancelPendingJsPointer()
             isUserResizing = true
+            updateRestingOpacity(animated: true)
             resizeStartMouse = NSEvent.mouseLocation
             resizeStartFrame = panel.frame
             currentCursorKind = "nwse-resize"

@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { CuaError, extractStructuredContent } from '../cua/bridge.mjs';
+import { CuaError, extractStructuredContent, validateSessionId } from '../cua/bridge.mjs';
 import {
   DEFAULT_EXPANDED_DIMENSION,
   DEFAULT_VIRTUAL_DISPLAY,
@@ -306,10 +306,35 @@ export function createControlRouteHandler({
     }
 
     if (pathname === '/api/revoke') {
-      const result = await bridge.revokeAll();
-      discovery.invalidate();
-      capture.clearCache();
+      let result;
+      try {
+        result = await bridge.revokeAll();
+      } finally {
+        discovery.invalidate();
+        capture.clearCache();
+      }
       sendJson(res, 200, { ok: true, ...result });
+      return;
+    }
+
+    if (pathname === '/api/session/revoke') {
+      const body = await readJsonBody(req);
+      const sessionId = validateSessionId(body.session);
+      if (typeof bridge.revokeSession !== 'function') {
+        throw new CuaError('UNSUPPORTED', 'Single-session revoke unavailable');
+      }
+      let result;
+      try {
+        result = await bridge.revokeSession(sessionId);
+      } finally {
+        discovery.invalidate();
+        capture.clearCache();
+      }
+      sendJson(res, 200, {
+        ok: true,
+        revokedSession: result?.revokedSession || sessionId,
+        output: result?.output ?? result?.stdout ?? '',
+      });
       return;
     }
 

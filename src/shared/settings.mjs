@@ -15,7 +15,7 @@ import {
   PLUGIN_ID,
 } from './constants.mjs';
 
-const VALID_PROFILES = new Set(['desktop', 'minimal', 'full']);
+const VALID_PROFILES = new Set(['desktop', 'desktop+browser', 'minimal', 'full']);
 const VALID_FORMATS = new Set(['jpeg', 'png']);
 const VALID_PIP_CORNERS = new Set(['top-right', 'bottom-right', 'top-left', 'bottom-left']);
 const VALID_PIP_SIZES = new Set(['compact', 'medium', 'large']);
@@ -160,8 +160,9 @@ export function sanitizeSettings(patch = {}, base = DEFAULT_SETTINGS) {
   };
   const input = patch && typeof patch === 'object' && !Array.isArray(patch) ? patch : {};
 
-  const toolProfile = VALID_PROFILES.has(String(input.toolProfile ?? current.toolProfile))
-    ? String(input.toolProfile ?? current.toolProfile)
+  const rawProfile = String(input.toolProfile ?? current.toolProfile).trim().toLowerCase();
+  const toolProfile = VALID_PROFILES.has(rawProfile)
+    ? rawProfile
     : DEFAULT_SETTINGS.toolProfile;
 
   const streamFormat = VALID_FORMATS.has(String(input.streamFormat ?? current.streamFormat))

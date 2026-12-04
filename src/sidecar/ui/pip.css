@@ -25,6 +25,11 @@ body {
   height: 100vh;
   overflow: hidden;
   background: radial-gradient(circle at 50% 35%, #161b26 0%, #0a0c12 100%);
+  transition: opacity 0.18s ease;
+}
+
+.pip-shell.ghost-mode:not(.native-host):not(:hover):not(.is-hovered):not(.controls-pinned) {
+  opacity: 0.55;
 }
 
 .pip-shell::after {
@@ -194,15 +199,58 @@ html.native-stream body,
 }
 
 .pip-top-status {
+  appearance: none;
+  -webkit-appearance: none;
+  border: 0;
+  background: transparent;
   min-width: 0;
+  max-width: 100%;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  padding: 2px 6px 2px 4px;
+  margin: -2px 0 -2px -4px;
+  border-radius: 999px;
   color: #f8fafc;
+  font-family: inherit;
   font-size: 11px;
   font-weight: 560;
   letter-spacing: -0.01em;
+  line-height: 1.25;
+  text-align: left;
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.78);
+  pointer-events: none;
+  cursor: pointer !important;
+  transition: background 0.12s ease, transform 0.1s ease;
+}
+
+.pip-shell:not(.native-host):hover .pip-top-status,
+.pip-shell.is-hovered .pip-top-status,
+.pip-shell.controls-pinned .pip-top-status {
+  pointer-events: auto;
+}
+
+html:not(.native-host) .pip-top-status:hover,
+.pip-top-status.is-hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.pip-top-status:active {
+  background: rgba(255, 255, 255, 0.26);
+  transform: scale(0.97);
+}
+
+.pip-switcher-caret {
+  font-size: 9px;
+  line-height: 1;
+  opacity: 0.74;
+  flex-shrink: 0;
+  margin-left: -1px;
+  pointer-events: none;
+}
+
+.pip-switcher-caret.hidden {
+  display: none;
 }
 
 .pip-dot {
@@ -402,14 +450,17 @@ html:not(.native-host) .pip-btn:last-child:not([data-tip-align])[data-tip]:hover
   pointer-events: none;
 }
 
-.pip-btn.active {
+.pip-btn.active,
+.pip-btn.is-rescue {
   background: rgba(56, 189, 248, 0.26);
   box-shadow: inset 0 0 0 1px rgba(125, 211, 252, 0.48);
   color: #7dd3fc;
 }
 
 html:not(.native-host) .pip-btn.active:hover,
-.pip-btn.active.is-hover {
+.pip-btn.active.is-hover,
+html:not(.native-host) .pip-btn.is-rescue:hover,
+.pip-btn.is-rescue.is-hover {
   background: rgba(56, 189, 248, 0.4);
   box-shadow: inset 0 0 0 1px rgba(186, 230, 253, 0.72);
   color: #ffffff;

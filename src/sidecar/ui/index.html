@@ -70,6 +70,7 @@
         <section id="preview-card" class="preview-card hidden">
           <div id="stage-wrap" class="stage-wrap" tabindex="0" role="button" data-i18n-aria="aux.stage_expand_aria" aria-label="点击放大实时画面">
             <canvas id="preview-canvas" class="preview-canvas"></canvas>
+            <div id="stage-cursor-layer" class="vcursor-layer" aria-hidden="true"></div>
             <div id="stage-empty" class="stage-empty">
               <div class="shimmer-ring"></div>
               <p id="stage-empty-text" data-i18n="aux.stage_waiting">等待可监控的后台窗口…</p>
@@ -142,6 +143,18 @@
           <div id="activity-list" class="activity-list hidden" role="list"></div>
         </section>
 
+        <!-- Collapsible Active Sessions Manager (Admin Aux Pane only) -->
+        <section id="sessions-panel" class="sessions-panel">
+          <div class="sessions-head" id="sessions-head" role="button" tabindex="0" aria-expanded="false">
+            <div class="activity-head-left">
+              <span class="activity-chevron" id="sessions-chevron">▸</span>
+              <span class="window-panel-title" data-i18n="aux.sessions.title">活跃会话</span>
+              <span id="sessions-count-badge" class="count-badge">0</span>
+            </div>
+          </div>
+          <div id="sessions-list" class="sessions-list hidden" role="list"></div>
+        </section>
+
         <!-- Native-Style Scrollable Window List -->
         <section class="window-panel">
           <div class="window-panel-head">
@@ -198,6 +211,7 @@
       </div>
       <div id="lb-viewport" class="lb-viewport">
         <canvas id="lb-canvas" class="lb-canvas"></canvas>
+        <div id="lb-cursor-layer" class="vcursor-layer" aria-hidden="true"></div>
       </div>
       <div class="lightbox-foot">
         <span data-i18n="aux.lb_foot">滚轮缩放 · 按住拖拽平移 · 双击重置 · Esc 退出</span>

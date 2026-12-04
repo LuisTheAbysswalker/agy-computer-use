@@ -5,6 +5,34 @@
   const SHARED = window.AgyCuShared;
   const I18N = window.AgyCuI18n;
   const t = (key, vars) => (I18N ? I18N.t(key, vars) : key);
+  const tf = (key, fallback, vars) => {
+    const translated = I18N ? I18N.t(key, vars) : key;
+    if (translated && translated !== key) return translated;
+    if (!vars || typeof fallback !== 'string') return fallback;
+    return fallback.replace(/\{(\w+)\}/g, (_, k) => (vars[k] !== undefined ? String(vars[k]) : `{${k}}`));
+  };
+
+  const FALLBACK_FOCUS_SVG =
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 3.5h6v6M12.5 3.5l-8.5 8.5"/></svg>';
+  const FALLBACK_TO_MAIN_SVG =
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.8" width="12" height="8.4" rx="1.6"/><path d="M5.5 13.2h5M9.8 7H6.2M7.8 5.2L6 7l1.8 1.8"/></svg>';
+  const GHOST_STORAGE_KEY = 'agy_cu_pip_ghost_mode';
+
+  function readStoredGhostMode() {
+    try {
+      return window.localStorage?.getItem(GHOST_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  }
+
+  function writeStoredGhostMode(enabled) {
+    try {
+      window.localStorage?.setItem(GHOST_STORAGE_KEY, enabled ? '1' : '0');
+    } catch {
+      // Ignore restricted storage in sandboxed webviews or test VMs.
+    }
+  }
 
   const TOKEN = SHARED.readAndScrubToken(BOOT);
   const apiFetch = SHARED.createApiFetch(TOKEN);
@@ -21,10 +49,14 @@
       BOOT.initialPid && BOOT.initialWindowId
         ? { pid: BOOT.initialPid, windowId: BOOT.initialWindowId }
         : null,
+    selectedInVirtualDisplay: false,
+    windows: [],
+    lastManualSelectAt: 0,
     appName: '',
     actionLabel: '',
     expanded: false,
     pinned: false,
+    ghostMode: readStoredGhostMode(),
     virtualCursorEnabled: true,
     nativeCursorComposited: false,
     cursorSourceSize: null,
@@ -65,6 +97,10 @@
     statusChip: document.getElementById('pip-status-chip'),
     peekDot: document.getElementById('pip-peek-dot'),
     peekLabel: document.getElementById('pip-peek-label'),
+    topStatus:
+      document.getElementById('pip-top-status') ||
+      (typeof document.querySelector === 'function' ? document.querySelector('.pip-top-status') : null),
+    switcherCaret: document.getElementById('pip-switcher-caret'),
     dot: document.getElementById('pip-dot'),
     label: document.getElementById('pip-label'),
     hint: document.getElementById('pip-hint'),
@@ -442,6 +478,8 @@
     if (zoomRect) pointer.push(zoomRect);
     const unlockRect = collectRect(el.btnUnlockGpu, 2);
     if (unlockRect) pointer.push(unlockRect);
+    const topStatusRect = collectRect(el.topStatus, 2);
+    if (topStatusRect) pointer.push(topStatusRect);
 
     const resize = [];
     const gripRect = collectRect(el.resizeGrip, 2);
@@ -483,16 +521,47 @@
     refreshControlTips();
   }
 
+  function syncTopStatusUi() {
+    if (el.topStatus) {
+      const tip = tf('pip.ui.tip_switch_window', 'Switch window');
+      el.topStatus.title = tip;
+      el.topStatus.setAttribute?.('title', tip);
+    }
+    if (el.switcherCaret) {
+      el.switcherCaret.classList.toggle('hidden', (state.windows || []).length <= 1);
+    }
+  }
+
+  function applyGhostMode(nextEnabled, { notifyNative = true } = {}) {
+    state.ghostMode = Boolean(nextEnabled);
+    writeStoredGhostMode(state.ghostMode);
+    el.shell?.classList?.toggle('ghost-mode', state.ghostMode);
+    if (notifyNative && NATIVE_HOST) {
+      NATIVE_HOST.postMessage({ action: 'setGhostMode', enabled: state.ghostMode });
+    }
+  }
+
   function syncFocusUi() {
     const hasTarget = Boolean(state.selected && state.selected.pid);
+    const isVirtual = hasTarget && Boolean(state.selectedInVirtualDisplay);
     el.btnFocus?.classList?.toggle('is-disabled', !hasTarget);
     el.btnFocus?.classList?.toggle('is-busy', Boolean(state.focusBusy));
+    el.btnFocus?.classList?.toggle('is-rescue', isVirtual);
     el.btnFocus?.setAttribute?.('aria-disabled', hasTarget && !state.focusBusy ? 'false' : 'true');
-    if (el.focusGlyph && !el.focusGlyph.innerHTML && ICONS?.focus) {
-      el.focusGlyph.innerHTML = ICONS.focus;
+    if (el.focusGlyph) {
+      const desiredSvg = isVirtual
+        ? ICONS?.toMain || FALLBACK_TO_MAIN_SVG
+        : ICONS?.focus || FALLBACK_FOCUS_SVG;
+      if (el.focusGlyph.innerHTML !== desiredSvg) {
+        el.focusGlyph.innerHTML = desiredSvg;
+      }
     }
     if (el.btnFocus) {
-      el.btnFocus.dataset.tip = hasTarget ? t('pip.ui.tip_focus') : t('pip.ui.tip_focus_disabled');
+      el.btnFocus.dataset.tip = !hasTarget
+        ? t('pip.ui.tip_focus_disabled')
+        : isVirtual
+          ? tf('pip.ui.tip_focus_to_main', 'Move to Main Display & Focus')
+          : t('pip.ui.tip_focus');
     }
     updateControlTooltipsLayout();
   }
@@ -536,8 +605,14 @@
     }
     if (el.btnFocus) {
       const hasTarget = Boolean(state.selected && state.selected.pid);
-      el.btnFocus.dataset.tip = hasTarget ? t('pip.ui.tip_focus') : t('pip.ui.tip_focus_disabled');
+      const isVirtual = hasTarget && Boolean(state.selectedInVirtualDisplay);
+      el.btnFocus.dataset.tip = !hasTarget
+        ? t('pip.ui.tip_focus_disabled')
+        : isVirtual
+          ? tf('pip.ui.tip_focus_to_main', 'Move to Main Display & Focus')
+          : t('pip.ui.tip_focus');
     }
+    syncTopStatusUi();
     if (el.btnExpand) {
       el.btnExpand.dataset.tip = state.expanded ? t('pip.ui.tip_restore') : t('pip.ui.tip_expand');
     }
@@ -734,10 +809,64 @@
     showMiniToast(state.pinned ? t('pip.ui.toast_pinned') : t('pip.ui.toast_unpinned'));
   }
 
+  async function moveSelectedWindow(destination, overrideTarget = null) {
+    if (state.focusBusy) return;
+    const pid = Number(overrideTarget?.pid ?? state.selected?.pid ?? 0);
+    const windowId = Number(overrideTarget?.windowId ?? state.selected?.windowId ?? 0);
+    if (!Number.isInteger(pid) || pid <= 0 || !Number.isInteger(windowId) || windowId <= 0) {
+      showMiniToast(t('pip.ui.toast_focus_none'));
+      return;
+    }
+    const isMain = destination === 'main';
+    const endpoint = isMain ? '/api/window/move-to-main' : '/api/window/move-to-display';
+    const payload = isMain ? { pid, windowId, focus: true } : { pid, windowId };
+    state.focusBusy = true;
+    syncFocusUi();
+    try {
+      const res = await apiFetch(endpoint, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      let data = null;
+      try {
+        data = await res.json();
+      } catch {
+        data = null;
+      }
+      if (!res.ok || !data?.ok) {
+        const reason = data?.error || `HTTP ${res.status}`;
+        showMiniToast(t('pip.ui.toast_focus_fail', { err: reason }), { isError: true });
+        return;
+      }
+      const nextInVirtual = !isMain;
+      if (state.selected && state.selected.pid === pid && state.selected.windowId === windowId) {
+        state.selectedInVirtualDisplay = nextInVirtual;
+      }
+      const cachedWin = (state.windows || []).find((w) => w.pid === pid && w.windowId === windowId);
+      if (cachedWin) cachedWin.inVirtualDisplay = nextInVirtual;
+      const app = cachedWin?.appName || state.appName || 'App';
+      showMiniToast(
+        isMain
+          ? tf('pip.ui.toast_moved_main', 'Moved {app} to Main Display', { app })
+          : tf('pip.ui.toast_moved_display', 'Moved {app} to Virtual Display', { app }),
+      );
+      void pollState();
+    } catch (err) {
+      showMiniToast(t('pip.ui.toast_focus_fail', { err: err?.message || 'network_error' }), { isError: true });
+    } finally {
+      state.focusBusy = false;
+      syncFocusUi();
+    }
+  }
+
   async function focusTargetApp() {
     if (state.focusBusy) return;
     if (!state.selected || !state.selected.pid) {
       showMiniToast(t('pip.ui.toast_focus_none'));
+      return;
+    }
+    if (state.selectedInVirtualDisplay && state.selected.windowId) {
+      await moveSelectedWindow('main', state.selected);
       return;
     }
     state.focusBusy = true;
@@ -767,6 +896,145 @@
       state.focusBusy = false;
       syncFocusUi();
     }
+  }
+
+  async function selectTargetWindow(pid, windowId) {
+    const numPid = Number(pid);
+    const numWid = Number(windowId);
+    if (!Number.isInteger(numPid) || numPid <= 0 || !Number.isInteger(numWid) || numWid <= 0) return;
+    const targetWin = (state.windows || []).find((w) => w.pid === numPid && w.windowId === numWid) || null;
+    state.lastManualSelectAt = Date.now();
+    state.selected = { pid: numPid, windowId: numWid };
+    state.selectedInVirtualDisplay = Boolean(targetWin?.inVirtualDisplay);
+    state.appName = targetWin?.appName || targetWin?.title || state.appName || 'Desktop';
+    state.actionLabel = '';
+    state.lastEtag = '';
+    el.empty?.classList?.remove('is-error');
+    if (!state.nativeStream && !state.bitmap && el.emptyText) {
+      el.emptyText.textContent = t('pip.ui.connecting');
+    }
+    if (NATIVE_HOST) {
+      NATIVE_HOST.postMessage({ action: 'setTarget', windowId: numWid });
+    }
+    syncFocusUi();
+    syncTopStatusUi();
+    updateLabel();
+    scheduleNextFrame(10);
+    try {
+      const res = await apiFetch('/api/pip/show', {
+        method: 'POST',
+        body: JSON.stringify({
+          pid: numPid,
+          windowId: numWid,
+          appName: targetWin?.appName || '',
+          manual: true,
+        }),
+      });
+      let data = null;
+      try {
+        data = await res.json();
+      } catch {
+        data = null;
+      }
+      if (!res.ok || (data && data.ok === false)) {
+        const reason = data?.error || `HTTP ${res.status}`;
+        showMiniToast(t('pip.ui.toast_focus_fail', { err: reason }), { isError: true });
+        return;
+      }
+      void pollState();
+    } catch (err) {
+      showMiniToast(t('pip.ui.toast_focus_fail', { err: err?.message || 'network_error' }), { isError: true });
+    }
+  }
+
+  async function openSettingsPage() {
+    try {
+      const res = await apiFetch('/api/host/open-settings', {
+        method: 'POST',
+        body: '{}',
+      });
+      let data = null;
+      try {
+        data = await res.json();
+      } catch {
+        data = null;
+      }
+      if (!res.ok || (data && data.ok === false)) {
+        const reason = data?.error || `HTTP ${res.status}`;
+        showMiniToast(t('pip.ui.toast_unlock_fail', { err: reason }), { isError: true });
+      }
+    } catch (err) {
+      showMiniToast(t('pip.ui.toast_unlock_fail', { err: err?.message || 'network_error' }), { isError: true });
+    }
+  }
+
+  function buildWindowMenuItems() {
+    const selPid = Number(state.selected?.pid || 0);
+    const selWid = Number(state.selected?.windowId || 0);
+    return (state.windows || [])
+      .filter((w) => w && Number(w.pid) > 0 && Number(w.windowId) > 0)
+      .map((w) => {
+        const app = String(w.appName || '').trim();
+        const winTitle = String(w.title || '').trim();
+        const title = app || winTitle || `Window #${w.windowId}`;
+        const subtitle = winTitle && winTitle !== title ? winTitle : '';
+        return {
+          pid: Number(w.pid),
+          windowId: Number(w.windowId),
+          title,
+          subtitle,
+          selected: Number(w.pid) === selPid && Number(w.windowId) === selWid,
+          inVirtualDisplay: Boolean(w.inVirtualDisplay),
+        };
+      });
+  }
+
+  function openWindowSwitcherMenu() {
+    if (!NATIVE_HOST) return false;
+    const items = buildWindowMenuItems();
+    const rect = typeof el.topStatus?.getBoundingClientRect === 'function' ? el.topStatus.getBoundingClientRect() : null;
+    NATIVE_HOST.postMessage({
+      action: 'showWindowMenu',
+      items,
+      selectedKey: state.selected ? `${state.selected.pid}:${state.selected.windowId}` : '',
+      title: tf('pip.menu.switch_window', 'Switch Window'),
+      emptyLabel: tf('pip.menu.no_windows', 'No windows available'),
+      vdispTag: tf('aux.vdisp_short', 'Virtual'),
+      anchorRect:
+        rect && rect.width > 1 && rect.height > 1
+          ? { x: rect.left, y: rect.top, width: rect.width, height: rect.height }
+          : null,
+    });
+    return true;
+  }
+
+  function openContextMenu() {
+    if (!NATIVE_HOST) return false;
+    const items = buildWindowMenuItems();
+    NATIVE_HOST.postMessage({
+      action: 'showContextMenu',
+      items,
+      selected: state.selected ? { pid: Number(state.selected.pid), windowId: Number(state.selected.windowId) } : null,
+      inVirtualDisplay: Boolean(state.selected && state.selectedInVirtualDisplay),
+      ghostMode: Boolean(state.ghostMode),
+      emptyLabel: tf('pip.menu.no_windows', 'No windows available'),
+      vdispTag: tf('aux.vdisp_short', 'Virtual'),
+      labels: {
+        switchWindow: tf('pip.menu.switch_window', 'Switch Window'),
+        resetLayout: tf('pip.menu.reset_layout', 'Reset Position & Size'),
+        snapCorner: tf('pip.menu.snap_corner', 'Snap to Corner'),
+        cornerTl: tf('pip.menu.corner_tl', 'Top Left'),
+        cornerTr: tf('pip.menu.corner_tr', 'Top Right'),
+        cornerBl: tf('pip.menu.corner_bl', 'Bottom Left'),
+        cornerBr: tf('pip.menu.corner_br', 'Bottom Right'),
+        moveToMain: tf('pip.menu.move_to_main', 'Move to Main Display'),
+        moveToDisplay: tf('pip.menu.move_to_display', 'Move to Virtual Display'),
+        ghostMode: tf('pip.menu.ghost_mode', 'Resting Ghost Opacity'),
+        openSettings: tf('pip.menu.open_settings', 'Open Settings'),
+        noWindows: tf('pip.menu.no_windows', 'No windows available'),
+      },
+    });
+    return true;
   }
 
   async function exportCanvasPngBlob() {
@@ -920,15 +1188,23 @@
           ? I18N.formatActionLabel(pipSt.actionTool, pipSt.actionApp, pipSt.actionEnded)
           : pipSt.actionLabel) || '';
 
-      const windows = data.windows || [];
+      const windows = Array.isArray(data.windows) ? data.windows : [];
+      const prevWinCount = state.windows.length;
+      state.windows = windows;
       const activeT = pipSt.activeTarget;
+      const ignoreStaleActiveTarget = startedAt < state.lastManualSelectAt + 1200;
       let preferred = null;
-      if (activeT && activeT.pid) {
+      if (ignoreStaleActiveTarget && state.selected) {
+        preferred =
+          windows.find((w) => w.pid === state.selected.pid && w.windowId === state.selected.windowId) ||
+          { pid: state.selected.pid, windowId: state.selected.windowId, appName: state.appName, inVirtualDisplay: state.selectedInVirtualDisplay };
+      }
+      if (!preferred && activeT && activeT.pid) {
         preferred =
           (activeT.windowId && windows.find((w) => w.pid === activeT.pid && w.windowId === activeT.windowId)) ||
           windows.find((w) => w.pid === activeT.pid) ||
           (activeT.windowId
-            ? { pid: activeT.pid, windowId: activeT.windowId, appName: activeT.appName || '' }
+            ? { pid: activeT.pid, windowId: activeT.windowId, appName: activeT.appName || '', inVirtualDisplay: false }
             : null);
       }
       if (!preferred) {
@@ -959,9 +1235,11 @@
           }
           scheduleNextFrame(10);
         }
+        state.selectedInVirtualDisplay = Boolean(preferred.inVirtualDisplay);
         state.appName = preferred.appName || preferred.title || 'Desktop';
       } else {
         state.selected = null;
+        state.selectedInVirtualDisplay = false;
         state.appName = '';
         if (el.empty) {
           el.empty.classList.remove('is-error');
@@ -971,7 +1249,11 @@
         setDot('');
       }
       syncFocusUi();
+      syncTopStatusUi();
       updateLabel();
+      if (windows.length !== prevWinCount) {
+        scheduleHitRegionsSync();
+      }
     } catch {
       // Retry on next poll.
     }
@@ -1082,6 +1364,23 @@
   }
 
   function wire() {
+    el.topStatus?.addEventListener('pointerdown', (ev) => {
+      ev.stopPropagation();
+    });
+    el.topStatus?.addEventListener('dblclick', (ev) => {
+      ev.stopPropagation();
+    });
+    el.topStatus?.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      openWindowSwitcherMenu();
+    });
+
+    el.shell?.addEventListener('contextmenu', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      openContextMenu();
+    });
+
     el.btnUnlockGpu?.addEventListener('click', async (ev) => {
       ev.stopPropagation();
       try {
@@ -1355,7 +1654,7 @@
         setHoveredInteractive(el.resizeGrip);
         reportNativeCursor('nwse-resize');
       } else {
-        const clickable = target?.closest('button, .pip-btn, .pip-unlock-btn, .pip-zoom-pill') || null;
+        const clickable = target?.closest('button, .pip-btn, .pip-unlock-btn, .pip-zoom-pill, .pip-top-status') || null;
         if (clickable) {
           setHoveredInteractive(clickable);
           reportNativeCursor('pointer');
@@ -1389,9 +1688,46 @@
     const hit = document.elementFromPoint(Number(x), Number(y));
     const interactive =
       hit && typeof hit.closest === 'function'
-        ? hit.closest('.pip-btn, .pip-resize-grip, .pip-zoom-pill, .pip-unlock-btn')
+        ? hit.closest('.pip-btn, .pip-resize-grip, .pip-zoom-pill, .pip-unlock-btn, .pip-top-status')
         : null;
     setHoveredInteractive(interactive);
+  };
+
+  window.__agyPipOpenContextMenu = function () {
+    return openContextMenu();
+  };
+
+  window.__agyPipMenuAction = function (action, payload = {}) {
+    switch (action) {
+      case 'selectWindow':
+        void selectTargetWindow(payload?.pid, payload?.windowId);
+        break;
+      case 'moveToMain':
+        void moveSelectedWindow('main', payload);
+        break;
+      case 'moveToDisplay':
+        void moveSelectedWindow('display', payload);
+        break;
+      case 'toggleGhostMode': {
+        const hasExplicit = typeof payload?.enabled === 'boolean';
+        applyGhostMode(hasExplicit ? payload.enabled : !state.ghostMode, { notifyNative: !hasExplicit });
+        break;
+      }
+      case 'openSettings':
+        void openSettingsPage();
+        break;
+      case 'resetLayout':
+        resetZoom();
+        scheduleHitRegionsSync({ delayed: true });
+        break;
+      case 'snapCorner':
+        if (NATIVE_HOST && typeof payload?.corner === 'string') {
+          NATIVE_HOST.postMessage({ action: 'snapToCorner', corner: payload.corner });
+        }
+        break;
+      default:
+        break;
+    }
   };
 
   window.__agyPipHover = function (inside) {
@@ -1441,6 +1777,9 @@
       state.pinned = opts.pinned;
       syncPinnedUi();
     }
+    if (typeof opts.ghostMode === 'boolean') {
+      applyGhostMode(opts.ghostMode, { notifyNative: false });
+    }
     if (typeof opts.nativeStream === 'boolean') {
       if (!opts.nativeStream) state.nativeCursorComposited = false;
       applyNativeStreamMode(opts.nativeStream, Number(opts.nativeFps) || 0);
@@ -1478,6 +1817,9 @@
       state.pinned = opts.pinned;
       syncPinnedUi();
     }
+    if (typeof opts.ghostMode === 'boolean') {
+      applyGhostMode(opts.ghostMode, { notifyNative: false });
+    }
     if (typeof opts.nativeStream === 'boolean') {
       if (!opts.nativeStream) state.nativeCursorComposited = false;
       applyNativeStreamMode(opts.nativeStream, Number(opts.nativeFps) || 0);
@@ -1492,13 +1834,16 @@
   };
 
   I18N?.applyDom();
+  applyGhostMode(state.ghostMode, { notifyNative: false });
   syncExpandedUi();
   syncPinnedUi();
   syncFocusUi();
+  syncTopStatusUi();
   I18N?.onChange(() => {
     syncExpandedUi();
     syncPinnedUi();
     syncFocusUi();
+    syncTopStatusUi();
     updateLabel();
   });
   wire();

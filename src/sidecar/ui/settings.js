@@ -18,7 +18,7 @@
     settings: null,
     defaults: null,
     toolsCatalog: [],
-    profileSets: { desktop: [], minimal: [] },
+    profileSets: { desktop: [], 'desktop+browser': [], minimal: [] },
     diagnostics: null,
     updateInfo: null,
     updateBusy: false,
@@ -98,6 +98,7 @@
 
   function computeEffectiveToolSet(settings) {
     const desktopSet = new Set(state.profileSets.desktop || []);
+    const desktopBrowserSet = new Set(state.profileSets['desktop+browser'] || []);
     const minimalSet = new Set(state.profileSets.minimal || []);
     const extraSet = new Set(settings.extraTools || []);
     const disableSet = new Set(settings.disableTools || []);
@@ -105,6 +106,7 @@
     const isBaseAllowed = (name) => {
       if (settings.toolProfile === 'full') return true;
       if (settings.toolProfile === 'minimal') return minimalSet.has(name);
+      if (settings.toolProfile === 'desktop+browser') return desktopBrowserSet.has(name);
       return desktopSet.has(name);
     };
 
@@ -562,7 +564,7 @@
     const d = state.diagnostics;
     if (!d) return;
 
-    const verText = `v${d.version || BOOT.version || '0.3.18'}`;
+    const verText = `v${d.version || BOOT.version || '0.3.19'}`;
     if ($('nav-version')) $('nav-version').textContent = verText;
     if ($('about-version')) $('about-version').textContent = verText;
 
@@ -913,7 +915,7 @@
         state.settings = setData.settings;
         state.defaults = setData.defaults;
         state.toolsCatalog = setData.toolsCatalog || [];
-        state.profileSets = setData.profileSets || { desktop: [], minimal: [] };
+        state.profileSets = setData.profileSets || { desktop: [], 'desktop+browser': [], minimal: [] };
         renderSettingsControls();
       }
       if (diagData.ok) {
@@ -1396,7 +1398,7 @@
       const blobUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = blobUrl;
-      a.download = `agy-computer-use-settings-v${BOOT.version || '0.3.18'}.json`;
+      a.download = `agy-computer-use-settings-v${BOOT.version || '0.3.19'}.json`;
       document.body.append(a);
       a.click();
       a.remove();
