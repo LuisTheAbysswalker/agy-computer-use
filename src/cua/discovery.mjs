@@ -219,7 +219,10 @@ export class DiscoveryService {
   #cachedSessionsAt = 0;
   #inFlight = null;
   #inFlightGen = 0;
+  #sessionsInFlight = null;
   #generation = 0;
+  #sessionsGen = 0;
+  #permissionsGen = 0;
 
   constructor(
     bridge,
@@ -237,12 +240,84 @@ export class DiscoveryService {
 
   invalidate() {
     this.#generation += 1;
+    this.#sessionsGen += 1;
+    this.#permissionsGen += 1;
     this.#cached = null;
     this.#cachedAt = 0;
     this.#cachedPermissions = null;
     this.#cachedPermissionsAt = 0;
     this.#cachedSessions = null;
     this.#cachedSessionsAt = 0;
+    this.#sessionsInFlight = null;
+  }
+
+  /**
+   * Invalidate only window/display snapshot cache while preserving granted permissions
+   * and recent daemon session polls within their TTLs.
+   */
+  invalidateWindows() {
+    this.#generation += 1;
+    this.#cached = null;
+    this.#cachedAt = 0;
+  }
+
+  async listDaemonSessions({ force = false, fallbackToMcp = false } = {}) {
+    const bridgeStatus = typeof this.#bridge.getStatus === 'function' ? this.#bridge.getStatus() : { binaryFound: true };
+    if (bridgeStatus && bridgeStatus.binaryFound === false) {
+      return [];
+    }
+
+    const now = Date.now();
+    if (
+      !force &&
+      this.#sessionsTtlMs > 0 &&
+      this.#cachedSessions !== null &&
+      now - this.#cachedSessionsAt < this.#sessionsTtlMs
+    ) {
+      return this.#cachedSessions;
+    }
+
+    if (
+      !force &&
+      this.#sessionsInFlight &&
+      this.#sessionsInFlight.gen === this.#sessionsGen &&
+      (!fallbackToMcp || this.#sessionsInFlight.fallbackToMcp)
+    ) {
+      return this.#sessionsInFlight.promise;
+    }
+
+    const sGen = this.#sessionsGen;
+    const promise = (async () => {
+      let sessions;
+      if (typeof this.#bridge.listDaemonSessions === 'function') {
+        try {
+          const daemonSessions = await this.#bridge.listDaemonSessions();
+          if (Array.isArray(daemonSessions)) sessions = daemonSessions;
+        } catch (err) {
+          if (!fallbackToMcp) throw err;
+          // Fall back to lease-scoped MCP list_sessions if CLI subcommand is unavailable.
+        }
+      }
+      if (!sessions) {
+        if (!fallbackToMcp) {
+          return [];
+        }
+        const res = await this.#bridge.callTool('list_sessions', {});
+        sessions = extractStructuredContent(res)?.sessions || [];
+      }
+      if (sGen === this.#sessionsGen) {
+        this.#cachedSessions = sessions;
+        this.#cachedSessionsAt = Date.now();
+      }
+      return sessions;
+    })().finally(() => {
+      if (this.#sessionsInFlight?.promise === promise) {
+        this.#sessionsInFlight = null;
+      }
+    });
+
+    this.#sessionsInFlight = { gen: sGen, fallbackToMcp: Boolean(fallbackToMcp), promise };
+    return promise;
   }
 
   async getSnapshot({ force = false } = {}) {
@@ -283,6 +358,7 @@ export class DiscoveryService {
     }
 
     const now = Date.now();
+    const permGen = this.#permissionsGen;
     const reusePerms =
       !force &&
       this.#permissionsTtlMs > 0 &&
@@ -291,39 +367,13 @@ export class DiscoveryService {
       this.#cachedPermissions.screenRecording &&
       now - this.#cachedPermissionsAt < this.#permissionsTtlMs;
 
-    const reuseSessions =
-      !force &&
-      this.#sessionsTtlMs > 0 &&
-      this.#cachedSessions !== null &&
-      now - this.#cachedSessionsAt < this.#sessionsTtlMs;
-
-    const fetchSessions = async () => {
-      if (reuseSessions) return this.#cachedSessions;
-      let sessions;
-      if (typeof this.#bridge.listDaemonSessions === 'function') {
-        try {
-          const daemonSessions = await this.#bridge.listDaemonSessions();
-          if (Array.isArray(daemonSessions)) sessions = daemonSessions;
-        } catch {
-          // Fall back to lease-scoped MCP list_sessions if CLI subcommand is unavailable.
-        }
-      }
-      if (!sessions) {
-        const res = await this.#bridge.callTool('list_sessions', {});
-        sessions = extractStructuredContent(res)?.sessions || [];
-      }
-      if (gen === this.#generation) {
-        this.#cachedSessions = sessions;
-        this.#cachedSessionsAt = Date.now();
-      }
-      return sessions;
-    };
+    const fetchSessions = () => this.listDaemonSessions({ force, fallbackToMcp: true });
 
     const fetchPermissions = async () => {
       if (reusePerms) return { reused: true, permissions: this.#cachedPermissions };
       const res = await this.#bridge.callTool('check_permissions', {});
       const normalized = normalizePermissions(extractStructuredContent(res));
-      if (gen === this.#generation && normalized) {
+      if (permGen === this.#permissionsGen && normalized) {
         this.#cachedPermissions = normalized;
         this.#cachedPermissionsAt = Date.now();
       }

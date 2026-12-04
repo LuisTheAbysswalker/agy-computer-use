@@ -104,6 +104,7 @@
     ownedDisplayIds: [],
     recentActivity: [],
     activityOpen: false,
+    activityFullLoaded: false,
     windowFilter: '',
     permissions: null,
     status: 'loading',
@@ -900,7 +901,7 @@
 
   async function exportActivity(format) {
     if (IS_VIEWER || state.exportBusy) return;
-    const fmt = format === 'run_script' ? 'run_script' : 'run_steps';
+    const fmt = format === 'cua_script' || format === 'run_script' ? format : 'run_steps';
     state.exportBusy = true;
     syncExportButtonsUI();
     try {
@@ -930,7 +931,7 @@
       }
       if (typeof Blob === 'function' && typeof URL?.createObjectURL === 'function') {
         const mime = fmt === 'run_steps' ? 'application/json' : 'text/javascript';
-        const fallbackName = fmt === 'run_steps' ? 'agy-steps.json' : 'agy-script.js';
+        const fallbackName = fmt === 'run_steps' ? 'agy-steps.json' : 'agy-cua-script.js';
         const filename = data.filename || fallbackName;
         triggerBlobDownload(new Blob([content], { type: mime }), filename);
         const dlMsg =
@@ -1022,7 +1023,7 @@
 
   function renderActivityFilmstrip() {
     if (IS_VIEWER || !el.activityFilmstrip) return;
-    const items = (state.recentActivity || []).filter((x) => Boolean(x?.thumbnailId));
+    const items = (state.recentActivity || []).filter((x) => Boolean(x?.thumbnailId)).slice(0, 16);
     const show = state.activityOpen && items.length > 0;
     el.activityFilmstrip.classList.toggle('hidden', !show);
     if (!show) {
@@ -2275,10 +2276,31 @@
     }
   }
 
+  async function loadFullActivityTimeline() {
+    if (IS_VIEWER || unloaded || !state.activityOpen) return;
+    const reqConv = activeConversationId;
+    try {
+      const qs = new URLSearchParams({ limit: '40' });
+      if (reqConv) qs.set('conversationId', reqConv);
+      const res = await apiFetch(`/api/activity?${qs.toString()}`);
+      if (!res?.ok || typeof res.json !== 'function') return;
+      const data = await res.json().catch(() => null);
+      if (unloaded || !state.activityOpen || activeConversationId !== reqConv) return;
+      if (data?.ok !== false && Array.isArray(data?.items)) {
+        state.recentActivity = data.items.slice(0, 40);
+        state.activityFullLoaded = true;
+        renderActivityTimeline();
+      }
+    } catch {
+      // Graceful fallback: keep existing state.recentActivity.
+    }
+  }
+
   function handleSseActivity(payload) {
     if (!payload || typeof payload !== 'object') return;
     if (payload.cleared === true) {
       state.recentActivity = [];
+      state.activityFullLoaded = false;
       state.previewFilmstripId = '';
       renderActivityTimeline();
       return;
@@ -2302,7 +2324,8 @@
       list[existingIdx] = { ...list[existingIdx], ...entry };
     } else {
       list.unshift(entry);
-      if (list.length > 8) list.length = 8;
+      const maxItems = state.activityOpen ? 40 : 16;
+      if (list.length > maxItems) list.length = maxItems;
     }
     state.recentActivity = list;
     renderActivityTimeline();
@@ -2318,7 +2341,39 @@
     }
     const pip = payload?.pip || payload;
     if (!pip || typeof pip !== 'object') return;
+    const prevTargetPid = Number(state.agentTarget?.pid || 0);
+    const prevTargetWid = Number(state.agentTarget?.windowId || 0);
     applyPipState(pip);
+    if (state.autoFollow && state.agentTarget?.pid) {
+      const hit =
+        (state.agentTarget.windowId &&
+          state.windows.find(
+            (w) => w.pid === state.agentTarget.pid && w.windowId === state.agentTarget.windowId,
+          )) ||
+        state.windows.find((w) => w.pid === state.agentTarget.pid);
+      const nextTarget = hit
+        ? { pid: hit.pid, windowId: hit.windowId }
+        : state.agentTarget.windowId
+          ? { pid: state.agentTarget.pid, windowId: state.agentTarget.windowId }
+          : null;
+      const agentTargetChanged =
+        Number(state.agentTarget.pid || 0) !== prevTargetPid ||
+        Number(state.agentTarget.windowId || 0) !== prevTargetWid;
+      const selectedDiffers =
+        nextTarget &&
+        (!state.selected ||
+          state.selected.pid !== nextTarget.pid ||
+          state.selected.windowId !== nextTarget.windowId);
+      if (selectedDiffers && (agentTargetChanged || state.agentActive)) {
+        state.selected = { ...nextTarget };
+        state.lastEtag = '';
+        state.frameSize = null;
+        hideAllVirtualCursors({ resetSeq: true });
+        clearXrayOverlay({ disable: true });
+        if (IS_VIEWER || state.previewOpen) scheduleNextFrame(10);
+      }
+    }
+    renderWindowOptions();
     renderWindowList();
     syncControlsUI();
     syncVirtualCursors();
@@ -2400,6 +2455,10 @@
 
   function handleSseStateHint(payload) {
     if (unloaded) return;
+    const reason = typeof payload?.reason === 'string' ? payload.reason : '';
+    if (reason === 'settings_updated' || reason === 'settings_reset') {
+      void loadUserSettings({ initial: false });
+    }
     clearTimeout(stateHintTimer);
     const force = Boolean(payload?.force);
     stateHintTimer = setTimeout(() => {
@@ -2541,7 +2600,24 @@
             ? t('aux.onboard.perm_title')
             : '';
       state.ownedDisplayIds = data.ownedDisplayIds || [];
-      state.recentActivity = Array.isArray(data.recentActivity) ? data.recentActivity : [];
+      const incomingActivity = Array.isArray(data.recentActivity) ? data.recentActivity : [];
+      if (incomingActivity.length === 0) {
+        state.recentActivity = [];
+        state.activityFullLoaded = false;
+      } else if (
+        state.activityOpen &&
+        state.activityFullLoaded &&
+        state.recentActivity.length > incomingActivity.length
+      ) {
+        const seen = new Set(incomingActivity.map((x) => String(x?.id || '')));
+        const tail = state.recentActivity.filter((x) => {
+          const id = String(x?.id || '');
+          return !id || !seen.has(id);
+        });
+        state.recentActivity = [...incomingActivity, ...tail].slice(0, 40);
+      } else {
+        state.recentActivity = incomingActivity;
+      }
       state.permissions = data.permissions;
       if (data.recording) {
         applyRecordingState(data.recording);
@@ -3035,7 +3111,7 @@
       });
       el.btnExportScript?.addEventListener('click', (ev) => {
         ev.stopPropagation();
-        void exportActivity('run_script');
+        void exportActivity('cua_script');
       });
       el.lbXrayToggle?.addEventListener('click', () => {
         toggleXray();
@@ -3061,6 +3137,11 @@
       state.activityOpen = !state.activityOpen;
       state.lastActivitySignature = '';
       renderActivityTimeline();
+      if (state.activityOpen && !IS_VIEWER) {
+        void loadFullActivityTimeline();
+      } else if (!state.activityOpen) {
+        state.activityFullLoaded = false;
+      }
     };
     el.activityHead?.addEventListener('click', (ev) => {
       if (ev.target.closest('button')) return;
@@ -3079,6 +3160,7 @@
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         state.recentActivity = [];
         state.activityOpen = false;
+        state.activityFullLoaded = false;
         state.previewFilmstripId = '';
         state.lastFilmstripSignature = '';
         state.lastActivitySignature = '';
@@ -3365,6 +3447,9 @@
         const nextConvId = ev.data.conversationId.trim();
         const convChanged = nextConvId !== activeConversationId;
         activeConversationId = nextConvId;
+        if (convChanged) {
+          state.activityFullLoaded = false;
+        }
         if (convChanged && !unloaded && (sseSource || sseReconnectTimer)) {
           connectEventSource();
         }
@@ -3372,8 +3457,18 @@
           method: 'POST',
           body: JSON.stringify({ conversationId: nextConvId }),
         })
-          .catch(() => {})
-          .finally(() => {
+          .then((res) => {
+            if (!convChanged && state.sseConnected && res?.ok) return;
+            if (!unloaded && !document.hidden) {
+              clearTimeout(stateHintTimer);
+              stateHintTimer = null;
+              void pollState({ force: true });
+              if (convChanged && state.activityOpen && !IS_VIEWER) {
+                void loadFullActivityTimeline();
+              }
+            }
+          })
+          .catch(() => {
             if (!unloaded && !document.hidden) {
               void pollState({ force: true });
             }
@@ -3488,11 +3583,14 @@
 
   async function loadUserSettings({ initial = false } = {}) {
     try {
-      const res = await apiFetch('/api/settings');
+      const res = await apiFetch('/api/settings?compact=1');
       if (!res.ok) return;
       const data = await res.json().catch(() => ({}));
       const s = data?.settings;
       if (!s) return;
+      if (typeof data.hostLanguage === 'string') {
+        I18N?.setHostLang(data.hostLanguage);
+      }
       if (s.language && I18N) {
         I18N.setLang(s.language);
       }
@@ -3507,10 +3605,11 @@
       state.vdispWidth = Number(s.virtualDisplayWidth) || 1280;
       state.vdispHeight = Number(s.virtualDisplayHeight) || 800;
       state.vdispName = s.virtualDisplayName || 'Agent Desktop';
-      if (initial) {
+      if (s.defaultFps !== undefined && s.defaultFps !== null && s.defaultFps !== '') {
         if (s.defaultFps === 'auto' || Number(s.defaultFps) === 0) {
           state.fpsMode = 'auto';
           state.fps = 30;
+          state.effectiveFps = 30;
           if (el.fpsSelect && [...el.fpsSelect.options].some((o) => o.value === 'auto')) {
             el.fpsSelect.value = 'auto';
           }
@@ -3522,10 +3621,16 @@
             el.fpsSelect.value = String(state.fps);
           }
         }
-        if (!(BOOT.initialPid && BOOT.initialWindowId)) {
-          state.autoFollow = Boolean(s.autoFollow);
+      }
+      if (initial && !(BOOT.initialPid && BOOT.initialWindowId)) {
+        state.autoFollow = Boolean(s.autoFollow);
+      }
+      syncControlsUI();
+      if (!initial) {
+        state.lastEtag = '';
+        if (!unloaded && !document.hidden && !state.paused && (IS_VIEWER || state.previewOpen)) {
+          scheduleNextFrame(10);
         }
-        syncControlsUI();
       }
     } catch {
       // Non-fatal: keep defaults.

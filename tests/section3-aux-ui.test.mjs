@@ -861,11 +861,11 @@ test('#9 SSE real-time client delivers instant activity/pip/cursor/recording/sta
   });
   assert.equal(stagePtr.style.transform, 'translate3d(200px, 100px, 0)', 'foreign cursor must not hijack active pointer');
 
-  // SSE activity list stays capped at 8 (matching /api/state limit: 8)
-  for (let i = 2; i <= 12; i += 1) {
+  // SSE activity list stays capped at 16 when collapsed (matching /api/state & MAX_FILMSTRIP = 16)
+  for (let i = 2; i <= 20; i += 1) {
     es1.emit('activity', { entry: { id: `act-${i}`, tool: 'click', app: 'Notes', phase: 'finish', ts: aux.timers.now() } });
   }
-  assert.equal(aux.doc.getElementById('activity-count-badge').textContent, '8');
+  assert.equal(aux.doc.getElementById('activity-count-badge').textContent, '16');
 
   // Instant recording SSE event toggles Aux record button live badge
   es1.emit('recording', {
@@ -1220,17 +1220,17 @@ test('#9 Audit timeline renders enriched badges, preserves DOM identity across u
           },
         };
       }
-      const isScript = url.includes('format=run_script');
+      const isScript = url.includes('format=cua_script') || url.includes('format=run_script');
       return {
         ok: true,
         status: 200,
         async json() {
           return {
             ok: true,
-            format: isScript ? 'run_script' : 'run_steps',
+            format: isScript ? 'cua_script' : 'run_steps',
             stepCount: 3,
-            content: isScript ? 'await run_steps([]);' : '{"steps":[{"tool":"click"}]}',
-            filename: isScript ? 'agy-script.js' : 'agy-steps.json',
+            content: isScript ? 'await cua.call("click", { x: 1, y: 2 });' : '{"steps":[{"tool":"click"}]}',
+            filename: isScript ? 'agy-cua-script.js' : 'agy-steps.json',
           };
         },
       };
@@ -1301,14 +1301,14 @@ test('#9 Audit timeline renders enriched badges, preserves DOM identity across u
   assert.equal(exportRequests[0], '/api/activity/export?format=run_steps&conversationId=conv-9');
   assert.equal(aux.copiedTexts[0], '{"steps":[{"tool":"click"}]}');
 
-  // One-click export: run_script falls back to Blob download when clipboard fails & reports download (not "Copied")
+  // One-click export: cua_script falls back to Blob download when clipboard fails & reports download (not "Copied")
   clipboardShouldFail = true;
   aux.doc.getElementById('btn-export-script').click();
   await flushMicrotasks();
   await flushMicrotasks();
-  assert.equal(exportRequests[1], '/api/activity/export?format=run_script&conversationId=conv-9');
+  assert.equal(exportRequests[1], '/api/activity/export?format=cua_script&conversationId=conv-9');
   assert.equal(aux.downloadedBlobs.length, 1);
-  assert.match(aux.doc.getElementById('toast').textContent, /Downloaded agy-script\.js/i);
+  assert.match(aux.doc.getElementById('toast').textContent, /Downloaded agy-cua-script\.js/i);
   assert.doesNotMatch(aux.doc.getElementById('toast').textContent, /Copied/i);
 
   // Empty export state

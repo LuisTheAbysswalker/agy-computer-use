@@ -211,7 +211,7 @@ private final class CompatAssetWriterSession: PixelBufferWriterSession {
         nextWriter.movieFragmentInterval = CMTime(seconds: 2, preferredTimescale: 600)
 
         let pixels = Double(width * height)
-        let targetBitrate = max(2_500_000, min(18_000_000, Int(pixels * Double(max(15, fps)) * 0.14)))
+        let targetBitrate = max(2_500_000, min(18_000_000, Int(pixels * Double(max(15, fps)) * 0.09)))
         let compressionProps: [String: Any] = [
             AVVideoAverageBitRateKey: targetBitrate,
             AVVideoExpectedSourceFrameRateKey: fps,
@@ -1081,7 +1081,8 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
         autoFps: Bool,
         expanded: Bool,
         includeVirtualCursor: Bool = true,
-        maxEdge desiredEdge: CGFloat? = nil
+        maxEdge desiredEdge: CGFloat? = nil,
+        forceRebuild: Bool = false
     ) {
         let clampedFps = autoFps ? computeAutoGear() : max(1, min(60, fps))
         let targetMaxEdge = max(480, min(2400, desiredEdge ?? (expanded ? 1920 : 960)))
@@ -1089,7 +1090,7 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
             stop()
             return
         }
-        if (stream != nil || isStarting), activeWindowId == windowId {
+        if !forceRebuild, (stream != nil || isStarting), activeWindowId == windowId {
             let edgeChanged = abs(activeMaxEdge - targetMaxEdge) >= 96
             let fpsChanged = activeFps != clampedFps
             let autoChanged = autoFpsMode != autoFps
@@ -1101,11 +1102,24 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
             // Zero-flash in-place reconfiguration when tracking the same window across expand/resize/FPS changes
             // (virtual cursor toggle requires rebuilding SCContentFilter to add/remove CuaDriver overlay layer).
             if !cursorChanged, let existingStream = stream, sourceWindowSize.width > 16, sourceWindowSize.height > 16 {
+                let prevOut = computeOutputSize(
+                    sourceSize: sourceWindowSize,
+                    scaleFactor: sourceScaleFactor,
+                    maxEdge: activeMaxEdge
+                )
+                let nextOut = computeOutputSize(
+                    sourceSize: sourceWindowSize,
+                    scaleFactor: sourceScaleFactor,
+                    maxEdge: targetMaxEdge
+                )
                 stateLock.lock()
                 activeFps = clampedFps
                 autoFpsMode = autoFps
                 activeExpanded = expanded
                 activeMaxEdge = targetMaxEdge
+                if edgeChanged && prevOut != nextOut {
+                    clearCapturedFrameLocked()
+                }
                 let currentEpoch = streamEpoch
                 let hasDelivered = deliveredFirstFrame
                 stateLock.unlock()
@@ -1388,7 +1402,8 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
                                 autoFps: self.autoFpsMode,
                                 expanded: self.activeExpanded,
                                 includeVirtualCursor: self.wantVirtualCursor,
-                                maxEdge: self.activeMaxEdge
+                                maxEdge: self.activeMaxEdge,
+                                forceRebuild: true
                             )
                             return
                         }
@@ -1843,13 +1858,15 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     private var videoRecorderAny: AnyObject? = nil
     #endif
     private var isRecordingActive: Bool = false
+    private var activeRecordingMinFps: Int? = nil
+    private var activeRecordingMinEdge: Int? = nil
     private var sigtermSource: DispatchSourceSignal? = nil
 
     func emit(_ dict: [String: Any]) {
         guard let data = try? JSONSerialization.data(withJSONObject: dict, options: []),
               var line = String(data: data, encoding: .utf8) else { return }
         line.append("\n")
-        FileHandle.standardOutput.write(Data(line.utf8))
+        try? FileHandle.standardOutput.write(contentsOf: Data(line.utf8))
     }
 
     private func hasNativeScreenAccess() -> Bool {
@@ -2031,11 +2048,16 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             recorder.onStateChange = { [weak self] payload in
                 guard let self = self else { return }
                 let active = (payload["active"] as? Bool) ?? false
+                let wasRecording = self.isRecordingActive
+                let hadRecordingOverride = self.activeRecordingMinFps != nil || self.activeRecordingMinEdge != nil
                 self.isRecordingActive = active
+                if !active {
+                    self.activeRecordingMinFps = nil
+                    self.activeRecordingMinEdge = nil
+                }
                 self.emit(payload)
-                // If recording finished/failed while panel was hidden (e.g. Cmd+Tab or non-interactive hide),
-                // release the background capture stream cleanly.
-                if !active && (!self.logicallyVisible || !self.panel.isVisible) {
+                // When recording finishes/fails, restore normal preview fps & compact edge (or release background stream if hidden).
+                if !active && (wasRecording || hadRecordingOverride || !self.logicallyVisible || !self.panel.isVisible) {
                     self.syncNativeStream()
                 }
             }
@@ -2120,6 +2142,8 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             if nextWindowId != effectiveOldWid {
                 let res = recorder.stopSync(timeout: 2.5, notifyCallback: false)
                 isRecordingActive = false
+                activeRecordingMinFps = nil
+                activeRecordingMinEdge = nil
                 // If stopSync completed within timeout, emit synchronously before switching streams;
                 // if it timed out, SyncStopWaitState guarantees late notifyState(ev) emits the final path/bytes.
                 if let ev = res.event, !res.alreadyNotified {
@@ -2140,18 +2164,38 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         return max(960, min(1920, panelLong))
     }
 
-    private func syncNativeStream(targetFrame: NSRect? = nil) {
+    private func syncNativeStream(
+        targetFrame: NSRect? = nil,
+        forceForRecording: Bool = false,
+        minFps: Int? = nil,
+        minEdge: Int? = nil,
+        forceRebuild: Bool = false
+    ) {
         #if canImport(ScreenCaptureKit)
         if #available(macOS 12.3, *), let streamer = nativeStreamerAny as? NativeWindowStreamer {
-            let keepAliveForRecording = isRecorderActive()
+            let keepAliveForRecording = forceForRecording || isRecorderActive()
             if (panel.isVisible || keepAliveForRecording), currentWindowId > 0, hasNativeScreenAccess() {
+                let recMinFps = minFps ?? (keepAliveForRecording ? activeRecordingMinFps : nil)
+                let recMinEdge = minEdge ?? (keepAliveForRecording ? activeRecordingMinEdge : nil)
+                let effectiveFps: Int
+                let effectiveAutoFps: Bool
+                if let reqFps = recMinFps {
+                    effectiveFps = max(currentFps, max(1, min(60, reqFps)))
+                    effectiveAutoFps = false
+                } else {
+                    effectiveFps = currentFps
+                    effectiveAutoFps = currentAutoFps
+                }
+                let baseEdge = computeDesiredStreamEdge(forFrame: targetFrame)
+                let effectiveEdge = recMinEdge.map { max(baseEdge, CGFloat($0)) } ?? baseEdge
                 streamer.start(
                     windowId: currentWindowId,
-                    fps: currentFps,
-                    autoFps: currentAutoFps,
+                    fps: effectiveFps,
+                    autoFps: effectiveAutoFps,
                     expanded: expanded,
                     includeVirtualCursor: virtualCursorEnabled,
-                    maxEdge: computeDesiredStreamEdge(forFrame: targetFrame)
+                    maxEdge: effectiveEdge,
+                    forceRebuild: forceRebuild
                 )
             } else {
                 streamer.stop()
@@ -2203,16 +2247,24 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             if targetWid != currentWindowId {
                 currentWindowId = targetWid
             }
-            if !streamer.isStreamingOrStarting(windowId: targetWid) {
-                syncNativeStream(targetFrame: pendingAnimatedFrame)
-            }
-            // Fail closed: NEVER report active:true if SCStream cannot start (e.g. panel hidden with no stream).
+            let safeRecFps = max(1, min(60, fps))
+            activeRecordingMinFps = safeRecFps
+            activeRecordingMinEdge = 1920
+            syncNativeStream(
+                targetFrame: pendingAnimatedFrame,
+                forceForRecording: true,
+                minFps: safeRecFps,
+                minEdge: 1920
+            )
+            // Fail closed: NEVER report active:true if SCStream cannot start.
             guard streamer.isStreamingOrStarting(windowId: targetWid) else {
+                activeRecordingMinFps = nil
+                activeRecordingMinEdge = nil
                 emitRecordingError("stream_not_active", outputPath: outputPath)
                 return
             }
             let seedBuffer = streamer.latestCapturedPixelBuffer(for: targetWid)
-            recorder.start(outputPath: outputPath, fps: fps, windowId: targetWid, seedPixelBuffer: seedBuffer)
+            recorder.start(outputPath: outputPath, fps: safeRecFps, windowId: targetWid, seedPixelBuffer: seedBuffer)
             return
         }
         #endif
@@ -2220,12 +2272,24 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     }
 
     private func stopRecordingCommand(emitIfIdle: Bool = true) {
+        let hadOverride = activeRecordingMinFps != nil || activeRecordingMinEdge != nil
         #if canImport(ScreenCaptureKit) && canImport(AVFoundation)
         if #available(macOS 12.3, *), let recorder = videoRecorderAny as? WindowVideoRecorder {
+            let wasActive = recorder.isActive
             recorder.stop(emitIfIdle: emitIfIdle)
+            if !wasActive && hadOverride {
+                activeRecordingMinFps = nil
+                activeRecordingMinEdge = nil
+                syncNativeStream()
+            }
             return
         }
         #endif
+        if hadOverride {
+            activeRecordingMinFps = nil
+            activeRecordingMinEdge = nil
+            syncNativeStream()
+        }
         if emitIfIdle {
             isRecordingActive = false
             emit([
@@ -2251,6 +2315,8 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         }
         #endif
         isRecordingActive = false
+        activeRecordingMinFps = nil
+        activeRecordingMinEdge = nil
     }
 
     private func setNativePaused(_ paused: Bool) {
@@ -2921,6 +2987,20 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         guard let cmd = msg["cmd"] as? String else { return }
         switch cmd {
         case "show":
+            let prevWindowId = currentWindowId
+            let prevUrl = currentUrl
+            let prevFps = currentFps
+            let prevAutoFps = currentAutoFps
+            let prevOnlyWhenHostActive = onlyWhenHostActive
+            let prevVirtualCursor = virtualCursorEnabled
+            let prevPinned = pinnedOverride
+            let prevCorner = lastCorner
+            let prevSizePreset = lastSizePreset
+            let prevAnchorRect = lastAnchorRect
+            let prevCompactSize = compactSize
+            let prevTargetAspect = targetAspect
+            let wasPanelVisible = panel.isVisible
+
             let urlStr = (msg["url"] as? String) ?? ""
             var windowChanged = false
             if let wid = (msg["windowId"] as? NSNumber)?.uint32Value, wid > 0 {
@@ -2994,6 +3074,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
                 applyVideoTransform(zoom: 1, panX: 0, panY: 0)
                 setNativePaused(false)
             }
+            var frameChanged = false
             var pendingCompactFrame: NSRect? = nil
             if !expanded {
                 let targetFrame: NSRect
@@ -3005,13 +3086,39 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
                 }
                 pendingCompactFrame = targetFrame
                 if panel.isVisible {
-                    animatePanelFrame(targetFrame, duration: 0.18)
+                    let sameFrame =
+                        abs(panel.frame.origin.x - targetFrame.origin.x) < 0.5 &&
+                        abs(panel.frame.origin.y - targetFrame.origin.y) < 0.5 &&
+                        abs(panel.frame.width - targetFrame.width) < 0.5 &&
+                        abs(panel.frame.height - targetFrame.height) < 0.5
+                    if !sameFrame {
+                        frameChanged = true
+                        animatePanelFrame(targetFrame, duration: 0.18)
+                    }
                 } else {
+                    frameChanged = true
                     withProgrammaticMove {
                         panel.setFrame(targetFrame, display: true)
                     }
                 }
             }
+            let stateChanged =
+                !wasLogicallyVisible ||
+                windowChanged ||
+                currentWindowId != prevWindowId ||
+                currentUrl != prevUrl ||
+                currentFps != prevFps ||
+                currentAutoFps != prevAutoFps ||
+                onlyWhenHostActive != prevOnlyWhenHostActive ||
+                virtualCursorEnabled != prevVirtualCursor ||
+                pinnedOverride != prevPinned ||
+                lastCorner != prevCorner ||
+                lastSizePreset != prevSizePreset ||
+                lastAnchorRect != prevAnchorRect ||
+                abs(compactSize.width - prevCompactSize.width) >= 0.5 ||
+                abs(compactSize.height - prevCompactSize.height) >= 0.5 ||
+                abs(targetAspect - prevTargetAspect) >= 0.005 ||
+                frameChanged
             let pausedSyncArg = !wasLogicallyVisible ? ", paused: false" : ""
             if isHostAppActive() {
                 let targetAlpha = desiredPanelAlpha()
@@ -3022,7 +3129,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
                         ctx.duration = 0.18
                         panel.animator().alphaValue = targetAlpha
                     }
-                } else {
+                } else if stateChanged {
                     panel.orderFrontRegardless()
                     if !wasLogicallyVisible || abs(panel.alphaValue - targetAlpha) > 0.02 {
                         NSAnimationContext.runAnimationGroup { ctx in
@@ -3032,7 +3139,9 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
                     }
                 }
                 syncNativeStream(targetFrame: pendingCompactFrame)
-                notifyJs("window.__agyPipRefresh && window.__agyPipRefresh({ expanded: \(expanded ? "true" : "false"), pinned: \(pinnedOverride ? "true" : "false"), ghostMode: \(ghostMode ? "true" : "false"), virtualCursor: \(virtualCursorEnabled ? "true" : "false"), nativeCursorComposited: \(nativeCursorComposited ? "true" : "false"), hidden: false\(pausedSyncArg), nativeStream: \(nativeStreamActive ? "true" : "false"), nativeFps: \(activeNativeFps) })")
+                if stateChanged || !wasPanelVisible {
+                    notifyJs("window.__agyPipRefresh && window.__agyPipRefresh({ expanded: \(expanded ? "true" : "false"), pinned: \(pinnedOverride ? "true" : "false"), ghostMode: \(ghostMode ? "true" : "false"), virtualCursor: \(virtualCursorEnabled ? "true" : "false"), nativeCursorComposited: \(nativeCursorComposited ? "true" : "false"), hidden: false\(pausedSyncArg), nativeStream: \(nativeStreamActive ? "true" : "false"), nativeFps: \(activeNativeFps) })")
+                }
             } else {
                 let recordingAlive = isRecorderActive()
                 if !recordingAlive {
@@ -3041,14 +3150,18 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
                 if panel.isVisible {
                     panel.orderOut(nil)
                 }
-                notifyJs("window.__agyPipSync && window.__agyPipSync({ expanded: \(expanded ? "true" : "false"), pinned: \(pinnedOverride ? "true" : "false"), ghostMode: \(ghostMode ? "true" : "false"), virtualCursor: \(virtualCursorEnabled ? "true" : "false"), nativeCursorComposited: \(recordingAlive && nativeCursorComposited ? "true" : "false"), hidden: true\(pausedSyncArg), nativeStream: \(recordingAlive && nativeStreamActive ? "true" : "false") })")
+                if stateChanged || wasPanelVisible {
+                    notifyJs("window.__agyPipSync && window.__agyPipSync({ expanded: \(expanded ? "true" : "false"), pinned: \(pinnedOverride ? "true" : "false"), ghostMode: \(ghostMode ? "true" : "false"), virtualCursor: \(virtualCursorEnabled ? "true" : "false"), nativeCursorComposited: \(recordingAlive && nativeCursorComposited ? "true" : "false"), hidden: true\(pausedSyncArg), nativeStream: \(recordingAlive && nativeStreamActive ? "true" : "false") })")
+                }
             }
-            emit([
-                "event": "shown",
-                "expanded": expanded,
-                "pinned": pinnedOverride,
-                "nativeScreenCaptureAccess": hasNativeScreenAccess(),
-            ])
+            if stateChanged || (isHostAppActive() && !wasPanelVisible) {
+                emit([
+                    "event": "shown",
+                    "expanded": expanded,
+                    "pinned": pinnedOverride,
+                    "nativeScreenCaptureAccess": hasNativeScreenAccess(),
+                ])
+            }
 
         case "config":
             if let onlyHost = msg["onlyWhenHostActive"] as? Bool {
@@ -3099,8 +3212,19 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             }
             syncNativeStream()
 
+        case "refreshStream":
+            let reqWid = (msg["windowId"] as? NSNumber)?.uint32Value ?? 0
+            if reqWid > 0 && currentWindowId > 0 && reqWid != currentWindowId {
+                return
+            }
+            if reqWid > 0 && currentWindowId == 0 {
+                currentWindowId = reqWid
+            }
+            syncNativeStream(targetFrame: pendingAnimatedFrame, forceRebuild: true)
+
         case "hide":
-            hidePanel(userInitiated: false)
+            let userDismissed = (msg["userDismissed"] as? Bool) ?? false
+            hidePanel(userInitiated: userDismissed)
 
         case "expand":
             let want = (msg["expanded"] as? Bool) ?? !expanded
@@ -3123,7 +3247,8 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             startRecordingCommand(outputPath: outPath, fps: recFps, windowId: reqWid)
 
         case "stopRecording":
-            stopRecordingCommand(emitIfIdle: true)
+            let emitIfIdle = (msg["emitIfIdle"] as? Bool) ?? true
+            stopRecordingCommand(emitIfIdle: emitIfIdle)
 
         case "quit":
             stopRecordingSyncIfActive()
@@ -3510,10 +3635,12 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     }
 }
 
+signal(SIGPIPE, SIG_IGN)
+
 if CommandLine.arguments.contains("--check-screen-access") {
     let granted = CGPreflightScreenCaptureAccess()
     let line = "{\"nativeScreenCaptureAccess\":\(granted ? "true" : "false")}\n"
-    FileHandle.standardOutput.write(Data(line.utf8))
+    try? FileHandle.standardOutput.write(contentsOf: Data(line.utf8))
     exit(0)
 }
 

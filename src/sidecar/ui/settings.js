@@ -87,8 +87,6 @@
   }
 
   function updateSectionHeader() {
-    if ($('section-title')) $('section-title').textContent = t(`settings.tab.${state.tab}.title`);
-    if ($('section-desc')) $('section-desc').textContent = t(`settings.tab.${state.tab}.desc`);
     document.title = t('settings.page_title');
   }
 
@@ -574,9 +572,6 @@
     document.querySelectorAll('#header-lang-switch .lang-pill').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.lang === pref);
     });
-    if ($('set-language')) {
-      $('set-language').value = pref;
-    }
   }
 
   function renderSettingsControls() {
@@ -646,7 +641,7 @@
     const d = state.diagnostics;
     if (!d) return;
 
-    const verText = `v${d.version || BOOT.version || '0.3.24'}`;
+    const verText = `v${d.version || BOOT.version || '0.3.25'}`;
     if ($('nav-version')) $('nav-version').textContent = verText;
     if ($('about-version')) $('about-version').textContent = verText;
 
@@ -780,12 +775,7 @@
       $('settings-path-hint').textContent = t('host.reset.path', { path: d.settingsPath });
     }
 
-    const navPipBtn = $('btn-nav-pip');
     const isFloating = Boolean(pip.supported && pip.visible);
-    if (navPipBtn) {
-      navPipBtn.classList.toggle('pip-active', isFloating);
-      navPipBtn.textContent = isFloating ? t('settings.nav.pip_active') : t('settings.nav.pop_pip');
-    }
     if ($('btn-overview-pip-hide')) $('btn-overview-pip-hide').disabled = !isFloating;
     if ($('btn-pip-hide')) $('btn-pip-hide').disabled = !isFloating;
 
@@ -1694,6 +1684,7 @@
         showToast(t('settings.driver.update_ok', { ver: formatVersionLabel(newVer) }));
       }
       await loadDriverStatus({ force: true, silent: true });
+      void loadDiagnostics({ force: true });
     } catch (err) {
       showToast(t('settings.driver.update_fail', { err: err.message || 'failed' }), { error: true });
     } finally {
@@ -1806,6 +1797,22 @@
     }
   }
 
+  async function loadDiagnostics({ force = false } = {}) {
+    try {
+      const diagUrl = force ? '/api/diagnostics?force=1' : '/api/diagnostics';
+      const diagRes = await apiFetch(diagUrl);
+      const diagData = await diagRes.json().catch(() => ({}));
+      if (diagRes.ok && diagData?.ok) {
+        state.diagnostics = diagData;
+        renderDiagnostics();
+        renderDriverCockpit();
+        renderCursorWorkshop();
+      }
+    } catch {
+      // Non-fatal: keep existing diagnostics snapshot.
+    }
+  }
+
   async function loadAll({ force = false, awaitDriver = false } = {}) {
     const driverPromise = loadDriverStatus({ force, silent: true });
     try {
@@ -1890,9 +1897,7 @@
     }
 
     if (IS_EMBEDDED_HOST) {
-      $('btn-back-top')?.classList.remove('hidden');
       $('btn-close-header')?.classList.remove('hidden');
-      $('btn-back-top')?.addEventListener('click', closeHostOverlay);
       $('btn-close-header')?.addEventListener('click', closeHostOverlay);
     }
 
@@ -1966,6 +1971,7 @@
 
     window.addEventListener('message', (ev) => {
       if (!ev.data || typeof ev.data !== 'object') return;
+      if (ev.source && ev.source !== window.parent && ev.source !== window) return;
       if (ev.data.type === 'agy-cu-open-aux-result' && ev.data.opened === false) {
         showToast(t('toast.aux_unavailable'));
       } else if (ev.data.type === 'agy-cu-host-context' && typeof ev.data.conversationId === 'string') {
@@ -1989,7 +1995,6 @@
     document.querySelectorAll('#header-lang-switch .lang-pill').forEach((btn) => {
       btn.addEventListener('click', () => onSelectLanguage(btn.dataset.lang));
     });
-    $('set-language')?.addEventListener('change', (ev) => onSelectLanguage(ev.target.value));
 
     $('btn-refresh-diag')?.addEventListener('click', async () => {
       const btn = $('btn-refresh-diag');
@@ -2417,13 +2422,6 @@
       }
     }
 
-    $('btn-nav-pip')?.addEventListener('click', () => {
-      if (state.diagnostics?.pip?.supported && state.diagnostics?.pip?.visible) {
-        void triggerPipHide();
-      } else {
-        void triggerPipShow();
-      }
-    });
     $('btn-overview-pip-test')?.addEventListener('click', triggerPipShow);
     $('btn-overview-pip-hide')?.addEventListener('click', triggerPipHide);
     $('btn-pip-test')?.addEventListener('click', triggerPipShow);
@@ -2501,7 +2499,7 @@
       const blobUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = blobUrl;
-      a.download = `agy-computer-use-settings-v${BOOT.version || '0.3.24'}.json`;
+      a.download = `agy-computer-use-settings-v${BOOT.version || '0.3.25'}.json`;
       document.body.append(a);
       a.click();
       a.remove();
@@ -2565,6 +2563,7 @@
         renderSettingsControls();
         renderDiagnostics();
         void loadDriverStatus({ force: true, silent: true });
+        void loadDiagnostics({ force: true });
         showToast(t('toast.reset_done'));
       } catch (err) {
         showToast(err.message, { error: true });
@@ -2609,6 +2608,7 @@
   }
 
   window.addEventListener('message', (ev) => {
+    if (ev.source && ev.source !== window.parent && ev.source !== window) return;
     if (ev.data && ev.data.type === 'agy-cu-focus-update') {
       focusUpdateSection();
     }

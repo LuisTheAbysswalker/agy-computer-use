@@ -36,6 +36,8 @@ const ALLOWED_GITHUB_HOSTS = new Set([
   'api.github.com',
   'github.com',
   'codeload.github.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
 ]);
 const PRESERVE_LOCAL_FILES = new Set([
   '.git',
@@ -110,19 +112,56 @@ async function readBoundedResponseBuffer(res, maxBytes) {
   return buf;
 }
 
+function createSymlinkError(entryPath) {
+  const err = new Error(`Update archive contains disallowed symbolic link: ${entryPath}`);
+  err.code = 'SYMLINK_REJECTED';
+  return err;
+}
+
+function safeLstat(targetPath) {
+  try {
+    return lstatSync(targetPath);
+  } catch {
+    return null;
+  }
+}
+
+function assertNoSymlinks(srcDir, isRoot = false) {
+  const rootStat = lstatSync(srcDir);
+  if (rootStat.isSymbolicLink()) {
+    throw createSymlinkError(srcDir);
+  }
+  for (const entry of readdirSync(srcDir, { withFileTypes: true })) {
+    if (isRoot && PRESERVE_LOCAL_FILES.has(entry.name)) continue;
+    const srcPath = join(srcDir, entry.name);
+    const st = lstatSync(srcPath);
+    if (entry.isSymbolicLink() || st.isSymbolicLink()) {
+      throw createSymlinkError(entry.name);
+    }
+    if (st.isDirectory()) {
+      assertNoSymlinks(srcPath, false);
+    }
+  }
+}
+
 function syncExtractedTree(srcDir, destDir, isRoot = false) {
   mkdirSync(destDir, { recursive: true });
   for (const entry of readdirSync(srcDir, { withFileTypes: true })) {
     if (isRoot && PRESERVE_LOCAL_FILES.has(entry.name)) continue;
     const srcPath = join(srcDir, entry.name);
     const destPath = join(destDir, entry.name);
-    if (entry.isDirectory()) {
-      if (existsSync(destPath) && !lstatSync(destPath).isDirectory()) {
+    const srcStat = lstatSync(srcPath);
+    if (entry.isSymbolicLink() || srcStat.isSymbolicLink()) {
+      throw createSymlinkError(entry.name);
+    }
+    const destStat = safeLstat(destPath);
+    if (srcStat.isDirectory()) {
+      if (destStat && (!destStat.isDirectory() || destStat.isSymbolicLink())) {
         rmSync(destPath, { recursive: true, force: true });
       }
       syncExtractedTree(srcPath, destPath, false);
     } else {
-      if (existsSync(destPath) && lstatSync(destPath).isDirectory()) {
+      if (destStat && (destStat.isDirectory() || destStat.isSymbolicLink())) {
         rmSync(destPath, { recursive: true, force: true });
       }
       cpSync(srcPath, destPath, { force: true });
@@ -191,6 +230,22 @@ function assertAllowedGithubUrl(rawUrl) {
     throw new Error(`Disallowed update URL host: ${parsed.hostname}`);
   }
   return parsed.toString();
+}
+
+async function assertSafeResponseUrl(res) {
+  const finalUrl = typeof res?.url === 'string' ? res.url.trim() : '';
+  if (!finalUrl) return;
+  try {
+    assertAllowedGithubUrl(finalUrl);
+  } catch (err) {
+    try {
+      await res.body?.cancel?.();
+    } catch {
+      // Ignore stream cancellation errors.
+    }
+    err.code = 'DISALLOWED_REDIRECT';
+    throw err;
+  }
 }
 
 function readLocalPackage(repoRoot) {
@@ -295,6 +350,7 @@ export function createPluginUpdater({
       headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' },
       signal: AbortSignal.timeout(8_000),
     });
+    await assertSafeResponseUrl(pkgRes);
     if (!pkgRes.ok) {
       throw new Error(`Failed to fetch remote version (HTTP ${pkgRes.status})`);
     }
@@ -319,6 +375,7 @@ export function createPluginUpdater({
         },
         signal: AbortSignal.timeout(5_000),
       });
+      await assertSafeResponseUrl(apiRes);
       if (apiRes.ok) {
         const commitData = await apiRes.json();
         commitSha = String(commitData?.sha || '').slice(0, 7);
@@ -361,6 +418,7 @@ export function createPluginUpdater({
       headers: { 'User-Agent': `${PLUGIN_ID}/${local.version}` },
       signal: AbortSignal.timeout(30_000),
     });
+    await assertSafeResponseUrl(res);
     if (!res.ok) {
       throw new Error(`Failed to download update archive (HTTP ${res.status})`);
     }
@@ -398,6 +456,8 @@ export function createPluginUpdater({
         throw new Error('Downloaded archive failed plugin identity verification');
       }
 
+      // Fail closed on any symbolic links anywhere inside extracted archive before mutating realRoot.
+      assertNoSymlinks(extractedRoot, true);
       syncExtractedTree(extractedRoot, realRoot, true);
       pruneObsoleteEntries(realRoot, extractedRoot, true);
 

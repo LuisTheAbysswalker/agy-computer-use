@@ -1282,11 +1282,17 @@
 
   async function syncSettings() {
     try {
-      const res = await apiFetch('/api/settings');
+      const res = await apiFetch('/api/settings?compact=1');
       if (!res.ok) return;
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
       const s = data?.settings;
       if (!s) return;
+      if (typeof data.hostLanguage === 'string') {
+        I18N?.setHostLang(data.hostLanguage);
+      }
+      if (s.language && I18N && s.language !== I18N.pref) {
+        I18N.setLang(s.language);
+      }
       if (s.defaultFps === 'auto' || Number(s.defaultFps) === 0) {
         state.fpsMode = 'auto';
         state.fps = 30;
@@ -1300,6 +1306,7 @@
       state.compactDim = Math.max(360, Number(s.compactDimension) || 680);
       state.expandedDim = Number(s.expandedDimension) || 1600;
       state.virtualCursorEnabled = s.pipVirtualCursor !== false;
+      state.lastEtag = '';
       if (!state.virtualCursorEnabled) hideAgentCursor();
     } catch {
       // Keep defaults.
@@ -1865,7 +1872,6 @@
     };
     el.shell?.addEventListener('pointermove', syncHoverCursor);
     el.shell?.addEventListener('pointerover', syncHoverCursor);
-    el.shell?.addEventListener('mousemove', syncHoverCursor);
 
     if (typeof ResizeObserver === 'function' && el.viewport) {
       new ResizeObserver(() => {
@@ -2141,8 +2147,14 @@
       }
     });
 
-    es.addEventListener?.('state-hint', () => {
-      if (sseSource !== es || panelHidden) return;
+    es.addEventListener?.('state-hint', (ev) => {
+      if (sseSource !== es || unloaded) return;
+      const payload = parseSseData(ev);
+      const reason = typeof payload?.reason === 'string' ? payload.reason : '';
+      if (reason === 'settings_updated' || reason === 'settings_reset') {
+        void syncSettings();
+      }
+      if (panelHidden) return;
       void pollState();
     });
 

@@ -11,6 +11,7 @@ export const FALLBACK_THEME_SHIM = `(function(){
   if (window.__AGY_CU_SHIM__) return;
   window.__AGY_CU_SHIM__ = true;
   window.addEventListener('message', function(ev) {
+    if (ev.source && ev.source !== window.parent && ev.source !== window) return;
     if (!ev.data || typeof ev.data !== 'object') return;
     if (ev.data.type === 'theme-change' && ev.data.payload) {
       var vars = ev.data.payload.cssVariables || {};

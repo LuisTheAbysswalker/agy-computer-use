@@ -31,6 +31,19 @@ export const GUI_ACTIVITY_TOOLS = new Set([
   'agent_display',
   'verify_state',
   'zoom',
+  // Curated desktop+browser tools (12 real cua-driver browser tools)
+  'page',
+  'get_browser_state',
+  'browser_prepare',
+  'browser_navigate',
+  'browser_motion_policy',
+  'browser_click',
+  'browser_type',
+  'browser_select',
+  'browser_dialog',
+  'browser_set_input_files',
+  'browser_download',
+  'browser_pointer',
 ]);
 
 const STRUCTURAL_NUMERIC_KEYS = Object.freeze([
@@ -196,7 +209,7 @@ export function sanitizeStepSpec(toolName, args = {}, optionsOrDepth = {}) {
   }
 
   // Privacy invariant: NEVER store clipboard content, and ALWAYS redact input text/value.
-  if (cleanTool === 'type_text') {
+  if (cleanTool === 'type_text' || cleanTool === 'browser_type') {
     cleanArgs.text = INPUT_TEXT_PLACEHOLDER;
   } else if (cleanTool === 'set_value') {
     cleanArgs.value = INPUT_TEXT_PLACEHOLDER;
@@ -242,6 +255,11 @@ export function isForegroundToolCall(toolName, args = {}) {
   return false;
 }
 
+export const BROWSER_VIEWPORT_CURSOR_TOOLS = new Set([
+  'browser_click',
+  'browser_pointer',
+]);
+
 export const CURSOR_ACTION_TOOLS = new Set([
   'click',
   'double_click',
@@ -252,6 +270,8 @@ export const CURSOR_ACTION_TOOLS = new Set([
   'type_text',
   'set_value',
   'run_steps',
+  'browser_click',
+  'browser_pointer',
 ]);
 
 const MAX_CURSOR_STEPS = 32;
@@ -276,6 +296,8 @@ function parseElementTokenRow(token) {
 function extractSingleCursorStep(toolName, args = {}, { resolveElement = null, defaultDelayMs = 0 } = {}) {
   if (!args || typeof args !== 'object') return null;
   if (!CURSOR_ACTION_TOOLS.has(toolName) || toolName === 'run_steps') return null;
+  // Browser tool coordinates are viewport-relative, NOT native window pixels; rely only on screen-space get_agent_cursor_state.
+  if (BROWSER_VIEWPORT_CURSOR_TOOLS.has(toolName)) return null;
 
   const scope = String(args.scope || args.target?.kind || 'window').toLowerCase();
   const coordSpace = scope === 'desktop' ? 'screen' : 'window';
@@ -410,6 +432,8 @@ export function extractCursorHintFromToolArgs(toolName, args = {}) {
     return null;
   }
   if (!CURSOR_ACTION_TOOLS.has(toolName)) return null;
+  // Browser tool coordinates are viewport-relative, NOT native window pixels; rely only on screen-space get_agent_cursor_state.
+  if (BROWSER_VIEWPORT_CURSOR_TOOLS.has(toolName)) return null;
   // Coordinates inside a zoomed crop are not full-window points; let get_agent_cursor_state supply post-translation screen coords.
   if (args.from_zoom === true) return null;
   const scope = String(args.scope || args.target?.kind || 'window').toLowerCase();
@@ -574,7 +598,7 @@ export function parseElementsFromTreeMarkdown(markdown) {
 export function extractActivityFromToolCall(
   toolName,
   args = {},
-  { resolveSnapshot = null, resolveElement = null, conversationId = '' } = {},
+  { resolveSnapshot = null, resolveElement = null, resolveBrowserTarget = null, conversationId = '' } = {},
 ) {
   const session = typeof args?.session === 'string' ? args.session : '';
   let cleanConvId = String(
@@ -627,6 +651,18 @@ export function extractActivityFromToolCall(
     }
   }
 
+  // Browser target_id carries bound window & conversation identity for desktop+browser tools.
+  const targetId = String(args?.target_id ?? args?.targetId ?? '').trim();
+  if (targetId && typeof resolveBrowserTarget === 'function') {
+    const cachedTarget = resolveBrowserTarget(targetId);
+    if (cachedTarget && typeof cachedTarget === 'object') {
+      if (!pid && cachedTarget.pid) pid = cachedTarget.pid;
+      if (!windowId && cachedTarget.windowId) windowId = cachedTarget.windowId;
+      if (!app && cachedTarget.app) app = cachedTarget.app;
+      if (!cleanConvId && cachedTarget.conversationId) cleanConvId = cachedTarget.conversationId;
+    }
+  }
+
   // Element tokens (`<snapshot_id>:<row>`) carry implicit target identity when pid/window_id are omitted.
   if (elementToken && typeof resolveSnapshot === 'function') {
     const snapId = extractSnapshotIdFromToken(elementToken);
@@ -666,9 +702,61 @@ export function extractActivityFromToolCall(
   return activity;
 }
 
+export const MAX_PENDING_ACTIVITY_NOTIFICATIONS = 64;
+const activityNotifyQueues = new Map();
+
+function dropOldestLowPriorityItem(queue) {
+  const cursorIdx = queue.findIndex((item) => item?.payload?.phase === 'cursor');
+  if (cursorIdx !== -1) {
+    queue.splice(cursorIdx, 1);
+    return;
+  }
+  const nonTerminalIdx = queue.findIndex(
+    (item) => item?.payload?.phase !== 'finish' && item?.payload?.phase !== 'end' && !item?.payload?.ended,
+  );
+  if (nonTerminalIdx !== -1) {
+    queue.splice(nonTerminalIdx, 1);
+    return;
+  }
+  queue.shift();
+}
+
+async function drainActivityNotifyQueue(queueKey, state) {
+  if (state.draining) return;
+  state.draining = true;
+  try {
+    while (state.queue.length > 0) {
+      const item = state.queue.shift();
+      const endpoint = readRuntimeEndpoint(item.filePath);
+      if (!endpoint) continue;
+      try {
+        await item.fetchFn(`${endpoint.origin}/api/pip/activity`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Sidecar-Token': endpoint.token,
+          },
+          body: JSON.stringify(item.payload),
+          signal: AbortSignal.timeout(1_200),
+        });
+      } catch {
+        // Never block or throw inside MCP hot path; continue draining subsequent events in FIFO order.
+      }
+    }
+  } finally {
+    state.draining = false;
+    if (state.queue.length > 0) {
+      void drainActivityNotifyQueue(queueKey, state);
+    } else if (activityNotifyQueues.get(queueKey) === state) {
+      activityNotifyQueues.delete(queueKey);
+    }
+  }
+}
+
 /**
- * Fire-and-forget notification to the local Sidecar so floating PiP pops up instantaneously
- * without adding latency to the MCP tool call.
+ * Serialized, bounded FIFO fire-and-forget notification to the local Sidecar so floating PiP pops up
+ * instantaneously without adding latency to the MCP tool call, while guaranteeing a fast tool's `finish`
+ * POST can never overtake its own `start` POST.
  */
 export function notifySidecarActivity(
   payload,
@@ -678,15 +766,19 @@ export function notifySidecarActivity(
   const endpoint = readRuntimeEndpoint(filePath);
   if (!endpoint) return;
   try {
-    void fetchFn(`${endpoint.origin}/api/pip/activity`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Sidecar-Token': endpoint.token,
-      },
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(1_200),
-    }).catch(() => {});
+    const queueKey = String(filePath || '');
+    let state = activityNotifyQueues.get(queueKey);
+    if (!state) {
+      state = { queue: [], draining: false };
+      activityNotifyQueues.set(queueKey, state);
+    }
+    if (state.queue.length >= MAX_PENDING_ACTIVITY_NOTIFICATIONS) {
+      dropOldestLowPriorityItem(state.queue);
+    }
+    state.queue.push({ payload, filePath, fetchFn });
+    if (!state.draining) {
+      void drainActivityNotifyQueue(queueKey, state);
+    }
   } catch {
     // Never block or throw inside MCP hot path.
   }

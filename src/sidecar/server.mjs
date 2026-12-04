@@ -369,6 +369,9 @@ export async function createLivePaneServer(options = {}) {
           captureThumbnail:
             options.captureThumbnail !== undefined ? options.captureThumbnail : defaultCaptureThumbnail,
           onEvent: (type, payload, opts) => {
+            if (type === 'activity' || type === 'pip' || type === 'cursor') {
+              resetPassivePollBackoff();
+            }
             if (type === 'pip') {
               eventHub.broadcast('pip', (client) => {
                 const st = getPipStatus({ conversationId: client.conversationId || null });
@@ -402,6 +405,13 @@ export async function createLivePaneServer(options = {}) {
         })
       : null);
 
+  const passivePollBackoff =
+    Array.isArray(options.passivePollBackoffMs) && options.passivePollBackoffMs.length > 0
+      ? options.passivePollBackoffMs
+          .map((v) => Math.max(10, Number(v)))
+          .filter((v) => Number.isFinite(v))
+      : [5_000, 15_000, 30_000, 60_000];
+  let passivePollStep = 0;
   let passivePipTimer = null;
   let passivePipChecking = false;
   let conversationWatchTimer = null;
@@ -409,6 +419,30 @@ export async function createLivePaneServer(options = {}) {
   const IDLE_CONV_SYNC_TTL_MS = 1_500;
   let lastIdleConvSyncAt = 0;
   let idleConvSyncInFlight = null;
+
+  function schedulePassivePoll() {
+    if (closingPromise || !pipManager || options.enablePassivePipObserver === false) return;
+    if (passivePipTimer) {
+      clearTimeout(passivePipTimer);
+      passivePipTimer = null;
+    }
+    const idx = Math.max(0, Math.min(passivePollBackoff.length - 1, passivePollStep));
+    const waitMs = passivePollBackoff[idx];
+    passivePipTimer = setTimeout(async () => {
+      passivePipTimer = null;
+      await pollPassiveExternalSession();
+      schedulePassivePoll();
+    }, waitMs);
+    passivePipTimer.unref?.();
+  }
+
+  function resetPassivePollBackoff() {
+    if (passivePollStep === 0) return;
+    passivePollStep = 0;
+    if (passivePipTimer) {
+      schedulePassivePoll();
+    }
+  }
 
   async function syncConversationContextIfIdle({ conversationId = '' } = {}) {
     if (
@@ -569,18 +603,37 @@ export async function createLivePaneServer(options = {}) {
   async function pollPassiveExternalSession() {
     if (!pipManager || passivePipChecking || closingPromise) return;
     const s = settingsStore.get();
-    if (!s.autoPip) return;
-    const st = pipManager.getStatus();
-    const now = Date.now();
-    // Never let passive daemon-session polling override recent direct MCP activity or visible PiP.
-    if (st.visible || now - st.lastActivityAt < 4_500 || (st.lastDirectActivityAt > 0 && now - st.lastDirectActivityAt < 60_000)) {
+    if (!s.autoPip) {
+      passivePollStep = Math.min(passivePollBackoff.length - 1, passivePollStep + 1);
       return;
     }
-    if (typeof bridge.listDaemonSessions !== 'function') return;
+    const st = pipManager.getStatus();
+    const now = Date.now();
+    const hasActiveRuns =
+      typeof pipManager.hasActiveRuns === 'function'
+        ? pipManager.hasActiveRuns()
+        : Array.isArray(st.activeRuns) && st.activeRuns.length > 0;
+    // Never let passive daemon-session polling override recent direct MCP activity or visible PiP.
+    if (
+      st.visible ||
+      hasActiveRuns ||
+      now - st.lastActivityAt < 4_500 ||
+      (st.lastDirectActivityAt > 0 && now - st.lastDirectActivityAt < 60_000)
+    ) {
+      passivePollStep = 0;
+      return;
+    }
+    if (typeof discovery.listDaemonSessions !== 'function' && typeof bridge.listDaemonSessions !== 'function') {
+      passivePollStep = Math.min(passivePollBackoff.length - 1, passivePollStep + 1);
+      return;
+    }
 
     passivePipChecking = true;
     try {
-      const sessions = await bridge.listDaemonSessions();
+      const sessions =
+        typeof discovery.listDaemonSessions === 'function'
+          ? await discovery.listDaemonSessions()
+          : await bridge.listDaemonSessions();
       const activeExt = (sessions || []).find(
         (sess) =>
           sess &&
@@ -589,8 +642,13 @@ export async function createLivePaneServer(options = {}) {
           sess.session !== SESSION_LABEL &&
           Number(sess.idle_seconds ?? 99) <= 10,
       );
-      if (!activeExt) return;
-      const snap = await discovery.getSnapshot({ force: true }).catch(() => null);
+      if (!activeExt) {
+        passivePollStep = Math.min(passivePollBackoff.length - 1, passivePollStep + 1);
+        return;
+      }
+      passivePollStep = 0;
+      discovery.invalidateWindows?.();
+      const snap = await discovery.getSnapshot({ force: false }).catch(() => null);
       const existingAlive =
         st.activeTarget &&
         snap?.windows?.find(
@@ -612,6 +670,7 @@ export async function createLivePaneServer(options = {}) {
         source: 'passive',
       });
     } catch {
+      passivePollStep = Math.min(passivePollBackoff.length - 1, passivePollStep + 1);
       // Passive observer must never crash sidecar.
     } finally {
       passivePipChecking = false;
@@ -899,6 +958,14 @@ export async function createLivePaneServer(options = {}) {
             });
             return;
           }
+          if (url.searchParams.get('compact') === '1') {
+            sendJson(res, 200, {
+              ok: true,
+              settings: current,
+              hostLanguage: detectHostLang(),
+            });
+            return;
+          }
           const toolsCatalog = await getToolsCatalog();
           sendJson(res, 200, {
             ok: true,
@@ -1016,7 +1083,7 @@ export async function createLivePaneServer(options = {}) {
           }
           const recentActivity =
             typeof pipManager?.getActivityLog === 'function'
-              ? pipManager.getActivityLog({ limit: 8, conversationId })
+              ? pipManager.getActivityLog({ limit: 16, conversationId })
               : [];
           sendJson(res, 200, {
             ok: true,
@@ -1093,6 +1160,9 @@ export async function createLivePaneServer(options = {}) {
           if (await driverRoutes.handlePost(req, res, pathname)) {
             return;
           }
+          if (pathname === '/api/pip/activity') {
+            resetPassivePollBackoff();
+          }
           await handleMutatingApi(req, res, pathname);
           return;
         }
@@ -1134,8 +1204,7 @@ export async function createLivePaneServer(options = {}) {
       });
     }
     if (pipManager && options.enablePassivePipObserver !== false) {
-      passivePipTimer = setInterval(pollPassiveExternalSession, 5_000);
-      passivePipTimer.unref?.();
+      schedulePassivePoll();
     }
     if (pipManager && hostInjector && options.enableConversationWatcher !== false) {
       conversationWatchTimer = setInterval(pollActiveConversation, 650);
@@ -1158,7 +1227,7 @@ export async function createLivePaneServer(options = {}) {
     closingPromise = (async () => {
       updateCoordinator.stop();
       if (passivePipTimer) {
-        clearInterval(passivePipTimer);
+        clearTimeout(passivePipTimer);
         passivePipTimer = null;
       }
       if (conversationWatchTimer) {

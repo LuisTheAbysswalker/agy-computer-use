@@ -1245,7 +1245,8 @@ test('createPipManager eliminates Calculator<->Video ping-pong even when old cha
       pid: 86188,
       windowId: 87453,
       app: '计算器',
-      session: 'calc-8',
+      session: 'calc-8-race',
+      conversationId: convCalc,
       phase: 'start',
     });
     // Switch away to an empty conversation BEFORE the 60ms anchor probe finishes!
@@ -3629,7 +3630,7 @@ test('macos-pip.swift P1-1 hardens recording lifecycle: queueDepth>=6, focus-los
   const syncStreamEnd = swiftSrc.indexOf('private func stopNativeStream(', syncStreamStart);
   const syncStreamBlock = swiftSrc.slice(syncStreamStart, syncStreamEnd);
   assert.ok(
-    syncStreamBlock.includes('let keepAliveForRecording = isRecorderActive()') &&
+    syncStreamBlock.includes('let keepAliveForRecording = forceForRecording || isRecorderActive()') &&
       syncStreamBlock.includes('(panel.isVisible || keepAliveForRecording)'),
     'syncNativeStream must keep SCStream alive while recording even when panel is temporarily hidden',
   );
@@ -3644,11 +3645,11 @@ test('macos-pip.swift P1-1 hardens recording lifecycle: queueDepth>=6, focus-los
     'hidePanel must stop recording on userInitiated close while keeping recording alive on non-interactive hide',
   );
 
-  // Background stream cleanup once recording ends while panel is hidden
+  // Background stream cleanup / preview tier restoration once recording ends
   assert.ok(
-    swiftSrc.includes('if !active && (!self.logicallyVisible || !self.panel.isVisible)') &&
+    swiftSrc.includes('if !active && (wasRecording || hadRecordingOverride || !self.logicallyVisible || !self.panel.isVisible)') &&
       swiftSrc.includes('self.syncNativeStream()'),
-    'recorder.onStateChange must release background SCStream once recording finishes while hidden',
+    'recorder.onStateChange must restore preview stream or release background SCStream once recording finishes',
   );
 
   // 3. Paused preview still feeds active videoRecorder without updating visual layer
@@ -3695,11 +3696,12 @@ test('macos-pip.swift P1-1 hardens recording lifecycle: queueDepth>=6, focus-los
   const startRecBlock = swiftSrc.slice(startRecStart, stopRecStart);
   assert.ok(
     startRecBlock.includes('let targetWid = requestedWindowId > 0 ? requestedWindowId : currentWindowId') &&
-      startRecBlock.includes('syncNativeStream(targetFrame: pendingAnimatedFrame)') &&
+      startRecBlock.includes('targetFrame: pendingAnimatedFrame') &&
+      startRecBlock.includes('forceForRecording: true') &&
       startRecBlock.includes('guard streamer.isStreamingOrStarting(windowId: targetWid) else') &&
       startRecBlock.includes('emitRecordingError("stream_not_active", outputPath: outputPath)') &&
       startRecBlock.includes('let seedBuffer = streamer.latestCapturedPixelBuffer(for: targetWid)'),
-    'startRecordingCommand must honor windowId, preserve pendingAnimatedFrame, fail-closed when stream cannot start, and pass seedBuffer',
+    'startRecordingCommand must honor windowId, preserve pendingAnimatedFrame, force stream for recording, fail-closed when stream cannot start, and pass seedBuffer',
   );
   assert.ok(
     swiftSrc.includes('var onStreamError: ((String) -> Void)?') &&

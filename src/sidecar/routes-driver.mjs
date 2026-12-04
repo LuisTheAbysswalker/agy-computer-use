@@ -410,9 +410,13 @@ export function createDriverRouteHandler({
       if (typeof bridge.updateDriver !== 'function') {
         throw new CuaError('UNSUPPORTED', 'Driver update runner unavailable');
       }
-      const result = await bridge.updateDriver({ apply: body.apply === true });
+      const applied = body.apply === true;
+      const result = await bridge.updateDriver({ apply: applied });
+      if (applied) {
+        bridge.reconnect?.('cua-driver upgraded');
+      }
       invalidateDriverStatusCache();
-      discovery.invalidate();
+      discovery.invalidate?.();
       capture.clearCache();
       clearToolsCatalogCache?.();
       eventHub?.broadcast('state-hint', { reason: 'driver_updated' });

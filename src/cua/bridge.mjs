@@ -325,6 +325,18 @@ export class CuaMcpBridge {
     this.#cleanupProcess();
   }
 
+  reconnect(reason = 'cua-driver bridge reconnecting') {
+    if (this.#destroyed) return false;
+    this.#consecutiveFailures = 0;
+    this.#nextReconnectAt = 0;
+    if (!this.#explicitBinaryPath) {
+      this.#binaryPath = null;
+    }
+    this.#rejectAllPending(new CuaError('DISCONNECTED', reason));
+    this.#cleanupProcess();
+    return true;
+  }
+
   async listTools({ timeoutMs = this.#callTimeoutMs } = {}) {
     await this.ensureConnected();
     const res = await this.#sendRaw('tools/list', {}, timeoutMs);

@@ -936,6 +936,7 @@ export function createPipManager({
     return affectedRow;
   }
   let displayedRunKey = '';
+  let lastShownSnapshot = null;
   // Monotonic display epoch invalidates stale in-flight `displayRun()` awaits after hide/chat switch.
   let displayEpoch = 0;
   // Monotonic activity sequence breaks same-millisecond timestamp ties deterministically.
@@ -1090,6 +1091,7 @@ export function createPipManager({
           if (ev.event === 'closed') {
             visible = false;
             expanded = false;
+            lastShownSnapshot = null;
             const cur = runs.get(displayedRunKey);
             if (cur) {
               if (cur.manual) {
@@ -1104,6 +1106,7 @@ export function createPipManager({
           } else if (ev.event === 'hidden') {
             visible = false;
             expanded = false;
+            lastShownSnapshot = null;
             emitLiveEvent('pip', getStatus());
           } else if (ev.event === 'ready') {
             if (typeof ev.nativeScreenCaptureAccess === 'boolean') {
@@ -1118,13 +1121,19 @@ export function createPipManager({
           } else if (ev.event === 'shown') {
             visible = true;
             expanded = Boolean(ev.expanded);
-            if (typeof ev.pinned === 'boolean') pinned = ev.pinned;
+            if (typeof ev.pinned === 'boolean') {
+              pinned = ev.pinned;
+              if (lastShownSnapshot) lastShownSnapshot.pinned = pinned;
+            }
             if (typeof ev.nativeScreenCaptureAccess === 'boolean') {
               nativeScreenCaptureAccess = ev.nativeScreenCaptureAccess;
             }
             emitLiveEvent('pip', getStatus());
           } else if (ev.event === 'pinned') {
-            if (typeof ev.pinned === 'boolean') pinned = ev.pinned;
+            if (typeof ev.pinned === 'boolean') {
+              pinned = ev.pinned;
+              if (lastShownSnapshot) lastShownSnapshot.pinned = pinned;
+            }
             emitLiveEvent('pip', getStatus());
           } else if (ev.event === 'screenAccess') {
             if (typeof ev.nativeScreenCaptureAccess === 'boolean') {
@@ -1157,6 +1166,7 @@ export function createPipManager({
         framer = null;
         visible = false;
         expanded = false;
+        lastShownSnapshot = null;
         abortActiveRecordingOnHelperDrop('PiP helper exited during recording');
         emitLiveEvent('pip', getStatus());
       }
@@ -1168,6 +1178,7 @@ export function createPipManager({
         framer = null;
         visible = false;
         expanded = false;
+        lastShownSnapshot = null;
         abortActiveRecordingOnHelperDrop(`PiP helper error: ${err.message}`);
         emitLiveEvent('pip', getStatus());
       }
@@ -1188,11 +1199,12 @@ export function createPipManager({
   function hideHelperOnly() {
     displayEpoch += 1;
     if (proc && visible) {
-      sendHelper({ cmd: 'hide' });
+      sendHelper({ cmd: 'hide', userDismissed: false });
     }
     visible = false;
     expanded = false;
     displayedRunKey = '';
+    lastShownSnapshot = null;
     emitLiveEvent('pip', getStatus());
   }
 
@@ -1392,7 +1404,13 @@ export function createPipManager({
     }
   }
 
-  async function displayRun(run, { manual = false, resolvedBounds = null } = {}) {
+  function anchorRectsEqual(a, b) {
+    if (a === b) return true;
+    if (!a || !b) return false;
+    return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+  }
+
+  async function displayRun(run, { manual = false, resolvedBounds = null, resolvedAnchorRect = undefined } = {}) {
     if (destroyed || !run) return { shown: false, reason: 'destroyed' };
     const s = settingsStore.get();
     const url = buildPipUrl(run.activeTarget, { includeTarget: false });
@@ -1429,7 +1447,9 @@ export function createPipManager({
           : run.lastBounds
             ? Promise.resolve(run.lastBounds)
             : resolveTargetBounds(run.activeTarget),
-        resolveAnchorBounds({ force: manual }),
+        resolvedAnchorRect !== undefined
+          ? Promise.resolve(resolvedAnchorRect)
+          : resolveAnchorBounds({ force: manual }),
       ]);
       if (isStaleDisplay()) {
         restoreDisplayedRunKey();
@@ -1463,6 +1483,24 @@ export function createPipManager({
         return { shown: false, reason: 'helper_write_failed', runKey: run.runKey };
       }
       visible = true;
+      lastShownSnapshot = {
+        runKey: run.runKey,
+        pid: run.activeTarget?.pid || null,
+        windowId: showPayload.windowId,
+        url: showPayload.url,
+        fps: showPayload.fps,
+        autoFps: showPayload.autoFps,
+        onlyWhenHostActive: showPayload.onlyWhenHostActive,
+        virtualCursor: showPayload.virtualCursor,
+        pinned: showPayload.pinned,
+        corner: showPayload.corner,
+        sizePreset: showPayload.sizePreset,
+        width: showPayload.width,
+        height: showPayload.height,
+        sourceWidth: showPayload.sourceWidth || 0,
+        sourceHeight: showPayload.sourceHeight || 0,
+        anchorRect: showPayload.anchorRect ? { ...showPayload.anchorRect } : null,
+      };
       emitLiveEvent('pip', getStatus());
       return { shown: true, mode: 'native-nspanel', dims, anchorRect, runKey: run.runKey };
     }
@@ -1632,7 +1670,10 @@ export function createPipManager({
           appName: resolved.appName || appName || target?.appName || '',
         };
         resolvedBounds = resolved.bounds;
-        if (changed) discovery?.invalidate?.();
+        if (changed) {
+          if (typeof discovery?.invalidateWindows === 'function') discovery.invalidateWindows();
+          else discovery?.invalidate?.();
+        }
       }
     } else if (!target && discovery) {
       try {
@@ -1735,11 +1776,12 @@ export function createPipManager({
       }
     }
     if (proc) {
-      sendHelper({ cmd: 'hide' });
+      sendHelper({ cmd: 'hide', userDismissed: Boolean(userDismissed) });
     }
     visible = false;
     expanded = false;
     displayedRunKey = '';
+    lastShownSnapshot = null;
     emitLiveEvent('pip', getStatus());
     return { hidden: true };
   }
@@ -1755,6 +1797,7 @@ export function createPipManager({
 
   function setPinned(next) {
     pinned = Boolean(next);
+    if (lastShownSnapshot) lastShownSnapshot.pinned = pinned;
     if (proc) {
       sendHelper({ cmd: 'pin', pinned });
     }
@@ -1959,6 +2002,7 @@ export function createPipManager({
             now,
           });
           scheduleRunExpiry(run);
+          emitLiveEvent('pip', getStatus());
           if (visible && displayedRunKey === run.runKey && platform === 'darwin' && proc) {
             // Refresh PiP badge immediately to show completion while preserving portrait/landscape dimensions.
             const url = buildPipUrl(run.activeTarget, { includeTarget: false });
@@ -2031,6 +2075,9 @@ export function createPipManager({
             if (run.runKey !== scopedKey && !runs.has(scopedKey)) {
               runs.delete(run.runKey);
               if (displayedRunKey === run.runKey) displayedRunKey = scopedKey;
+              if (lastShownSnapshot && lastShownSnapshot.runKey === run.runKey) {
+                lastShownSnapshot.runKey = scopedKey;
+              }
               run.runKey = scopedKey;
               runs.set(scopedKey, run);
             }
@@ -2081,7 +2128,10 @@ export function createPipManager({
           };
           resolvedBounds = resolved.bounds;
           if (resolved.bounds) run.lastBounds = resolved.bounds;
-          if (changed) discovery?.invalidate?.();
+          if (changed) {
+            if (typeof discovery?.invalidateWindows === 'function') discovery.invalidateWindows();
+            else discovery?.invalidate?.();
+          }
         }
       }
 
@@ -2179,7 +2229,92 @@ export function createPipManager({
         };
       }
 
-      const res = await displayRun(run, { manual: false, resolvedBounds });
+      const effectiveBounds = resolvedBounds || run.lastBounds || null;
+      const effectiveDims = computePipDimensions(s.pipSize, effectiveBounds);
+      const effectiveUrl = buildPipUrl(run.activeTarget, { includeTarget: false });
+      const isAutoFps = s.defaultFps === 'auto' || Number(s.defaultFps) === 0;
+      const effectiveFps = isAutoFps ? 60 : Number(s.defaultFps) || 30;
+      const effectiveSrcW =
+        effectiveBounds && Number(effectiveBounds.width) > 40 && Number(effectiveBounds.height) > 40
+          ? Math.round(effectiveBounds.width)
+          : 0;
+      const effectiveSrcH =
+        effectiveBounds && Number(effectiveBounds.width) > 40 && Number(effectiveBounds.height) > 40
+          ? Math.round(effectiveBounds.height)
+          : 0;
+      const matchesDisplayedCore = () =>
+        visible &&
+        displayedRunKey === run.runKey &&
+        platform === 'darwin' &&
+        Boolean(proc && !proc.killed && proc.exitCode === null) &&
+        Boolean(lastShownSnapshot) &&
+        lastShownSnapshot.runKey === run.runKey &&
+        lastShownSnapshot.pid === (run.activeTarget?.pid || null) &&
+        lastShownSnapshot.windowId === (run.activeTarget?.windowId || 0) &&
+        lastShownSnapshot.url === effectiveUrl &&
+        lastShownSnapshot.fps === effectiveFps &&
+        lastShownSnapshot.autoFps === isAutoFps &&
+        lastShownSnapshot.onlyWhenHostActive === (s.pipOnlyWhenHostActive !== false) &&
+        lastShownSnapshot.virtualCursor === (s.pipVirtualCursor !== false) &&
+        lastShownSnapshot.pinned === pinned &&
+        lastShownSnapshot.corner === s.pipCorner &&
+        lastShownSnapshot.sizePreset === s.pipSize &&
+        lastShownSnapshot.width === effectiveDims.width &&
+        lastShownSnapshot.height === effectiveDims.height &&
+        lastShownSnapshot.sourceWidth === effectiveSrcW &&
+        lastShownSnapshot.sourceHeight === effectiveSrcH;
+
+      let prefetchedAnchorRect = undefined;
+      if (matchesDisplayedCore()) {
+        const preAnchorEpoch = displayEpoch;
+        prefetchedAnchorRect = await resolveAnchorBounds();
+        if (destroyed) return { autoPopped: false };
+        if (
+          runs.get(run.runKey) !== run ||
+          run.dismissed ||
+          !isRunEligibleForConversation(run, activeConversationId) ||
+          (displayEpoch !== preAnchorEpoch && !visible)
+        ) {
+          return {
+            autoPopped: false,
+            reason: run.dismissed
+              ? 'dismissed_for_run'
+              : !isRunEligibleForConversation(run, activeConversationId)
+                ? 'background_conversation'
+                : 'superseded',
+            runKey: run.runKey,
+            conversationId: run.conversationId,
+            boundBy: run.conversationBoundBy,
+          };
+        }
+        const alreadyShowingUnchanged =
+          matchesDisplayedCore() && anchorRectsEqual(lastShownSnapshot.anchorRect, prefetchedAnchorRect);
+        if (alreadyShowingUnchanged) {
+          if ((hasMultiStepSequence || hasLookupStepSequence) && s.pipVirtualCursor !== false) {
+            startCursorSequence(run, cursorSteps);
+          } else if (cursor && run.lastCursor) {
+            pushCursorToHelper(run);
+          }
+          emitLiveEvent('pip', getStatus());
+          return {
+            autoPopped: true,
+            shown: true,
+            deduped: true,
+            mode: 'native-nspanel',
+            dims: effectiveDims,
+            anchorRect: prefetchedAnchorRect,
+            runKey: run.runKey,
+            conversationId: run.conversationId,
+            boundBy: run.conversationBoundBy,
+          };
+        }
+      }
+
+      const res = await displayRun(run, {
+        manual: false,
+        resolvedBounds,
+        resolvedAnchorRect: prefetchedAnchorRect,
+      });
       if ((hasMultiStepSequence || hasLookupStepSequence) && s.pipVirtualCursor !== false) {
         startCursorSequence(run, cursorSteps);
       } else if (cursor && run.lastCursor) {
@@ -2351,6 +2486,7 @@ export function createPipManager({
       const waitPromise = new Promise((resolvePromise, rejectPromise) => {
         const timer = setTimeout(() => {
           pendingRecordingStart = null;
+          sendHelper({ cmd: 'stopRecording', emitIfIdle: false });
           recordingState = {
             ...recordingState,
             active: false,
@@ -2470,6 +2606,7 @@ export function createPipManager({
     activeStepStarts.clear();
     thumbnails.clear();
     displayedRunKey = '';
+    lastShownSnapshot = null;
     recordingState = {
       ...recordingState,
       active: false,
@@ -2614,6 +2751,10 @@ export function createPipManager({
         cancelCursorSequence(run);
       }
     }
+    if (lastShownSnapshot) {
+      lastShownSnapshot.onlyWhenHostActive = s.pipOnlyWhenHostActive !== false;
+      lastShownSnapshot.virtualCursor = s.pipVirtualCursor !== false;
+    }
     sendHelper({
       cmd: 'config',
       onlyWhenHostActive: s.pipOnlyWhenHostActive !== false,
@@ -2621,6 +2762,54 @@ export function createPipManager({
       hostBundleId: 'com.google.antigravity',
     });
     return true;
+  }
+
+  function refreshTargetStream({ pid = null, windowId = null, bounds = null } = {}) {
+    if (destroyed || platform !== 'darwin') {
+      return { refreshed: false, reason: 'unavailable' };
+    }
+    const numPid = Number(pid);
+    const numWid = Number(windowId);
+    const hasPid = Number.isInteger(numPid) && numPid > 0;
+    const hasWid = Number.isInteger(numWid) && numWid > 0;
+
+    if (bounds && Number(bounds.width) > 40 && Number(bounds.height) > 40) {
+      const normalizedBounds = {
+        x: Number.isFinite(Number(bounds.x)) ? Math.round(Number(bounds.x)) : 0,
+        y: Number.isFinite(Number(bounds.y)) ? Math.round(Number(bounds.y)) : 0,
+        width: Math.round(Number(bounds.width)),
+        height: Math.round(Number(bounds.height)),
+      };
+      for (const run of runs.values()) {
+        const matchesWid = hasWid && run.activeTarget?.windowId === numWid;
+        const matchesPid = !hasWid && hasPid && run.activeTarget?.pid === numPid;
+        if (matchesWid || matchesPid) {
+          run.lastBounds = normalizedBounds;
+        }
+      }
+    }
+
+    if (!proc || proc.killed || proc.exitCode !== null || (!visible && !isRecordingBusy())) {
+      return { refreshed: false, reason: 'helper_idle' };
+    }
+
+    const curRun = runs.get(displayedRunKey) || null;
+    const activeWid = curRun?.activeTarget?.windowId || recordingState.windowId || 0;
+    const activePid = curRun?.activeTarget?.pid || recordingState.pid || 0;
+    if (hasWid && activeWid && numWid !== activeWid) {
+      return { refreshed: false, reason: 'target_mismatch' };
+    }
+    if (!hasWid && hasPid && activePid && numPid !== activePid) {
+      return { refreshed: false, reason: 'target_mismatch' };
+    }
+
+    const targetWid = hasWid ? numWid : activeWid;
+    const ok = sendHelper({
+      cmd: 'refreshStream',
+      windowId: targetWid || 0,
+      forceRebuild: true,
+    });
+    return { refreshed: ok, windowId: targetWid || 0 };
   }
 
   function requestNativeScreenCaptureAccess() {
@@ -2658,6 +2847,7 @@ export function createPipManager({
     setActiveConversation,
     hasActiveRuns,
     syncConfig,
+    refreshTargetStream,
     prewarmBinaryAsync,
     probeNativeScreenCaptureAccess,
     probeNativeScreenCaptureAccessAsync,
@@ -2668,7 +2858,7 @@ export function createPipManager({
   };
 }
 
-function formatActionLabel(tool, app) {
+export function formatActionLabel(tool, app) {
   const map = {
     launch_app: '正在启动应用',
     kill_app: '正在关闭应用',
@@ -2695,6 +2885,18 @@ function formatActionLabel(tool, app) {
     verify_state: '正在校验状态',
     zoom: '正在放大查看',
     session_active: '正在后台操控',
+    page: '正在操作页面',
+    get_browser_state: '正在读取网页状态',
+    browser_prepare: '正在准备浏览器',
+    browser_navigate: '正在打开网页',
+    browser_motion_policy: '正在设置动效策略',
+    browser_click: '正在点击网页',
+    browser_type: '正在输入网页文本',
+    browser_select: '正在选择网页选项',
+    browser_dialog: '正在处理网页弹窗',
+    browser_set_input_files: '正在上传网页文件',
+    browser_download: '正在下载网页文件',
+    browser_pointer: '正在移动网页指针',
   };
   const verb = map[tool] || `正在执行 ${tool}`;
   return app ? `${verb} · ${app}` : verb;

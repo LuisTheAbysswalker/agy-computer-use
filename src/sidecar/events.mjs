@@ -3,6 +3,7 @@
 export const MAX_SSE_CLIENTS = 24;
 export const RESERVED_ADMIN_SSE_SLOTS = 4;
 export const SSE_HEARTBEAT_MS = 15_000;
+export const MAX_CONSECUTIVE_SSE_DROPS = 32;
 
 const SAFE_EVENT_RE = /^[a-z][a-z0-9_-]{0,47}$/i;
 const SENSITIVE_KEYS = new Set([
@@ -30,26 +31,21 @@ function scrubSensitivePayload(value, depth = 0) {
   return out;
 }
 
-function writeSseChunk(res, chunk) {
-  if (!res || res.writableEnded || res.destroyed) return false;
-  try {
-    res.write(chunk);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 export function createEventHub({
   maxClients = MAX_SSE_CLIENTS,
   adminReservedSlots = null,
   heartbeatMs = SSE_HEARTBEAT_MS,
+  maxConsecutiveDrops = MAX_CONSECUTIVE_SSE_DROPS,
   getDefaultConversationId = null,
 } = {}) {
   const safeMaxClients =
     Number.isInteger(Number(maxClients)) && Number(maxClients) > 0
       ? Number(maxClients)
       : MAX_SSE_CLIENTS;
+  const safeMaxDrops =
+    Number.isInteger(Number(maxConsecutiveDrops)) && Number(maxConsecutiveDrops) > 0
+      ? Number(maxConsecutiveDrops)
+      : MAX_CONSECUTIVE_SSE_DROPS;
   const reservedAdmin =
     adminReservedSlots !== null &&
     adminReservedSlots !== undefined &&
@@ -76,22 +72,56 @@ export function createEventHub({
   function removeClient(client) {
     if (!client || client.closed) return;
     client.closed = true;
+    client.draining = false;
+    if (client.onDrain) {
+      client.res?.off?.('drain', client.onDrain);
+      client.res?.removeListener?.('drain', client.onDrain);
+    }
     clients.delete(client);
     stopHeartbeatIfIdle();
+  }
+
+  function destroyClient(client) {
+    removeClient(client);
+    try {
+      client.res?.destroy?.();
+    } catch {
+      // Ignore teardown errors.
+    }
+  }
+
+  function writeClientChunk(client, chunk) {
+    const res = client?.res;
+    if (!client || client.closed || !res || res.writableEnded || res.destroyed) {
+      destroyClient(client);
+      return false;
+    }
+    if (client.draining) {
+      client.consecutiveDrops += 1;
+      if (client.consecutiveDrops >= safeMaxDrops) {
+        destroyClient(client);
+      }
+      return false;
+    }
+    try {
+      const ok = res.write(chunk);
+      client.consecutiveDrops = 0;
+      if (ok === false) {
+        client.draining = true;
+        res.once?.('drain', client.onDrain);
+      }
+      return true;
+    } catch {
+      destroyClient(client);
+      return false;
+    }
   }
 
   function ensureHeartbeat() {
     if (heartbeatTimer || closed || heartbeatMs <= 0) return;
     heartbeatTimer = setInterval(() => {
       for (const client of [...clients]) {
-        if (!writeSseChunk(client.res, ': ping\n\n')) {
-          removeClient(client);
-          try {
-            client.res.destroy();
-          } catch {
-            // Ignore teardown errors.
-          }
-        }
+        writeClientChunk(client, ': ping\n\n');
       }
     }, heartbeatMs);
     heartbeatTimer.unref?.();
@@ -142,6 +172,14 @@ export function createEventHub({
       conversationId: cleanConvId,
       isAdmin: adminClient,
       closed: false,
+      draining: false,
+      consecutiveDrops: 0,
+      onDrain: null,
+    };
+    client.onDrain = () => {
+      if (client.closed) return;
+      client.draining = false;
+      client.consecutiveDrops = 0;
     };
     clients.add(client);
 
@@ -161,13 +199,7 @@ export function createEventHub({
       ...(initialPayload && typeof initialPayload === 'object' ? initialPayload : {}),
     });
     const initFrame = `retry: 2500\nid: ${++eventSeq}\nevent: connected\ndata: ${JSON.stringify(connectedData)}\n\n`;
-    if (!writeSseChunk(res, initFrame)) {
-      removeClient(client);
-      try {
-        res.destroy();
-      } catch {
-        // Ignore teardown errors.
-      }
+    if (!writeClientChunk(client, initFrame)) {
       return {
         accepted: false,
         status: 503,
@@ -210,6 +242,13 @@ export function createEventHub({
       if (targetConvId && effectiveClientConv && targetConvId !== effectiveClientConv) {
         continue;
       }
+      if (client.draining) {
+        client.consecutiveDrops += 1;
+        if (client.consecutiveDrops >= safeMaxDrops) {
+          destroyClient(client);
+        }
+        continue;
+      }
       let frame = client.isAdmin ? staticAdminFrame : staticViewerFrame;
       if (isDynamic) {
         let clientPayload;
@@ -225,15 +264,8 @@ export function createEventHub({
             : scrubSensitivePayload(clientPayload);
         frame = `id: ${++eventSeq}\nevent: ${type}\ndata: ${JSON.stringify(shaped)}\n\n`;
       }
-      if (writeSseChunk(client.res, frame)) {
+      if (writeClientChunk(client, frame)) {
         delivered += 1;
-      } else {
-        removeClient(client);
-        try {
-          client.res.destroy();
-        } catch {
-          // Ignore teardown errors.
-        }
       }
     }
     return delivered;
@@ -247,6 +279,11 @@ export function createEventHub({
     }
     for (const client of [...clients]) {
       client.closed = true;
+      client.draining = false;
+      if (client.onDrain) {
+        client.res?.off?.('drain', client.onDrain);
+        client.res?.removeListener?.('drain', client.onDrain);
+      }
       clients.delete(client);
       try {
         if (!client.res.writableEnded && !client.res.destroyed) {

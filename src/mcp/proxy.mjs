@@ -1,6 +1,8 @@
 // Lean stdio JSON-RPC 2.0 MCP filtering proxy directly over open-source `cua-driver` (`trycua/cua`) (`src/mcp/proxy.mjs`).
 
 import { spawn } from 'node:child_process';
+import { watch } from 'node:fs';
+import { basename, dirname } from 'node:path';
 import { resolveCuaDriverBinary } from '../shared/binary.mjs';
 import {
   MAX_RPC_LINE_BYTES,
@@ -95,6 +97,7 @@ export function createMcpFilterProxy({
   spawnFn = spawn,
   initTimeoutMs = RPC_INIT_TIMEOUT_MS,
   maxLineBytes = MAX_RPC_LINE_BYTES,
+  settingsPollIntervalMs = 1_000,
   inStream = process.stdin,
   outStream = process.stdout,
   errStream = process.stderr,
@@ -115,6 +118,22 @@ export function createMcpFilterProxy({
   };
   let resolvedBinary =
     binaryPath || resolveBinary({ customPath: settingsStore?.get().customDriverPath || '' });
+
+  function getPolicySignature() {
+    const p = getActivePolicy();
+    const extra = [...p.extraTools].sort().join(',');
+    const disabled = [...p.disableTools].sort().join(',');
+    return `${p.profile}|+${extra}|-${disabled}`;
+  }
+
+  function getCustomDriverPath() {
+    return String(settingsStore?.get?.()?.customDriverPath || '').trim();
+  }
+
+  let lastPolicySig = getPolicySignature();
+  let lastCustomDriverPath = getCustomDriverPath();
+  let settingsWatcher = null;
+  let settingsPollTimer = null;
 
   let upstream = null;
   let closed = false;
@@ -174,9 +193,17 @@ export function createMcpFilterProxy({
 
     const probeId = `__agy_proxy_cursor_${++cursorProbeSeq}__`;
     const fallbackHint = extractCursorHintFromToolArgs(toolName, toolArgs);
+    const pointerAction =
+      toolName === 'browser_pointer' && typeof toolArgs?.action === 'string' && toolArgs.action.trim()
+        ? toolArgs.action.trim()
+        : toolName;
     const button =
       fallbackHint?.button ||
-      (toolName === 'right_click' ? 'right' : typeof toolArgs?.button === 'string' ? toolArgs.button : 'left');
+      (toolName === 'right_click' || pointerAction === 'right_click'
+        ? 'right'
+        : typeof toolArgs?.button === 'string'
+          ? toolArgs.button
+          : 'left');
     const timer = setTimeout(() => {
       internalCursorProbes.delete(probeId);
     }, 2_500);
@@ -185,6 +212,7 @@ export function createMcpFilterProxy({
     internalCursorProbes.set(probeId, {
       timer,
       toolName,
+      pointerAction,
       pid,
       windowId,
       app,
@@ -213,11 +241,12 @@ export function createMcpFilterProxy({
   const inflightMeta = new Map();
   // Associate parsed request activity with JSON-RPC message objects without mutating wire payloads.
   const reqActivityMap = new WeakMap();
-  // Bounded caches mapping `snapshot_id` (for element_token calls), element role/name maps, and `session` -> target window identity.
+  // Bounded caches mapping `snapshot_id`, element role/name maps, `session`, and browser `target_id` -> target window identity.
   const MAX_TRACKED_TARGETS = 64;
   const snapshotTargets = new Map();
   const snapshotElements = new Map();
   const sessionTargets = new Map();
+  const browserTargetMap = new Map();
 
   function rememberBounded(map, key, value) {
     if (!key || !value) return;
@@ -256,12 +285,26 @@ export function createMcpFilterProxy({
       }
     }
     if (!sc || typeof sc !== 'object') return null;
-    const rawPid = Number(sc.pid ?? sc.window?.pid ?? sc.windows?.[0]?.pid ?? sc.observe?.pid);
+    const rawPid = Number(
+      sc.pid ??
+        sc.window?.pid ??
+        sc.browser?.pid ??
+        sc.target?.pid ??
+        sc.binding?.pid ??
+        sc.windows?.[0]?.pid ??
+        sc.observe?.pid,
+    );
     const rawWid = Number(
       sc.window_id ??
         sc.windowId ??
         sc.window?.window_id ??
         sc.window?.windowId ??
+        sc.browser?.window_id ??
+        sc.browser?.windowId ??
+        sc.target?.window_id ??
+        sc.target?.windowId ??
+        sc.binding?.window_id ??
+        sc.binding?.windowId ??
         sc.windows?.[0]?.window_id ??
         sc.windows?.[0]?.windowId ??
         sc.observe?.window_id ??
@@ -272,10 +315,25 @@ export function createMcpFilterProxy({
     const app = String(
       sc.windows?.[0]?.app_name ||
         sc.window?.app_name ||
+        sc.browser?.app_name ||
+        sc.browser?.app ||
+        sc.target?.app_name ||
+        sc.target?.app ||
         sc.app_name ||
         sc.app ||
         sc.bundle_id ||
         (toolName === 'launch_app' ? sc.name : '') ||
+        '',
+    ).trim();
+    const targetId = String(
+      sc.target_id ??
+        sc.targetId ??
+        sc.target?.target_id ??
+        sc.target?.targetId ??
+        sc.browser?.target_id ??
+        sc.browser?.targetId ??
+        sc.binding?.target_id ??
+        sc.binding?.targetId ??
         '',
     ).trim();
     const snapshotId = String(
@@ -295,10 +353,10 @@ export function createMcpFilterProxy({
         ? result.content.find((c) => c?.type === 'text' && typeof c.text === 'string' && c.text.includes('element_token for row'))?.text || ''
         : '');
     const elementsMap = snapshotId && treeMd ? parseElementsFromTreeMarkdown(treeMd) : null;
-    if (!pid && !windowId && !snapshotId) {
+    if (!pid && !windowId && !snapshotId && !targetId) {
       return null;
     }
-    return { pid, windowId, app, snapshotId, elementsMap };
+    return { pid, windowId, app, targetId, snapshotId, elementsMap };
   }
 
   function logErr(text) {
@@ -464,24 +522,66 @@ export function createMcpFilterProxy({
     return true;
   }
 
-  function startAutomaticReinit(initialMsg) {
-    if (!startUpstream()) {
-      const reqActivity = reqActivityMap.get(initialMsg);
-      if (reqActivity && !reqActivity.ended) {
-        emitActivity({
-          ...reqActivity,
-          phase: 'finish',
-          ended: false,
-          isError: true,
-          errorCode: 'RPC_ERROR',
-        });
+  function restartUpstreamForPathChange() {
+    clearInternalCursorProbes();
+    failReinit(-32000, 'cua-driver binary path changed');
+    failAllInflight(-32000, 'cua-driver binary path changed');
+    if (upstream) {
+      const oldChild = upstream;
+      upstream = null;
+      upstreamHandshaked = false;
+      terminateChildProcess(oldChild);
+    }
+    if (lastInitializeParams !== null && resolvedBinary) {
+      startAutomaticReinit(null);
+    }
+  }
+
+  function syncSettingsChanges() {
+    if (closed || !settingsStore) return;
+    let nextPolicySig;
+    let nextCustomPath;
+    try {
+      nextPolicySig = getPolicySignature();
+      nextCustomPath = getCustomDriverPath();
+    } catch {
+      return;
+    }
+
+    if (!binaryPath && nextCustomPath !== lastCustomDriverPath) {
+      lastCustomDriverPath = nextCustomPath;
+      resolvedBinary = resolveBinary({ customPath: nextCustomPath });
+      restartUpstreamForPathChange();
+    }
+
+    if (nextPolicySig !== lastPolicySig) {
+      lastPolicySig = nextPolicySig;
+      if (lastInitializeParams !== null) {
+        writeClient({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' });
       }
-      if (hasRequestId(initialMsg)) {
-        writeClient({
-          jsonrpc: '2.0',
-          id: initialMsg.id,
-          error: { code: -32000, message: 'cua-driver upstream is not available' },
-        });
+    }
+  }
+
+  function startAutomaticReinit(initialMsg = null) {
+    if (!startUpstream()) {
+      if (initialMsg) {
+        const reqActivity = reqActivityMap.get(initialMsg);
+        if (reqActivity && !reqActivity.ended) {
+          emitActivity({
+            ...reqActivity,
+            phase: 'finish',
+            ended: false,
+            isError: true,
+            errorCode: 'RPC_ERROR',
+          });
+        }
+        if (hasRequestId(initialMsg)) {
+          writeClient({
+            jsonrpc: '2.0',
+            id: initialMsg.id,
+            error: { code: -32000, message: 'cua-driver upstream is not available' },
+          });
+        }
       }
       return;
     }
@@ -497,7 +597,7 @@ export function createMcpFilterProxy({
 
     reinitState = {
       id: reinitId,
-      queue: [initialMsg],
+      queue: initialMsg ? [initialMsg] : [],
       timer,
     };
 
@@ -574,7 +674,7 @@ export function createMcpFilterProxy({
                 probe.fallbackHint?.fromX !== null && probe.fallbackHint?.fromX !== undefined
                   ? probe.fallbackHint.coordSpace
                   : '',
-              action: probe.fallbackHint?.action || probe.toolName,
+              action: probe.fallbackHint?.action || probe.pointerAction || probe.toolName,
               button: probe.button,
             },
           });
@@ -597,8 +697,23 @@ export function createMcpFilterProxy({
         } else if (meta.method === 'initialize') {
           upstreamHandshaked = true;
           const baseInstr = typeof msg.result.instructions === 'string' ? msg.result.instructions : '';
+          const existingCaps =
+            msg.result.capabilities && typeof msg.result.capabilities === 'object'
+              ? msg.result.capabilities
+              : {};
+          const existingToolsCap =
+            existingCaps.tools && typeof existingCaps.tools === 'object'
+              ? existingCaps.tools
+              : {};
           msg.result = {
             ...msg.result,
+            capabilities: {
+              ...existingCaps,
+              tools: {
+                ...existingToolsCap,
+                listChanged: true,
+              },
+            },
             instructions: baseInstr + PREVIEW_HINT,
             serverInfo: {
               name: 'agy-computer-use',
@@ -610,13 +725,17 @@ export function createMcpFilterProxy({
           GUI_ACTIVITY_TOOLS.has(meta.toolName)
         ) {
           const session = typeof meta.toolArgs?.session === 'string' ? meta.toolArgs.session : '';
-          const convId = meta.reqActivity?.conversationId || '';
+          let convId = meta.reqActivity?.conversationId || '';
           const hit = !msg.result.isError ? extractResultTarget(msg.result, meta.toolName) : null;
-          const mergedPid = hit?.pid || meta.reqActivity?.pid || null;
-          const mergedWid = hit?.windowId || meta.reqActivity?.windowId || null;
+          const effectiveTargetId =
+            hit?.targetId || String(meta.toolArgs?.target_id ?? meta.toolArgs?.targetId ?? '').trim();
+          const prevBrowserTarget = effectiveTargetId ? browserTargetMap.get(effectiveTargetId) || null : null;
+          const mergedPid = hit?.pid || meta.reqActivity?.pid || prevBrowserTarget?.pid || null;
+          const mergedWid = hit?.windowId || meta.reqActivity?.windowId || prevBrowserTarget?.windowId || null;
           const mergedApp =
             hit?.app ||
             meta.reqActivity?.app ||
+            prevBrowserTarget?.app ||
             String(
               meta.toolArgs?.app ||
                 meta.toolArgs?.app_name ||
@@ -624,6 +743,18 @@ export function createMcpFilterProxy({
                 (meta.toolName === 'launch_app' ? meta.toolArgs?.name : '') ||
                 '',
             ).trim();
+          if (!convId && prevBrowserTarget?.conversationId) {
+            convId = prevBrowserTarget.conversationId;
+          }
+          if (effectiveTargetId && (mergedPid || mergedWid || mergedApp || convId)) {
+            rememberBounded(browserTargetMap, effectiveTargetId, {
+              pid: mergedPid || prevBrowserTarget?.pid || null,
+              windowId: mergedWid || prevBrowserTarget?.windowId || null,
+              app: mergedApp || prevBrowserTarget?.app || '',
+              conversationId: convId || prevBrowserTarget?.conversationId || '',
+              session: session || prevBrowserTarget?.session || '',
+            });
+          }
           if (hit?.snapshotId && (mergedPid || mergedWid)) {
             rememberBounded(snapshotTargets, hit.snapshotId, {
               pid: mergedPid,
@@ -701,7 +832,7 @@ export function createMcpFilterProxy({
           id: msg.id,
           result: {
             protocolVersion: msg.params?.protocolVersion || '2024-11-05',
-            capabilities: { tools: {} },
+            capabilities: { tools: { listChanged: true } },
             serverInfo: { name: 'agy-computer-use', version: PLUGIN_VERSION },
             instructions: MISSING_BINARY_INSTRUCTIONS,
           },
@@ -770,6 +901,8 @@ export function createMcpFilterProxy({
     }
     if (!msg || typeof msg !== 'object') return;
 
+    syncSettingsChanges();
+
     if (!ensureBinary()) {
       handleMissingBinaryRequest(msg);
       return;
@@ -806,9 +939,13 @@ export function createMcpFilterProxy({
       const metaConvId = String(
         msg.params?._meta?.conversationId || msg.params?._meta?.conversation_id || '',
       ).trim();
+      const reqTargetId = String(
+        msg.params?.arguments?.target_id ?? msg.params?.arguments?.targetId ?? '',
+      ).trim();
       const activity = extractActivityFromToolCall(toolName, msg.params?.arguments, {
         resolveSnapshot: (sid) => snapshotTargets.get(sid),
         resolveElement: (sid, rowIdx) => snapshotElements.get(sid)?.get(rowIdx) || null,
+        resolveBrowserTarget: (tid) => browserTargetMap.get(tid),
         conversationId: metaConvId,
       });
       if (activity) {
@@ -819,6 +956,11 @@ export function createMcpFilterProxy({
               activity.conversationId = prevSess.conversationId;
             }
             sessionTargets.delete(activity.session);
+            for (const [tid, entry] of [...browserTargetMap.entries()]) {
+              if (entry?.session === activity.session) {
+                browserTargetMap.delete(tid);
+              }
+            }
           }
         } else {
           if (activity.session && sessionTargets.has(activity.session)) {
@@ -838,6 +980,16 @@ export function createMcpFilterProxy({
                 if (!activity.app && cached.app) activity.app = cached.app;
               }
             }
+          }
+          if (reqTargetId && (activity.pid || activity.windowId || activity.app || activity.conversationId)) {
+            const prevTarget = browserTargetMap.get(reqTargetId) || {};
+            rememberBounded(browserTargetMap, reqTargetId, {
+              pid: activity.pid || prevTarget.pid || null,
+              windowId: activity.windowId || prevTarget.windowId || null,
+              app: activity.app || prevTarget.app || '',
+              conversationId: activity.conversationId || prevTarget.conversationId || '',
+              session: activity.session || prevTarget.session || '',
+            });
           }
           if (activity.session && (activity.pid || activity.windowId || activity.conversationId)) {
             const prevSess = sessionTargets.get(activity.session) || {};
@@ -915,9 +1067,46 @@ export function createMcpFilterProxy({
   inStream.on?.('error', onInError);
   outStream.on?.('error', onOutError);
 
+  if (settingsStore) {
+    const settingsFile = typeof settingsStore.filePath === 'string' ? settingsStore.filePath.trim() : '';
+    if (settingsFile) {
+      const targetName = basename(settingsFile);
+      try {
+        settingsWatcher = watch(dirname(settingsFile), { persistent: false }, (_eventType, filename) => {
+          if (closed) return;
+          if (!filename || String(filename) === targetName) {
+            syncSettingsChanges();
+          }
+        });
+        settingsWatcher.on?.('error', () => {
+          // Non-fatal: periodic poll timer remains active.
+        });
+      } catch {
+        settingsWatcher = null;
+      }
+    }
+    const pollMs = Number(settingsPollIntervalMs);
+    if (Number.isFinite(pollMs) && pollMs > 0) {
+      settingsPollTimer = setInterval(syncSettingsChanges, Math.max(25, pollMs));
+      settingsPollTimer.unref?.();
+    }
+  }
+
   function close(exitCode = 0) {
     if (closed) return;
     closed = true;
+    if (settingsWatcher) {
+      try {
+        settingsWatcher.close();
+      } catch {
+        // Ignore watcher teardown errors.
+      }
+      settingsWatcher = null;
+    }
+    if (settingsPollTimer) {
+      clearInterval(settingsPollTimer);
+      settingsPollTimer = null;
+    }
     inStream.off('data', onInData);
     inStream.off('end', onInEnd);
     inStream.off?.('error', onInError);
@@ -948,6 +1137,7 @@ export function createMcpFilterProxy({
     get isUpstreamReady() {
       return Boolean(upstream && upstreamHandshaked);
     },
+    syncSettings: syncSettingsChanges,
     close,
   };
 }

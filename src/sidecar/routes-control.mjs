@@ -217,6 +217,7 @@ export function createControlRouteHandler({
       });
       discovery.invalidate();
       capture.clearCache();
+      pipManager?.refreshTargetStream?.({ pid, windowId, bounds: frame });
       onStateMutated?.('window_moved_to_display');
       sendJson(res, 200, {
         ok: true,
@@ -255,6 +256,7 @@ export function createControlRouteHandler({
       }
       discovery.invalidate();
       capture.clearCache();
+      pipManager?.refreshTargetStream?.({ pid, windowId, bounds: frame });
       onStateMutated?.('window_moved_to_main');
       sendJson(res, 200, {
         ok: true,

@@ -10,6 +10,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..', '..');
 const WATCH_EXT_RE = /\.(?:mjs|swift)$/i;
 const DISK_POLL_MS = 4_000;
+const DEFER_RECHECK_MS = 2_000;
 const STABLE_QUIET_CHECKS = 2;
 const SHUTDOWN_DEADLINE_MS = 4_000;
 
@@ -49,6 +50,127 @@ function readMtimeStamp() {
   }).join('|');
 }
 
+export function isLivePaneBusyForReload(pipManager) {
+  if (!pipManager) return false;
+  try {
+    const rec = pipManager.getRecordingStatus?.();
+    if (rec?.active || rec?.starting || rec?.stopping) return true;
+  } catch {
+    // Fail closed: defer reload rather than risk truncating an active recording.
+    return true;
+  }
+  try {
+    if (pipManager.hasActiveRuns?.()) return true;
+  } catch {
+    return true;
+  }
+  return false;
+}
+
+export function createDiskReloadWatcher({
+  readStamp = readMtimeStamp,
+  bootStamp = readStamp(),
+  getPipManager = () => null,
+  onRestart,
+  pollMs = DISK_POLL_MS,
+  deferRecheckMs = DEFER_RECHECK_MS,
+  stableQuietChecks = STABLE_QUIET_CHECKS,
+  log = console.log,
+} = {}) {
+  let stopped = false;
+  let restartTriggered = false;
+  let pendingStamp = '';
+  let stableCount = 0;
+  let watchTimer = null;
+  let deferTimer = null;
+
+  const clearDeferTimer = () => {
+    if (deferTimer) {
+      clearInterval(deferTimer);
+      deferTimer = null;
+    }
+  };
+
+  const stop = () => {
+    stopped = true;
+    if (watchTimer) {
+      clearInterval(watchTimer);
+      watchTimer = null;
+    }
+    clearDeferTimer();
+  };
+
+  const triggerRestart = (message) => {
+    if (stopped || restartTriggered) return;
+    restartTriggered = true;
+    stop();
+    log(message);
+    onRestart?.();
+  };
+
+  const scheduleDeferredRestart = () => {
+    if (stopped || restartTriggered || deferTimer) return;
+    log('[agy-computer-use/live_pane] on-disk update detected; deferring reload while recording or PiP run is active');
+    deferTimer = setInterval(() => {
+      if (stopped || restartTriggered) {
+        clearDeferTimer();
+        return;
+      }
+      const current = readStamp();
+      if (current === bootStamp) {
+        pendingStamp = '';
+        stableCount = 0;
+        clearDeferTimer();
+        return;
+      }
+      if (current !== pendingStamp) {
+        pendingStamp = current;
+        stableCount = 0;
+        clearDeferTimer();
+        return;
+      }
+      if (isLivePaneBusyForReload(getPipManager())) {
+        return;
+      }
+      triggerRestart('[agy-computer-use/live_pane] active recording/run finished; exiting cleanly for host reload');
+    }, deferRecheckMs);
+    deferTimer.unref?.();
+  };
+
+  const pollTick = () => {
+    if (stopped || restartTriggered) return;
+    const current = readStamp();
+    if (current === bootStamp) {
+      pendingStamp = '';
+      stableCount = 0;
+      clearDeferTimer();
+      return;
+    }
+    if (current !== pendingStamp) {
+      pendingStamp = current;
+      stableCount = 0;
+      clearDeferTimer();
+      return;
+    }
+    stableCount += 1;
+    if (stableCount >= stableQuietChecks) {
+      if (isLivePaneBusyForReload(getPipManager())) {
+        scheduleDeferredRestart();
+        return;
+      }
+      triggerRestart('[agy-computer-use/live_pane] detected stable on-disk update; exiting cleanly for host reload');
+    }
+  };
+
+  watchTimer = setInterval(pollTick, pollMs);
+  watchTimer.unref?.();
+
+  return {
+    stop,
+    isDeferred: () => Boolean(deferTimer),
+  };
+}
+
 function isDirectRun() {
   if (!process.argv[1]) return false;
   try {
@@ -61,14 +183,14 @@ function isDirectRun() {
 if (isDirectRun()) {
   const bootStamp = readMtimeStamp();
   let shuttingDown = false;
-  let watchTimer = null;
+  let reloadWatcher = null;
   let instance = null;
   const shutdown = (code = 0) => {
     if (shuttingDown) return;
     shuttingDown = true;
-    if (watchTimer) {
-      clearInterval(watchTimer);
-      watchTimer = null;
+    if (reloadWatcher) {
+      reloadWatcher.stop();
+      reloadWatcher = null;
     }
     if (!instance) {
       process.exit(code);
@@ -103,28 +225,12 @@ if (isDirectRun()) {
     if (!shuttingDown) instance?.startHostInjector?.();
   }, 180).unref?.();
 
-  let pendingStamp = '';
-  let stableCount = 0;
-  watchTimer = setInterval(() => {
-    if (shuttingDown) return;
-    const current = readMtimeStamp();
-    if (current === bootStamp) {
-      pendingStamp = '';
-      stableCount = 0;
-      return;
-    }
-    if (current !== pendingStamp) {
-      pendingStamp = current;
-      stableCount = 0;
-      return;
-    }
-    stableCount += 1;
-    if (stableCount >= STABLE_QUIET_CHECKS) {
-      console.log('[agy-computer-use/live_pane] detected stable on-disk update; exiting cleanly for host reload');
-      shutdown(1);
-    }
-  }, DISK_POLL_MS);
-  watchTimer.unref?.();
+  reloadWatcher = createDiskReloadWatcher({
+    bootStamp,
+    readStamp: readMtimeStamp,
+    getPipManager: () => instance?.pipManager,
+    onRestart: () => shutdown(1),
+  });
 
   process.once('SIGINT', () => shutdown(0));
   process.once('SIGTERM', () => shutdown(0));
