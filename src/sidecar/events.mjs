@@ -1,0 +1,230 @@
+// Authenticated Server-Sent Events (SSE) broadcast hub for real-time Sidecar updates (`src/sidecar/events.mjs`).
+
+export const MAX_SSE_CLIENTS = 24;
+export const SSE_HEARTBEAT_MS = 15_000;
+
+const SAFE_EVENT_RE = /^[a-z][a-z0-9_-]{0,47}$/i;
+const SENSITIVE_KEYS = new Set([
+  'token',
+  'adminToken',
+  'viewerToken',
+  'clipboard',
+  'clipboardText',
+  'clipboard_text',
+  'password',
+  'secret',
+]);
+
+function scrubSensitivePayload(value, depth = 0) {
+  if (depth > 6 || value === null || value === undefined) return value;
+  if (typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    return value.map((item) => scrubSensitivePayload(item, depth + 1));
+  }
+  const out = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (SENSITIVE_KEYS.has(k)) continue;
+    out[k] = scrubSensitivePayload(v, depth + 1);
+  }
+  return out;
+}
+
+function writeSseChunk(res, chunk) {
+  if (!res || res.writableEnded || res.destroyed) return false;
+  try {
+    res.write(chunk);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function createEventHub({
+  maxClients = MAX_SSE_CLIENTS,
+  heartbeatMs = SSE_HEARTBEAT_MS,
+  getDefaultConversationId = null,
+} = {}) {
+  const clients = new Set();
+  let heartbeatTimer = null;
+  let eventSeq = 0;
+  let closed = false;
+
+  function stopHeartbeatIfIdle() {
+    if (clients.size === 0 && heartbeatTimer) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = null;
+    }
+  }
+
+  function removeClient(client) {
+    if (!client || client.closed) return;
+    client.closed = true;
+    clients.delete(client);
+    stopHeartbeatIfIdle();
+  }
+
+  function ensureHeartbeat() {
+    if (heartbeatTimer || closed || heartbeatMs <= 0) return;
+    heartbeatTimer = setInterval(() => {
+      for (const client of [...clients]) {
+        if (!writeSseChunk(client.res, ': ping\n\n')) {
+          removeClient(client);
+          try {
+            client.res.destroy();
+          } catch {
+            // Ignore teardown errors.
+          }
+        }
+      }
+    }, heartbeatMs);
+    heartbeatTimer.unref?.();
+  }
+
+  function attach(req, res, { conversationId = '', initialPayload = null } = {}) {
+    if (closed || clients.size >= maxClients) {
+      return {
+        accepted: false,
+        status: 503,
+        code: 'TOO_MANY_STREAMS',
+        error: 'Too many active SSE streams',
+      };
+    }
+
+    const cleanConvId = String(conversationId || '').trim().slice(0, 128);
+    res.socket?.setNoDelay?.(true);
+    res.socket?.setTimeout?.(0);
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+    });
+    res.flushHeaders?.();
+
+    const client = {
+      req,
+      res,
+      conversationId: cleanConvId,
+      closed: false,
+    };
+    clients.add(client);
+
+    const onDisconnect = () => {
+      removeClient(client);
+    };
+    req.once?.('close', onDisconnect);
+    res.once?.('close', onDisconnect);
+    res.once?.('error', onDisconnect);
+
+    ensureHeartbeat();
+
+    const connectedData = scrubSensitivePayload({
+      ok: true,
+      ts: Date.now(),
+      conversationId: cleanConvId,
+      ...(initialPayload && typeof initialPayload === 'object' ? initialPayload : {}),
+    });
+    const initFrame = `retry: 2500\nid: ${++eventSeq}\nevent: connected\ndata: ${JSON.stringify(connectedData)}\n\n`;
+    if (!writeSseChunk(res, initFrame)) {
+      removeClient(client);
+      try {
+        res.destroy();
+      } catch {
+        // Ignore teardown errors.
+      }
+      return {
+        accepted: false,
+        status: 503,
+        code: 'STREAM_WRITE_FAILED',
+        error: 'Failed writing initial SSE frame',
+      };
+    }
+
+    return { accepted: true };
+  }
+
+  function broadcast(eventType, payloadOrFn = {}, { conversationId = '' } = {}) {
+    if (closed || clients.size === 0) return 0;
+    const type = String(eventType || '').trim();
+    if (!SAFE_EVENT_RE.test(type)) return 0;
+
+    const targetConvId = String(conversationId || '').trim();
+    const isDynamic = typeof payloadOrFn === 'function';
+    const defaultConvId =
+      typeof getDefaultConversationId === 'function' ? String(getDefaultConversationId() || '').trim() : '';
+
+    let staticFrame = '';
+    if (!isDynamic) {
+      const safePayload = scrubSensitivePayload(payloadOrFn ?? {});
+      staticFrame = `id: ${++eventSeq}\nevent: ${type}\ndata: ${JSON.stringify(safePayload)}\n\n`;
+    }
+
+    let delivered = 0;
+    for (const client of [...clients]) {
+      const effectiveClientConv = client.conversationId || defaultConvId;
+      if (targetConvId && effectiveClientConv && targetConvId !== effectiveClientConv) {
+        continue;
+      }
+      let frame = staticFrame;
+      if (isDynamic) {
+        let clientPayload;
+        try {
+          clientPayload = payloadOrFn({ conversationId: client.conversationId });
+        } catch {
+          continue;
+        }
+        if (clientPayload === null || clientPayload === undefined) continue;
+        const safePayload = scrubSensitivePayload(clientPayload);
+        frame = `id: ${++eventSeq}\nevent: ${type}\ndata: ${JSON.stringify(safePayload)}\n\n`;
+      }
+      if (writeSseChunk(client.res, frame)) {
+        delivered += 1;
+      } else {
+        removeClient(client);
+        try {
+          client.res.destroy();
+        } catch {
+          // Ignore teardown errors.
+        }
+      }
+    }
+    return delivered;
+  }
+
+  function closeAll() {
+    closed = true;
+    if (heartbeatTimer) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = null;
+    }
+    for (const client of [...clients]) {
+      client.closed = true;
+      clients.delete(client);
+      try {
+        if (!client.res.writableEnded && !client.res.destroyed) {
+          client.res.end();
+        }
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        client.res.destroy();
+      } catch {
+        // Ignore teardown errors.
+      }
+    }
+  }
+
+  function getClientCount() {
+    return clients.size;
+  }
+
+  return {
+    attach,
+    broadcast,
+    closeAll,
+    getClientCount,
+  };
+}

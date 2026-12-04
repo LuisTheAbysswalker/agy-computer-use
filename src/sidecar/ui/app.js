@@ -3,7 +3,42 @@
   const { createViewportController } = window.AgyCuViewport || {};
   const SHARED = window.AgyCuShared;
   const I18N = window.AgyCuI18n;
-  const t = (key, vars) => (I18N ? I18N.t(key, vars) : key);
+  const I18N_FALLBACKS = Object.freeze({
+    'aux.rec_start': 'Record 60fps MP4',
+    'aux.rec_stop': 'Stop recording',
+    'aux.rec_macos_only': '60fps MP4 recording requires macOS',
+    'aux.rec_reveal': 'Reveal in Finder',
+    'aux.rec_saved': 'Recording saved',
+    'aux.rec_fail': 'Recording failed: {err}',
+    'aux.timeline.badge_fg': 'FG',
+    'aux.timeline.badge_err': 'ERR',
+    'aux.timeline.badge_clip': 'CLIPBOARD',
+    'aux.timeline.badge_kill': 'KILL',
+    'aux.timeline.export_steps': 'Steps',
+    'aux.timeline.export_script': 'Script',
+    'aux.timeline.export_copied': 'Exported & copied ({count} steps)',
+    'aux.timeline.export_empty': 'No exportable steps yet',
+    'aux.timeline.export_fail': 'Export failed: {err}',
+    'aux.timeline.filmstrip_title': 'Filmstrip',
+    'aux.sse_live': 'Real-time SSE connected',
+    'aux.xray.toggle': 'X-Ray',
+    'aux.xray.refresh': 'Refresh X-Ray elements',
+    'aux.xray.loading': 'Scanning AX elements…',
+    'aux.xray.empty': 'No interactive AX elements detected',
+    'aux.xray.error': 'X-Ray scan failed: {err}',
+    'aux.xray.copied': 'Copied: {label}',
+    'aux.xray.hint': 'Click element to copy semantic prompt',
+  });
+  const formatTemplate = (str, vars) => {
+    if (!vars || typeof str !== 'string') return str;
+    return str.replace(/\{(\w+)\}/g, (_, k) => (vars[k] !== undefined ? String(vars[k]) : ''));
+  };
+  const t = (key, vars) => {
+    const val = I18N ? I18N.t(key, vars) : key;
+    if (val && val !== key) return val;
+    const fallback = I18N_FALLBACKS[key];
+    return fallback ? formatTemplate(fallback, vars) : key;
+  };
 
   const BOOT = window.__AGY_CU_BOOT__ || {};
   const IS_VIEWER = BOOT.mode === 'viewer';
@@ -12,13 +47,47 @@
   const TOKEN = SHARED.readAndScrubToken(BOOT);
   const apiFetch = SHARED.createApiFetch(TOKEN);
   const hudMeter = SHARED.createHudMeter();
-  const ICONS = SHARED.ICONS;
+  const ICONS = SHARED.ICONS || {};
+  const FALLBACK_ICONS = Object.freeze({
+    record: '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="8" cy="8" r="4.4"/></svg>',
+    stopRecord: '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.6"/></svg>',
+    xray: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="4.5"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2"/></svg>',
+    export: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.5v7.5M5.2 5.3L8 2.5l2.8 2.8M3 10.5v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2"/></svg>',
+    finder: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.2 4.5a1.2 1.2 0 0 1 1.2-1.2h3l1.3 1.4h4.9a1.2 1.2 0 0 1 1.2 1.2v5.8a1.2 1.2 0 0 1-1.2 1.2H3.4a1.2 1.2 0 0 1-1.2-1.2V4.5z"/></svg>',
+    refresh: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6M13.5 2.5v2.9h-2.9"/></svg>',
+  });
+  const getIcon = (name) => ICONS[name] || FALLBACK_ICONS[name] || '';
+
+  function computeContainRect(viewportW, viewportH, sourceW, sourceH) {
+    if (typeof SHARED?.computeContainRect === 'function') {
+      return SHARED.computeContainRect(viewportW, viewportH, sourceW, sourceH);
+    }
+    const vw = Number(viewportW) || 0;
+    const vh = Number(viewportH) || 0;
+    const sw = Number(sourceW) || 0;
+    const sh = Number(sourceH) || 0;
+    if (vw <= 0 || vh <= 0) return { left: 0, top: 0, width: 0, height: 0, scale: 1 };
+    if (sw <= 0 || sh <= 0) return { left: 0, top: 0, width: vw, height: vh, scale: 1 };
+    const scale = Math.min(vw / sw, vh / sh);
+    const width = sw * scale;
+    const height = sh * scale;
+    return {
+      left: (vw - width) / 2,
+      top: (vh - height) / 2,
+      width,
+      height,
+      scale,
+    };
+  }
 
   const DEFAULT_COMPACT_DIM = 680;
   const DEFAULT_EXPANDED_DIM = 1600;
   const DEFAULT_STREAM_QUALITY = 82;
   const STATE_POLL_MS = 2200;
   const STATE_POLL_ACTIVE_MS = 900;
+  const STATE_POLL_SSE_MS = 6500;
+  const SSE_RECONNECT_BASE_MS = 1000;
+  const SSE_RECONNECT_MAX_MS = 15000;
   const SESSION_REVOKE_ARM_MS = 3500;
 
   const state = {
@@ -79,11 +148,37 @@
     pipSupported: BOOT.platform === 'darwin',
     revokeArmed: false,
     revokeTimer: null,
+    sseConnected: false,
+    sseBackoffMs: SSE_RECONNECT_BASE_MS,
+    recording: {
+      active: false,
+      supported: BOOT.platform === 'darwin',
+      startedAt: 0,
+      durationMs: 0,
+      outputPath: '',
+      appName: '',
+      error: '',
+    },
+    recordingBusy: false,
+    exportBusy: false,
+    lastFilmstripSignature: '',
+    focusedActivityId: '',
+    previewFilmstripId: '',
+    xray: {
+      enabled: false,
+      loading: false,
+      error: '',
+      elements: [],
+      windowBounds: null,
+      targetKey: '',
+      reqSeq: 0,
+    },
   };
 
   const el = {
     livePill: document.getElementById('live-pill'),
     livePillText: document.getElementById('live-pill-text'),
+    sseDot: document.getElementById('sse-dot'),
     statePanel: document.getElementById('state-panel'),
     standbyCard: document.getElementById('standby-card'),
     standbyDot: document.getElementById('standby-dot'),
@@ -93,6 +188,7 @@
     previewCard: document.getElementById('preview-card'),
     btnCollapsePreview: document.getElementById('btn-collapse-preview'),
     stageWrap: document.getElementById('stage-wrap'),
+    stageHoverBar: document.getElementById('stage-hover-bar'),
     previewCanvas: document.getElementById('preview-canvas'),
     stageCursorLayer: document.getElementById('stage-cursor-layer'),
     stageEmpty: document.getElementById('stage-empty'),
@@ -108,7 +204,13 @@
     activityHead: document.getElementById('activity-head'),
     activityChevron: document.getElementById('activity-chevron'),
     activityCountBadge: document.getElementById('activity-count-badge'),
+    activityFilmstrip: document.getElementById('activity-filmstrip'),
+    filmstripPreview: document.getElementById('filmstrip-preview'),
     activityList: document.getElementById('activity-list'),
+    btnExportSteps: document.getElementById('btn-export-steps'),
+    btnExportScript: document.getElementById('btn-export-script'),
+    exportStepsLabel: document.getElementById('export-steps-label'),
+    exportScriptLabel: document.getElementById('export-script-label'),
     btnActivityClear: document.getElementById('btn-activity-clear'),
     sessionsPanel: document.getElementById('sessions-panel'),
     sessionsHead: document.getElementById('sessions-head'),
@@ -120,6 +222,9 @@
     btnPipToggle: document.getElementById('btn-pip-toggle'),
     pipToggleLabel: document.getElementById('pip-toggle-label'),
     btnPipStage: document.getElementById('btn-pip-stage'),
+    btnRecord: document.getElementById('btn-record'),
+    recIcon: document.getElementById('rec-icon'),
+    recDurationBadge: document.getElementById('rec-duration-badge'),
     btnRefresh: document.getElementById('btn-refresh'),
     btnAutoFollow: document.getElementById('btn-autofollow'),
     btnVdisp: document.getElementById('btn-vdisp'),
@@ -141,6 +246,12 @@
     lbViewport: document.getElementById('lb-viewport'),
     lbCanvas: document.getElementById('lb-canvas'),
     lbCursorLayer: document.getElementById('lb-cursor-layer'),
+    lbXrayLayer: document.getElementById('lb-xray-layer'),
+    lbXrayToggle: document.getElementById('lb-xray-toggle'),
+    lbXrayIcon: document.getElementById('lb-xray-icon'),
+    lbXrayLabel: document.getElementById('lb-xray-label'),
+    lbXrayRefresh: document.getElementById('lb-xray-refresh'),
+    lbXrayRefreshIcon: document.getElementById('lb-xray-refresh-icon'),
     lbTitle: document.getElementById('lb-title'),
     lbDims: document.getElementById('lb-dims'),
     lbLiveDot: document.getElementById('lb-live-dot'),
@@ -162,13 +273,23 @@
     lbZoomLabel: el.lbZoomLabel,
     isViewer: IS_VIEWER,
     isExpanded: () => state.expanded,
-    onRender: () => repositionActiveVirtualCursor(),
+    onRender: () => {
+      repositionActiveVirtualCursor();
+      repositionXrayOverlay();
+    },
   });
 
   let frameAbort = null;
   let frameTimer = null;
   let pollTimer = null;
   let toastTimer = null;
+  let sseSource = null;
+  let sseReconnectTimer = null;
+  let stateHintTimer = null;
+  let recDurationTimer = null;
+  let activityFocusTimer = null;
+  const xrayFlashTimers = new Set();
+  const blobRevokeTimers = new Map();
   let captureSeq = 0;
   let unloaded = false;
 
@@ -264,16 +385,246 @@
     }
   }
 
-  function showToast(msg, { isError = false } = {}) {
+  function showToast(msg, { isError = false, actionLabel = '', onAction = null, durationMs = null } = {}) {
     if (!el.toast) return;
-    el.toast.textContent = msg;
     el.toast.classList.toggle('error', Boolean(isError));
+    if (actionLabel && typeof onAction === 'function') {
+      el.toast.classList.add('has-action');
+      el.toast.innerHTML = '';
+      const span = document.createElement('span');
+      span.className = 'toast-msg';
+      span.textContent = msg;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'toast-action-btn';
+      btn.textContent = actionLabel;
+      btn.addEventListener('click', async (ev) => {
+        ev.stopPropagation();
+        if (btn.disabled) return;
+        btn.disabled = true;
+        try {
+          await onAction(btn);
+        } finally {
+          btn.disabled = false;
+        }
+      });
+      el.toast.append(span, btn);
+    } else {
+      el.toast.classList.remove('has-action');
+      el.toast.textContent = msg;
+    }
     el.toast.classList.remove('hidden');
     clearTimeout(toastTimer);
+    const timeoutMs =
+      Number.isFinite(Number(durationMs)) && Number(durationMs) > 0
+        ? Number(durationMs)
+        : actionLabel && typeof onAction === 'function'
+          ? 6500
+          : isError
+            ? 3200
+            : 2400;
     toastTimer = setTimeout(() => {
+      toastTimer = null;
       el.toast.classList.add('hidden');
-      el.toast.classList.remove('error');
-    }, isError ? 3200 : 2400);
+      el.toast.classList.remove('error', 'has-action');
+    }, timeoutMs);
+  }
+
+  async function copyTextToClipboard(text) {
+    if (!text || typeof navigator?.clipboard?.writeText !== 'function') return false;
+    try {
+      await navigator.clipboard.writeText(String(text));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function formatDurationMMSS(ms) {
+    const totalSec = Math.max(0, Math.floor(Number(ms || 0) / 1000));
+    const min = Math.floor(totalSec / 60);
+    const sec = totalSec % 60;
+    return `${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
+  }
+
+  function applyRecordingState(rec) {
+    if (!rec || typeof rec !== 'object') return;
+    if (typeof rec.supported === 'boolean') {
+      state.recording.supported = rec.supported;
+    }
+    if (typeof rec.active === 'boolean') {
+      state.recording.active = rec.active;
+    }
+    if (rec.startedAt !== undefined && rec.startedAt !== null) {
+      state.recording.startedAt = Number(rec.startedAt) || 0;
+    }
+    if (rec.durationMs !== undefined && rec.durationMs !== null) {
+      state.recording.durationMs = Math.max(0, Number(rec.durationMs) || 0);
+    }
+    if (typeof rec.outputPath === 'string') {
+      state.recording.outputPath = rec.outputPath;
+    }
+    if (typeof rec.appName === 'string') {
+      state.recording.appName = rec.appName;
+    }
+    if (rec.error !== undefined) {
+      state.recording.error = rec.error ? String(rec.error) : '';
+    }
+  }
+
+  function stopRecDurationTimer() {
+    clearInterval(recDurationTimer);
+    recDurationTimer = null;
+  }
+
+  function updateRecDurationBadge() {
+    if (!el.recDurationBadge) return;
+    if (!state.recording.active) {
+      el.recDurationBadge.classList.add('hidden');
+      return;
+    }
+    const elapsedMs =
+      state.recording.startedAt > 0
+        ? Math.max(0, Date.now() - state.recording.startedAt)
+        : state.recording.durationMs;
+    el.recDurationBadge.textContent = formatDurationMMSS(elapsedMs);
+    el.recDurationBadge.classList.remove('hidden');
+  }
+
+  function syncRecordingUI() {
+    if (IS_VIEWER || !el.btnRecord) return;
+    const supported = state.recording.supported !== false;
+    const active = supported && Boolean(state.recording.active);
+    const busy = Boolean(state.recordingBusy);
+
+    el.btnRecord.disabled = !supported || busy;
+    el.btnRecord.classList.toggle('is-disabled', !supported);
+    el.btnRecord.classList.toggle('is-busy', busy);
+    el.btnRecord.classList.toggle('is-recording', active);
+    el.btnRecord.setAttribute('aria-disabled', !supported || busy ? 'true' : 'false');
+    el.btnRecord.setAttribute('aria-pressed', active ? 'true' : 'false');
+
+    const tip = !supported
+      ? t('aux.rec_macos_only')
+      : active
+        ? t('aux.rec_stop')
+        : t('aux.rec_start');
+    el.btnRecord.title = tip;
+    el.btnRecord.setAttribute('aria-label', tip);
+
+    if (el.recIcon) {
+      el.recIcon.innerHTML = active ? getIcon('stopRecord') : getIcon('record');
+    }
+    if (el.stageHoverBar) {
+      el.stageHoverBar.classList.toggle('is-recording', active);
+    }
+    if (el.stageWrap) {
+      el.stageWrap.classList.toggle('is-recording', active);
+    }
+
+    updateRecDurationBadge();
+    if (active && !unloaded) {
+      if (!recDurationTimer) {
+        recDurationTimer = setInterval(updateRecDurationBadge, 1000);
+      }
+    } else {
+      stopRecDurationTimer();
+    }
+  }
+
+  async function revealRecordingInFinder(outputPath) {
+    if (IS_VIEWER || !outputPath) return;
+    try {
+      const res = await apiFetch('/api/recording/reveal', {
+        method: 'POST',
+        body: JSON.stringify({ path: outputPath }),
+      });
+      let data = null;
+      try {
+        data = await res.json();
+      } catch {
+        data = null;
+      }
+      if (!res.ok || !data || data.ok === false) {
+        throw new Error(data?.error || `HTTP ${res.status}`);
+      }
+      clearTimeout(toastTimer);
+      toastTimer = null;
+      el.toast?.classList.add('hidden');
+      el.toast?.classList.remove('error', 'has-action');
+    } catch (err) {
+      showToast(t('aux.rec_fail', { err: err?.message || 'failed' }), { isError: true });
+    }
+  }
+
+  async function toggleRecording() {
+    if (IS_VIEWER || state.recordingBusy) return;
+    if (state.recording.supported === false) {
+      showToast(t('aux.rec_macos_only'), { isError: true });
+      return;
+    }
+    const starting = !state.recording.active;
+    let startWin = null;
+    if (starting) {
+      startWin = getSelectedWindow() || (state.agentTarget?.pid ? state.agentTarget : null);
+      if (!startWin?.pid) {
+        showToast(t('aux.stage_no_window'), { isError: true });
+        return;
+      }
+    }
+    state.recordingBusy = true;
+    syncRecordingUI();
+    try {
+      if (starting) {
+        const payload = { pid: startWin.pid };
+        if (startWin.windowId) payload.windowId = startWin.windowId;
+        if (startWin.appName) payload.appName = startWin.appName;
+        const res = await apiFetch('/api/recording/start', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        let data = null;
+        try {
+          data = await res.json();
+        } catch {
+          data = null;
+        }
+        if (!res.ok || !data || data.ok === false) {
+          throw new Error(data?.error || `HTTP ${res.status}`);
+        }
+        applyRecordingState(data.recording || { active: true, startedAt: Date.now() });
+      } else {
+        const res = await apiFetch('/api/recording/stop', {
+          method: 'POST',
+          body: '{}',
+        });
+        let data = null;
+        try {
+          data = await res.json();
+        } catch {
+          data = null;
+        }
+        if (!res.ok || !data || data.ok === false) {
+          throw new Error(data?.error || `HTTP ${res.status}`);
+        }
+        const rec = data.recording || { active: false };
+        applyRecordingState({ ...rec, active: false });
+        const outputPath = rec.outputPath || state.recording.outputPath || '';
+        if (outputPath) {
+          showToast(t('aux.rec_saved'), {
+            actionLabel: t('aux.rec_reveal'),
+            onAction: () => revealRecordingInFinder(outputPath),
+          });
+        } else {
+          showToast(t('aux.rec_saved'));
+        }
+      }
+    } catch (err) {
+      showToast(t('aux.rec_fail', { err: err?.message || 'failed' }), { isError: true });
+    } finally {
+      state.recordingBusy = false;
+      syncRecordingUI();
+    }
   }
 
   function setPill(mode, text) {
@@ -448,6 +799,7 @@
     if (targetChanged) {
       state.frameSize = null;
       hideAllVirtualCursors({ resetSeq: true });
+      clearXrayOverlay({ disable: true });
     }
     renderWindowList();
     syncControlsUI();
@@ -513,6 +865,312 @@
     }
   }
 
+  function buildThumbnailUrl(thumbnailId) {
+    const qs = new URLSearchParams();
+    qs.set('id', String(thumbnailId));
+    if (TOKEN) qs.set('token', TOKEN);
+    return `/api/activity/thumbnail?${qs.toString()}`;
+  }
+
+  function syncExportButtonsUI() {
+    if (IS_VIEWER) return;
+    const busy = Boolean(state.exportBusy);
+    if (el.exportStepsLabel) el.exportStepsLabel.textContent = t('aux.timeline.export_steps');
+    if (el.exportScriptLabel) el.exportScriptLabel.textContent = t('aux.timeline.export_script');
+    if (el.btnExportSteps) {
+      el.btnExportSteps.disabled = busy;
+      el.btnExportSteps.title = t('aux.timeline.export_steps');
+      el.btnExportSteps.setAttribute('aria-busy', busy ? 'true' : 'false');
+    }
+    if (el.btnExportScript) {
+      el.btnExportScript.disabled = busy;
+      el.btnExportScript.title = t('aux.timeline.export_script');
+      el.btnExportScript.setAttribute('aria-busy', busy ? 'true' : 'false');
+    }
+  }
+
+  async function exportActivity(format) {
+    if (IS_VIEWER || state.exportBusy) return;
+    const fmt = format === 'run_script' ? 'run_script' : 'run_steps';
+    state.exportBusy = true;
+    syncExportButtonsUI();
+    try {
+      const qs = new URLSearchParams();
+      qs.set('format', fmt);
+      if (FRAME_CONVERSATION_ID) qs.set('conversationId', FRAME_CONVERSATION_ID);
+      const res = await apiFetch(`/api/activity/export?${qs.toString()}`);
+      let data = null;
+      try {
+        data = await res.json();
+      } catch {
+        data = null;
+      }
+      if (!res.ok || !data || data.ok === false) {
+        throw new Error(data?.error || `HTTP ${res.status}`);
+      }
+      const stepCount = Number(data.stepCount || 0);
+      const content = typeof data.content === 'string' ? data.content : '';
+      if (stepCount <= 0 || !content) {
+        showToast(t('aux.timeline.export_empty'));
+        return;
+      }
+      const copied = await copyTextToClipboard(content);
+      if (copied) {
+        showToast(t('aux.timeline.export_copied', { count: stepCount }));
+        return;
+      }
+      if (typeof Blob === 'function' && typeof URL?.createObjectURL === 'function') {
+        const mime = fmt === 'run_steps' ? 'application/json' : 'text/javascript';
+        const fallbackName = fmt === 'run_steps' ? 'agy-steps.json' : 'agy-script.js';
+        const filename = data.filename || fallbackName;
+        triggerBlobDownload(new Blob([content], { type: mime }), filename);
+        const dlMsg =
+          I18N?.lang === 'zh-CN'
+            ? `已下载脱敏脚本 ${filename}（${stepCount} 步）`
+            : `Downloaded ${filename} (${stepCount} steps)`;
+        showToast(dlMsg);
+        return;
+      }
+      showToast(t('aux.timeline.export_fail', { err: t('toast.copy_failed') }), { isError: true });
+    } catch (err) {
+      showToast(t('aux.timeline.export_fail', { err: err?.message || 'failed' }), { isError: true });
+    } finally {
+      state.exportBusy = false;
+      syncExportButtonsUI();
+    }
+  }
+
+  function focusActivityRow(activityId) {
+    if (!activityId || !el.activityList) return;
+    state.focusedActivityId = String(activityId);
+    const rows = el.activityList.querySelectorAll('.activity-row');
+    let matched = null;
+    for (const row of rows) {
+      const isMatch = row.dataset.activityId === state.focusedActivityId;
+      row.classList.toggle('focused', isMatch);
+      if (isMatch) matched = row;
+    }
+    matched?.scrollIntoView?.({ block: 'nearest' });
+    clearTimeout(activityFocusTimer);
+    activityFocusTimer = setTimeout(() => {
+      activityFocusTimer = null;
+      state.focusedActivityId = '';
+      el.activityList?.querySelectorAll('.activity-row.focused').forEach((r) => r.classList.remove('focused'));
+    }, 2400);
+  }
+
+  function renderFilmstripPreview() {
+    if (!el.filmstripPreview) return;
+    const previewId = state.previewFilmstripId;
+    if (!state.activityOpen || !previewId) {
+      el.filmstripPreview.classList.add('hidden');
+      el.filmstripPreview.innerHTML = '';
+      return;
+    }
+    const item = (state.recentActivity || []).find((x) => x.thumbnailId === previewId);
+    if (!item) {
+      state.previewFilmstripId = '';
+      el.filmstripPreview.classList.add('hidden');
+      el.filmstripPreview.innerHTML = '';
+      return;
+    }
+    const langKey = I18N?.lang || 'zh-CN';
+    el.filmstripPreview.classList.remove('hidden');
+    el.filmstripPreview.innerHTML = '';
+
+    const img = document.createElement('img');
+    img.className = 'filmstrip-preview-img';
+    img.src = buildThumbnailUrl(item.thumbnailId);
+    img.alt = item.tool || 'Snapshot';
+
+    const info = document.createElement('div');
+    info.className = 'filmstrip-preview-info';
+    const title = document.createElement('div');
+    title.className = 'filmstrip-preview-title';
+    title.textContent = I18N
+      ? I18N.formatActionLabel(item.tool, item.app, item.ended)
+      : `${item.tool || ''}${item.app ? ` · ${item.app}` : ''}`;
+    const meta = document.createElement('div');
+    meta.className = 'filmstrip-preview-meta';
+    const dur = item.durationMs !== null && item.durationMs !== undefined ? `${item.durationMs}ms · ` : '';
+    meta.textContent = `${dur}${SHARED.formatRelativeTime(item.ts, langKey)}`;
+    info.append(title, meta);
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'filmstrip-preview-close';
+    closeBtn.setAttribute('aria-label', t('common.close'));
+    closeBtn.innerHTML = ICONS.close || '✕';
+    closeBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      state.previewFilmstripId = '';
+      state.lastFilmstripSignature = '';
+      renderActivityFilmstrip();
+    });
+
+    el.filmstripPreview.append(img, info, closeBtn);
+  }
+
+  function renderActivityFilmstrip() {
+    if (IS_VIEWER || !el.activityFilmstrip) return;
+    const items = (state.recentActivity || []).filter((x) => Boolean(x?.thumbnailId));
+    const show = state.activityOpen && items.length > 0;
+    el.activityFilmstrip.classList.toggle('hidden', !show);
+    if (!show) {
+      if (state.previewFilmstripId) {
+        state.previewFilmstripId = '';
+      }
+      if (items.length === 0) {
+        el.activityFilmstrip.innerHTML = '';
+        state.lastFilmstripSignature = '';
+      }
+      renderFilmstripPreview();
+      return;
+    }
+    const langKey = I18N?.lang || 'zh-CN';
+    const sig = `${langKey}|${state.previewFilmstripId}|${items.map((x) => `${x.id}:${x.thumbnailId}`).join('|')}`;
+    if (sig === state.lastFilmstripSignature) {
+      return;
+    }
+    state.lastFilmstripSignature = sig;
+
+    el.activityFilmstrip.innerHTML = '';
+    el.activityFilmstrip.setAttribute('aria-label', t('aux.timeline.filmstrip_title'));
+    for (const item of items) {
+      const tile = document.createElement('button');
+      tile.type = 'button';
+      tile.className = `filmstrip-item${state.previewFilmstripId === item.thumbnailId ? ' active' : ''}`;
+      tile.setAttribute('role', 'listitem');
+      tile.dataset.thumbnailId = String(item.thumbnailId);
+      tile.dataset.activityId = String(item.id || '');
+      const labelText = item.app ? `${item.tool} · ${item.app}` : String(item.tool || '');
+      tile.title = labelText;
+
+      const img = document.createElement('img');
+      img.className = 'filmstrip-thumb';
+      img.setAttribute('loading', 'lazy');
+      img.src = buildThumbnailUrl(item.thumbnailId);
+      img.alt = labelText;
+
+      const lbl = document.createElement('span');
+      lbl.className = 'filmstrip-label';
+      lbl.textContent = item.tool || '';
+
+      tile.append(img, lbl);
+      tile.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        focusActivityRow(item.id);
+        state.previewFilmstripId = state.previewFilmstripId === item.thumbnailId ? '' : item.thumbnailId;
+        state.lastFilmstripSignature = '';
+        renderActivityFilmstrip();
+        if (item.pid && item.windowId) {
+          selectWindowForInlinePreview({ pid: item.pid, windowId: item.windowId });
+        }
+      });
+      el.activityFilmstrip.append(tile);
+    }
+    renderFilmstripPreview();
+  }
+
+  function buildActivityBadges(badgesEl, item) {
+    badgesEl.innerHTML = '';
+    if (item.isError) {
+      const b = document.createElement('span');
+      b.className = 'activity-badge badge-err';
+      const base = t('aux.timeline.badge_err');
+      b.textContent = item.errorCode ? `${base} ${item.errorCode}` : base;
+      badgesEl.append(b);
+    }
+    if (item.foreground || item.tool === 'bring_to_front') {
+      const b = document.createElement('span');
+      b.className = 'activity-badge badge-fg';
+      b.textContent = t('aux.timeline.badge_fg');
+      badgesEl.append(b);
+    }
+    if (item.tool === 'clipboard_read' || item.tool === 'clipboard_write') {
+      const b = document.createElement('span');
+      b.className = 'activity-badge badge-clip';
+      b.textContent = t('aux.timeline.badge_clip');
+      badgesEl.append(b);
+    }
+    if (item.tool === 'kill_app') {
+      const b = document.createElement('span');
+      b.className = 'activity-badge badge-kill';
+      b.textContent = t('aux.timeline.badge_kill');
+      badgesEl.append(b);
+    }
+  }
+
+  function updateActivityRowInPlace(row, item, langKey) {
+    const canJump = Boolean(item.pid && item.windowId);
+    row.classList.toggle('clickable', canJump);
+    row.classList.toggle('is-error', Boolean(item.isError));
+    row.classList.toggle('focused', Boolean(state.focusedActivityId && String(item.id || '') === state.focusedActivityId));
+    row._activityTarget = canJump ? { pid: item.pid, windowId: item.windowId } : null;
+
+    const dot = row.querySelector('.activity-dot');
+    if (dot) {
+      dot.className = `activity-dot${item.isError ? ' error' : item.phase === 'start' ? ' running' : item.ended ? ' done' : ''}`;
+    }
+    const lbl = row.querySelector('.activity-label');
+    if (lbl) {
+      lbl.textContent = I18N
+        ? I18N.formatActionLabel(item.tool, item.app, item.ended)
+        : `${item.tool}${item.app ? ` · ${item.app}` : ''}`;
+    }
+    const badgesEl = row.querySelector('.activity-badges');
+    if (badgesEl) {
+      const badgeSig = `${langKey}|${item.isError ? 1 : 0}|${item.errorCode || ''}|${item.foreground ? 1 : 0}|${item.tool || ''}`;
+      if (badgesEl.dataset.badgeSig !== badgeSig) {
+        badgesEl.dataset.badgeSig = badgeSig;
+        buildActivityBadges(badgesEl, item);
+      }
+    }
+    const meta = row.querySelector('.activity-meta');
+    if (meta) {
+      meta.dataset.ts = String(item.ts || Date.now());
+      const hasDur = item.durationMs !== null && item.durationMs !== undefined;
+      if (hasDur) meta.dataset.dur = String(item.durationMs);
+      else delete meta.dataset.dur;
+      const dur = hasDur ? `${item.durationMs}ms · ` : '';
+      meta.textContent = `${dur}${SHARED.formatRelativeTime(item.ts, langKey)}`;
+    }
+  }
+
+  function createActivityRow(item, langKey) {
+    const row = document.createElement('div');
+    row.className = 'activity-row';
+    row.setAttribute('role', 'listitem');
+    row.dataset.activityId = String(item.id || '');
+
+    const left = document.createElement('div');
+    left.className = 'activity-row-main';
+
+    const dot = document.createElement('span');
+    dot.className = 'activity-dot';
+
+    const lbl = document.createElement('span');
+    lbl.className = 'activity-label';
+
+    const badgesEl = document.createElement('span');
+    badgesEl.className = 'activity-badges';
+
+    left.append(dot, lbl, badgesEl);
+
+    const meta = document.createElement('span');
+    meta.className = 'activity-meta';
+
+    row.append(left, meta);
+    row.addEventListener('click', () => {
+      if (row._activityTarget) {
+        selectWindowForInlinePreview(row._activityTarget);
+      }
+    });
+
+    updateActivityRowInPlace(row, item, langKey);
+    return row;
+  }
+
   function renderActivityTimeline() {
     if (!el.activityPanel || !el.activityList) return;
     const items = state.recentActivity || [];
@@ -526,58 +1184,70 @@
     if (el.activityHead) {
       el.activityHead.setAttribute('aria-expanded', state.activityOpen ? 'true' : 'false');
     }
+    syncExportButtonsUI();
     el.activityList.classList.toggle('hidden', !state.activityOpen);
-    if (!state.activityOpen || items.length === 0) return;
-
-    const langKey = I18N?.lang || 'zh-CN';
-    const sig = `${langKey}|${items.map((x) => `${x.id}:${x.phase}:${x.durationMs ?? ''}`).join('|')}`;
-    if (sig === state.lastActivitySignature) {
-      // Keep relative timestamps fresh in place without rebuilding the DOM.
-      el.activityList.querySelectorAll('.activity-meta[data-ts]').forEach((node) => {
-        const dur = node.dataset.dur ? `${node.dataset.dur}ms · ` : '';
-        node.textContent = `${dur}${SHARED.formatRelativeTime(Number(node.dataset.ts), langKey)}`;
-      });
+    renderActivityFilmstrip();
+    if (items.length === 0) {
+      el.activityList.innerHTML = '';
+      state.lastActivitySignature = '';
       return;
     }
-    state.lastActivitySignature = sig;
+    if (!state.activityOpen) return;
 
-    el.activityList.innerHTML = '';
-    for (const item of items) {
-      const row = document.createElement('div');
-      const canJump = Boolean(item.pid && item.windowId);
-      row.className = `activity-row${canJump ? ' clickable' : ''}`;
-      row.setAttribute('role', 'listitem');
+    const langKey = I18N?.lang || 'zh-CN';
+    const existingRows = [...el.activityList.querySelectorAll('.activity-row')];
+    const existingIds = existingRows.map((r) => r.dataset.activityId || '');
+    const nextIds = items.map((x, idx) => String(x.id ?? `row-${idx}`));
 
-      const left = document.createElement('div');
-      left.className = 'activity-row-main';
-
-      const dot = document.createElement('span');
-      dot.className = `activity-dot${item.phase === 'start' ? ' running' : item.ended ? ' done' : ''}`;
-
-      const lbl = document.createElement('span');
-      lbl.className = 'activity-label';
-      lbl.textContent = I18N
-        ? I18N.formatActionLabel(item.tool, item.app, item.ended)
-        : `${item.tool}${item.app ? ` · ${item.app}` : ''}`;
-
-      left.append(dot, lbl);
-
-      const meta = document.createElement('span');
-      meta.className = 'activity-meta';
-      meta.dataset.ts = String(item.ts || Date.now());
-      const hasDur = item.durationMs !== null && item.durationMs !== undefined;
-      if (hasDur) meta.dataset.dur = String(item.durationMs);
-      const dur = hasDur ? `${item.durationMs}ms · ` : '';
-      meta.textContent = `${dur}${SHARED.formatRelativeTime(item.ts, langKey)}`;
-
-      row.append(left, meta);
-      if (canJump) {
-        row.addEventListener('click', () => {
-          selectWindowForInlinePreview({ pid: item.pid, windowId: item.windowId });
-        });
+    // Fast path: exact same row order -> update every row strictly in-place so DOM nodes & clicks never clobber!
+    const sameOrder =
+      existingRows.length === items.length && existingIds.every((id, idx) => id === nextIds[idx]);
+    if (sameOrder) {
+      for (let i = 0; i < items.length; i += 1) {
+        updateActivityRowInPlace(existingRows[i], items[i], langKey);
       }
-      el.activityList.append(row);
+      return;
     }
+
+    // Reconcile by ID so existing rows preserve their DOM identity across SSE/polling insertions.
+    const rowById = new Map();
+    for (const row of existingRows) {
+      if (row.dataset.activityId) rowById.set(row.dataset.activityId, row);
+    }
+    const nextIdSet = new Set(nextIds);
+    for (const row of existingRows) {
+      if (!nextIdSet.has(row.dataset.activityId || '')) {
+        row.remove();
+      }
+    }
+
+    const orderedNodes = items.map((item, idx) => {
+      const id = nextIds[idx];
+      const existing = rowById.get(id);
+      if (existing) {
+        updateActivityRowInPlace(existing, item, langKey);
+        return existing;
+      }
+      const created = createActivityRow({ ...item, id }, langKey);
+      return created;
+    });
+
+    if (typeof el.activityList.insertBefore === 'function') {
+      for (let i = 0; i < orderedNodes.length; i += 1) {
+        const node = orderedNodes[i];
+        const currentAtIdx = el.activityList.children[i] || null;
+        if (currentAtIdx !== node) {
+          el.activityList.insertBefore(node, currentAtIdx);
+        }
+      }
+    } else {
+      // Fallback for minimal fake DOMs without insertBefore: rebuild child array reusing existing row instances.
+      el.activityList.children.length = 0;
+      for (const node of orderedNodes) {
+        el.activityList.append(node);
+      }
+    }
+    state.lastActivitySignature = `${langKey}|${nextIds.join('|')}`;
   }
 
   function isImplicitSession(sessionObj) {
@@ -1133,6 +1803,295 @@
     if (el.pauseIcon) {
       el.pauseIcon.innerHTML = state.paused ? ICONS.play : ICONS.pause;
     }
+
+    syncRecordingUI();
+    syncXrayUI();
+    syncSseIndicator();
+  }
+
+  function escapePromptValue(str) {
+    return String(str || '')
+      .replace(/\\/g, '\\\\')
+      .replace(/"/g, '\\"')
+      .replace(/[\r\n\t]+/g, ' ')
+      .trim();
+  }
+
+  function getXraySourceSize() {
+    if (state.frameSize && state.frameSize.width > 16 && state.frameSize.height > 16) {
+      return state.frameSize;
+    }
+    if (state.xray.windowBounds && state.xray.windowBounds.width > 16 && state.xray.windowBounds.height > 16) {
+      return { width: state.xray.windowBounds.width, height: state.xray.windowBounds.height };
+    }
+    return getVirtualCursorSourceSize();
+  }
+
+  function clearXrayFlashTimers() {
+    for (const tid of xrayFlashTimers) {
+      clearTimeout(tid);
+    }
+    xrayFlashTimers.clear();
+  }
+
+  function syncXrayUI() {
+    if (IS_VIEWER) return;
+    const enabled = Boolean(state.xray.enabled && state.expanded);
+    const loading = Boolean(state.xray.loading);
+    if (el.lbXrayIcon) el.lbXrayIcon.innerHTML = getIcon('xray');
+    if (el.lbXrayRefreshIcon) el.lbXrayRefreshIcon.innerHTML = getIcon('refresh');
+    if (el.lbXrayLabel) el.lbXrayLabel.textContent = t('aux.xray.toggle');
+    if (el.lbXrayToggle) {
+      el.lbXrayToggle.classList.toggle('active', enabled);
+      el.lbXrayToggle.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+      el.lbXrayToggle.title = t('aux.xray.toggle');
+    }
+    if (el.lbXrayRefresh) {
+      el.lbXrayRefresh.classList.toggle('hidden', !enabled);
+      el.lbXrayRefresh.disabled = loading;
+      el.lbXrayRefresh.title = t('aux.xray.refresh');
+      el.lbXrayRefresh.setAttribute('aria-label', t('aux.xray.refresh'));
+    }
+    if (el.lbXrayLayer) {
+      el.lbXrayLayer.classList.toggle('hidden', !enabled);
+      el.lbXrayLayer.setAttribute('aria-hidden', enabled ? 'false' : 'true');
+    }
+  }
+
+  function clearXrayOverlay({ disable = true } = {}) {
+    state.xray.reqSeq += 1;
+    clearXrayFlashTimers();
+    if (disable) {
+      state.xray.enabled = false;
+    }
+    state.xray.loading = false;
+    state.xray.error = '';
+    state.xray.elements = [];
+    state.xray.windowBounds = null;
+    state.xray.targetKey = '';
+    if (el.lbXrayLayer) {
+      el.lbXrayLayer.innerHTML = '';
+      el.lbXrayLayer.classList.add('hidden');
+      el.lbXrayLayer.setAttribute('aria-hidden', 'true');
+    }
+    syncXrayUI();
+  }
+
+  function repositionXrayOverlay() {
+    if (IS_VIEWER || !state.xray.enabled || !state.expanded || !el.lbXrayLayer || !el.lbViewport) return;
+    const rect = el.lbViewport.getBoundingClientRect?.();
+    if (!rect || !Number.isFinite(rect.width) || !Number.isFinite(rect.height) || rect.width < 4 || rect.height < 4) {
+      return;
+    }
+    const src = getXraySourceSize();
+    const contain = computeContainRect(rect.width, rect.height, src?.width || 0, src?.height || 0);
+    const tf =
+      typeof viewport.getTransform === 'function'
+        ? viewport.getTransform()
+        : { zoom: 1, panX: 0, panY: 0 };
+    const zoomRaw = Number(tf?.zoom);
+    const zoom = Number.isFinite(zoomRaw) && zoomRaw > 0 ? zoomRaw : 1;
+    const panX = Number.isFinite(Number(tf?.panX)) ? Number(tf.panX) : 0;
+    const panY = Number.isFinite(Number(tf?.panY)) ? Number(tf.panY) : 0;
+
+    const drawW = contain.width * zoom;
+    const drawH = contain.height * zoom;
+    const originX = (rect.width - drawW) / 2 + panX;
+    const originY = (rect.height - drawH) / 2 + panY;
+
+    const boxes = el.lbXrayLayer.querySelectorAll('.xray-box');
+    for (const box of boxes) {
+      const item = box._xrayItem;
+      if (!item) continue;
+      const rx = Math.max(0, Math.min(1, Number(item.rx) || 0));
+      const ry = Math.max(0, Math.min(1, Number(item.ry) || 0));
+      const rw = Math.max(0, Math.min(1 - rx, Number(item.rw) || 0));
+      const rh = Math.max(0, Math.min(1 - ry, Number(item.rh) || 0));
+      const left = Math.round((originX + rx * drawW) * 10) / 10;
+      const top = Math.round((originY + ry * drawH) * 10) / 10;
+      const width = Math.max(4, Math.round(rw * drawW * 10) / 10);
+      const height = Math.max(4, Math.round(rh * drawH * 10) / 10);
+      box.style.left = `${left}px`;
+      box.style.top = `${top}px`;
+      box.style.width = `${width}px`;
+      box.style.height = `${height}px`;
+      box._xrayRect = { left, top, width, height };
+    }
+  }
+
+  function renderXrayBoxes() {
+    if (IS_VIEWER || !el.lbXrayLayer) return;
+    clearXrayFlashTimers();
+    el.lbXrayLayer.innerHTML = '';
+    syncXrayUI();
+    if (!state.xray.enabled || !state.expanded) return;
+
+    const statusBadge = document.createElement('div');
+    statusBadge.className = 'xray-status';
+
+    if (state.xray.loading) {
+      statusBadge.textContent = t('aux.xray.loading');
+      el.lbXrayLayer.append(statusBadge);
+      return;
+    }
+
+    if (state.xray.error) {
+      statusBadge.classList.add('error');
+      statusBadge.textContent = t('aux.xray.error', { err: state.xray.error });
+      el.lbXrayLayer.append(statusBadge);
+      return;
+    }
+
+    const rawElements = Array.isArray(state.xray.elements) ? state.xray.elements : [];
+    const valid = rawElements.filter(
+      (item) =>
+        item &&
+        typeof item === 'object' &&
+        Number.isFinite(Number(item.rx)) &&
+        Number.isFinite(Number(item.ry)) &&
+        Number.isFinite(Number(item.rw)) &&
+        Number.isFinite(Number(item.rh)) &&
+        Number(item.rw) > 0 &&
+        Number(item.rh) > 0,
+    );
+    const nonRoot = valid.filter((item) => item.role !== 'AXWindow');
+    const filtered = nonRoot.length > 0 ? nonRoot : valid;
+
+    if (filtered.length === 0) {
+      statusBadge.textContent = t('aux.xray.empty');
+      el.lbXrayLayer.append(statusBadge);
+      return;
+    }
+
+    // Sort largest area first so smallest interactive controls are appended last with highest z-index on top.
+    const sorted = [...filtered].sort((a, b) => Number(b.rw) * Number(b.rh) - Number(a.rw) * Number(a.rh));
+
+    const tooltip = document.createElement('div');
+    tooltip.className = 'xray-tooltip hidden';
+    tooltip.setAttribute('role', 'tooltip');
+
+    const pid = Number(state.selected?.pid || 0);
+    const wid = Number(state.selected?.windowId || 0);
+
+    const showTooltipForBox = (box, text) => {
+      tooltip.textContent = text;
+      tooltip.classList.remove('hidden');
+      const vRect = el.lbViewport?.getBoundingClientRect?.() || { width: 400, height: 300 };
+      const bRect = box._xrayRect || { left: 12, top: 36, width: 20, height: 20 };
+      const tipLeft = Math.max(8, Math.min(Math.max(8, vRect.width - 180), bRect.left));
+      const tipTop = bRect.top > 30 ? bRect.top - 26 : bRect.top + bRect.height + 6;
+      tooltip.style.left = `${Math.round(tipLeft)}px`;
+      tooltip.style.top = `${Math.round(Math.max(6, Math.min(Math.max(6, vRect.height - 28), tipTop)))}px`;
+    };
+    const hideTooltip = () => {
+      tooltip.classList.add('hidden');
+    };
+
+    sorted.forEach((item, idx) => {
+      const role = String(item.role || 'AXElement');
+      const rawName = String(item.name || item.label || item.title || item.description || '').trim();
+      const label = rawName ? `${role} · ${rawName}` : role;
+      const safeName = escapePromptValue(rawName);
+      const promptText = `Click ${role} "${safeName}" (pid=${pid}, window_id=${wid}, role="${role}", name="${safeName}")`;
+
+      const box = document.createElement('button');
+      box.type = 'button';
+      box.className = 'xray-box';
+      box.style.zIndex = String(10 + idx);
+      box.dataset.role = role;
+      box.dataset.name = rawName;
+      box.setAttribute('aria-label', label);
+      box._xrayItem = item;
+
+      box.addEventListener('pointerdown', (ev) => {
+        ev.stopPropagation();
+      });
+      box.addEventListener('dblclick', (ev) => {
+        ev.stopPropagation();
+      });
+      box.addEventListener('mouseenter', () => showTooltipForBox(box, label));
+      box.addEventListener('focus', () => showTooltipForBox(box, label));
+      box.addEventListener('mouseleave', hideTooltip);
+      box.addEventListener('blur', hideTooltip);
+      box.addEventListener('click', async (ev) => {
+        ev.stopPropagation();
+        const copied = await copyTextToClipboard(promptText);
+        if (!copied) {
+          showToast(t('toast.copy_failed'), { isError: true });
+          return;
+        }
+        box.classList.add('copied');
+        const tid = setTimeout(() => {
+          xrayFlashTimers.delete(tid);
+          box.classList.remove('copied');
+        }, 700);
+        xrayFlashTimers.add(tid);
+        showToast(t('aux.xray.copied', { label }));
+      });
+
+      el.lbXrayLayer.append(box);
+    });
+
+    statusBadge.textContent = `${t('aux.xray.hint')} (${sorted.length})`;
+    el.lbXrayLayer.append(statusBadge, tooltip);
+    repositionXrayOverlay();
+  }
+
+  async function fetchXrayElements({ force = false } = {}) {
+    if (IS_VIEWER || !state.xray.enabled || !state.expanded) return;
+    if (!state.selected?.pid || !state.selected?.windowId) {
+      state.xray.loading = false;
+      state.xray.elements = [];
+      state.xray.error = '';
+      renderXrayBoxes();
+      return;
+    }
+    const { pid, windowId } = state.selected;
+    const seq = ++state.xray.reqSeq;
+    state.xray.targetKey = `${pid}:${windowId}`;
+    state.xray.loading = true;
+    state.xray.error = '';
+    renderXrayBoxes();
+
+    try {
+      const res = await apiFetch(
+        `/api/window/elements?pid=${encodeURIComponent(pid)}&window_id=${encodeURIComponent(windowId)}&force=${force ? '1' : '0'}`,
+      );
+      let data = null;
+      try {
+        data = await res.json();
+      } catch {
+        data = null;
+      }
+      if (seq !== state.xray.reqSeq || !state.xray.enabled || !state.expanded) return;
+      if (!res.ok || !data || data.ok === false) {
+        throw new Error(data?.error || `HTTP ${res.status}`);
+      }
+      state.xray.loading = false;
+      state.xray.error = '';
+      state.xray.windowBounds = data.windowBounds || null;
+      state.xray.elements = Array.isArray(data.elements) ? data.elements : [];
+      renderXrayBoxes();
+    } catch (err) {
+      if (seq !== state.xray.reqSeq || !state.xray.enabled || !state.expanded) return;
+      const errMsg = err?.message || 'failed';
+      state.xray.loading = false;
+      state.xray.error = errMsg;
+      state.xray.elements = [];
+      renderXrayBoxes();
+      showToast(t('aux.xray.error', { err: errMsg }), { isError: true });
+    }
+  }
+
+  function toggleXray() {
+    if (IS_VIEWER || !state.expanded) return;
+    if (state.xray.enabled) {
+      clearXrayOverlay({ disable: true });
+      return;
+    }
+    state.xray.enabled = true;
+    syncXrayUI();
+    void fetchXrayElements({ force: false });
   }
 
   function openLightbox() {
@@ -1144,6 +2103,7 @@
     el.lightbox.classList.remove('hidden');
     viewport.resetZoom();
     syncVirtualCursors();
+    syncXrayUI();
     scheduleNextFrame(10);
   }
 
@@ -1152,10 +2112,246 @@
     state.expanded = false;
     state.lastEtag = '';
     lbCursorOverlay?.hide();
+    clearXrayOverlay({ disable: true });
     el.lightbox.classList.add('hidden');
     viewport.scheduleRender();
     syncVirtualCursors();
     scheduleNextFrame(10);
+  }
+
+  function applyPipState(pip) {
+    if (!pip || typeof pip !== 'object') return;
+    if (typeof pip.visible === 'boolean') state.pipVisible = pip.visible;
+    if (typeof pip.supported === 'boolean') state.pipSupported = pip.supported;
+    if (pip.activeTarget !== undefined) state.agentTarget = pip.activeTarget || null;
+    if (typeof pip.virtualCursorEnabled === 'boolean') {
+      state.virtualCursorEnabled = pip.virtualCursorEnabled;
+    }
+    if (pip.activeTargetBounds !== undefined) state.activeTargetBounds = pip.activeTargetBounds || null;
+    if (pip.cursor !== undefined) state.pipCursor = pip.cursor || null;
+
+    const lastDirect = Number(pip.lastDirectActivityAt || 0);
+    const hasRecentDirectTool =
+      Number(pip.inflightCount || 0) > 0 || (lastDirect > 0 && Date.now() - lastDirect < 20_000);
+    const recentlyActive =
+      Boolean(state.agentTarget?.pid) && !pip.actionEnded && hasRecentDirectTool;
+    if (state.agentActive && !recentlyActive) {
+      // Reset manual collapse memory once an agent run finishes so future runs can auto-expand cleanly.
+      state.userCollapsedPreview = false;
+    }
+    if (recentlyActive && !state.agentActive && !state.userCollapsedPreview && !IS_VIEWER) {
+      state.previewOpen = true;
+      scheduleNextFrame(15);
+    }
+    state.agentActive = recentlyActive;
+  }
+
+  function buildEventsUrl() {
+    const qs = new URLSearchParams();
+    if (TOKEN) qs.set('token', TOKEN);
+    if (FRAME_CONVERSATION_ID) qs.set('conversationId', FRAME_CONVERSATION_ID);
+    const suffix = qs.toString();
+    return suffix ? `/api/events?${suffix}` : '/api/events';
+  }
+
+  function syncSseIndicator() {
+    if (!el.sseDot) return;
+    const connected = Boolean(state.sseConnected);
+    el.sseDot.classList.toggle('hidden', !connected);
+    el.sseDot.classList.toggle('connected', connected);
+    el.sseDot.title = t('aux.sse_live');
+  }
+
+  function parseSseData(ev) {
+    if (!ev || ev.data === undefined || ev.data === null || ev.data === '') return null;
+    if (typeof ev.data === 'object') return ev.data;
+    try {
+      return JSON.parse(String(ev.data));
+    } catch {
+      return null;
+    }
+  }
+
+  function handleSseActivity(payload) {
+    if (!payload || typeof payload !== 'object') return;
+    if (payload.cleared === true) {
+      state.recentActivity = [];
+      state.previewFilmstripId = '';
+      renderActivityTimeline();
+      return;
+    }
+    if (Array.isArray(payload.recentActivity)) {
+      state.recentActivity = payload.recentActivity;
+      renderActivityTimeline();
+      return;
+    }
+    if (Array.isArray(payload.items)) {
+      state.recentActivity = payload.items;
+      renderActivityTimeline();
+      return;
+    }
+    const entry = payload.entry || payload.activity || (payload.tool || payload.id ? payload : null);
+    if (!entry) return;
+    const list = Array.isArray(state.recentActivity) ? [...state.recentActivity] : [];
+    const entryId = entry.id !== undefined && entry.id !== null ? String(entry.id) : '';
+    const existingIdx = entryId ? list.findIndex((x) => String(x?.id || '') === entryId) : -1;
+    if (existingIdx >= 0) {
+      list[existingIdx] = { ...list[existingIdx], ...entry };
+    } else {
+      list.unshift(entry);
+      if (list.length > 8) list.length = 8;
+    }
+    state.recentActivity = list;
+    renderActivityTimeline();
+  }
+
+  function handleSsePip(payload) {
+    if (
+      FRAME_CONVERSATION_ID &&
+      payload?.conversationId &&
+      String(payload.conversationId) !== FRAME_CONVERSATION_ID
+    ) {
+      return;
+    }
+    const pip = payload?.pip || payload;
+    if (!pip || typeof pip !== 'object') return;
+    applyPipState(pip);
+    renderWindowList();
+    syncControlsUI();
+    syncVirtualCursors();
+  }
+
+  function handleSseCursor(payload) {
+    if (!payload || typeof payload !== 'object') return;
+    if (!state.agentTarget?.pid) return;
+    const payloadPid = Number(payload.pid || payload.activeTarget?.pid || 0);
+    const payloadWid = Number(payload.windowId || payload.activeTarget?.windowId || 0);
+    if (payloadPid <= 0 || payloadPid !== Number(state.agentTarget.pid)) return;
+    if (
+      payloadWid > 0 &&
+      Number(state.agentTarget.windowId || 0) > 0 &&
+      payloadWid !== Number(state.agentTarget.windowId)
+    ) {
+      return;
+    }
+    const cursor = payload.cursor || (payload.nx !== undefined && payload.ny !== undefined ? payload : null);
+    if (payload.activeTargetBounds) state.activeTargetBounds = payload.activeTargetBounds;
+    if (typeof payload.virtualCursorEnabled === 'boolean') {
+      state.virtualCursorEnabled = payload.virtualCursorEnabled;
+    }
+    if (cursor) {
+      state.pipCursor = cursor;
+    }
+    syncVirtualCursors();
+  }
+
+  function handleSseRecording(payload) {
+    const rec = payload?.recording || payload;
+    if (!rec || typeof rec !== 'object') return;
+    applyRecordingState(rec);
+    syncRecordingUI();
+  }
+
+  function handleSseStateHint(payload) {
+    if (unloaded) return;
+    clearTimeout(stateHintTimer);
+    const force = Boolean(payload?.force);
+    stateHintTimer = setTimeout(() => {
+      stateHintTimer = null;
+      if (!unloaded && !document.hidden) {
+        void pollState({ force });
+      }
+    }, 120);
+  }
+
+  function closeEventSource() {
+    clearTimeout(sseReconnectTimer);
+    sseReconnectTimer = null;
+    if (sseSource) {
+      try {
+        sseSource.close?.();
+      } catch {
+        // Ignore close errors.
+      }
+      sseSource = null;
+    }
+    if (state.sseConnected) {
+      state.sseConnected = false;
+      syncSseIndicator();
+    }
+  }
+
+  function scheduleSseReconnect() {
+    clearTimeout(sseReconnectTimer);
+    sseReconnectTimer = null;
+    const ES = typeof EventSource === 'function' ? EventSource : window.EventSource;
+    if (unloaded || document.hidden || typeof ES !== 'function') return;
+    const delay = Math.min(SSE_RECONNECT_MAX_MS, Math.max(SSE_RECONNECT_BASE_MS, state.sseBackoffMs));
+    state.sseBackoffMs = Math.min(SSE_RECONNECT_MAX_MS, delay * 2);
+    sseReconnectTimer = setTimeout(() => {
+      sseReconnectTimer = null;
+      if (!unloaded && !document.hidden) {
+        connectEventSource();
+      }
+    }, delay);
+  }
+
+  function connectEventSource() {
+    if (unloaded) return;
+    const ES = typeof EventSource === 'function' ? EventSource : window.EventSource;
+    if (typeof ES !== 'function') return;
+    closeEventSource();
+
+    let source = null;
+    try {
+      source = new ES(buildEventsUrl());
+    } catch {
+      scheduleSseReconnect();
+      return;
+    }
+    sseSource = source;
+
+    const markConnected = () => {
+      if (sseSource !== source || unloaded) return;
+      state.sseConnected = true;
+      state.sseBackoffMs = SSE_RECONNECT_BASE_MS;
+      syncSseIndicator();
+      scheduleStatePoll();
+    };
+
+    source.addEventListener?.('open', markConnected);
+    source.addEventListener?.('connected', (ev) => {
+      markConnected();
+      const data = parseSseData(ev);
+      if (data?.recording) handleSseRecording(data.recording);
+      if (data?.pip) handleSsePip(data.pip);
+    });
+    source.addEventListener?.('activity', (ev) => {
+      if (sseSource !== source || unloaded) return;
+      handleSseActivity(parseSseData(ev));
+    });
+    source.addEventListener?.('pip', (ev) => {
+      if (sseSource !== source || unloaded) return;
+      handleSsePip(parseSseData(ev));
+    });
+    source.addEventListener?.('cursor', (ev) => {
+      if (sseSource !== source || unloaded) return;
+      handleSseCursor(parseSseData(ev));
+    });
+    source.addEventListener?.('recording', (ev) => {
+      if (sseSource !== source || unloaded) return;
+      handleSseRecording(parseSseData(ev));
+    });
+    source.addEventListener?.('state-hint', (ev) => {
+      if (sseSource !== source || unloaded) return;
+      handleSseStateHint(parseSseData(ev));
+    });
+    source.addEventListener?.('error', () => {
+      if (sseSource !== source || unloaded) return;
+      closeEventSource();
+      scheduleStatePoll();
+      scheduleSseReconnect();
+    });
   }
 
   async function pollState({ force = false } = {}) {
@@ -1201,27 +2397,11 @@
       state.ownedDisplayIds = data.ownedDisplayIds || [];
       state.recentActivity = Array.isArray(data.recentActivity) ? data.recentActivity : [];
       state.permissions = data.permissions;
+      if (data.recording) {
+        applyRecordingState(data.recording);
+      }
       if (data.pip) {
-        state.pipVisible = Boolean(data.pip.visible);
-        state.pipSupported = Boolean(data.pip.supported);
-        state.agentTarget = data.pip.activeTarget || null;
-        state.virtualCursorEnabled = data.pip.virtualCursorEnabled !== false;
-        state.activeTargetBounds = data.pip.activeTargetBounds || null;
-        state.pipCursor = data.pip.cursor || null;
-        const lastDirect = Number(data.pip.lastDirectActivityAt || 0);
-        const hasRecentDirectTool =
-          Number(data.pip.inflightCount || 0) > 0 || (lastDirect > 0 && Date.now() - lastDirect < 20_000);
-        const recentlyActive =
-          Boolean(data.pip.activeTarget?.pid) && !data.pip.actionEnded && hasRecentDirectTool;
-        if (state.agentActive && !recentlyActive) {
-          // Reset manual collapse memory once an agent run finishes so future runs can auto-expand cleanly.
-          state.userCollapsedPreview = false;
-        }
-        if (recentlyActive && !state.agentActive && !state.userCollapsedPreview && !IS_VIEWER) {
-          state.previewOpen = true;
-          scheduleNextFrame(15);
-        }
-        state.agentActive = recentlyActive;
+        applyPipState(data.pip);
       }
 
       if (data.status === 'binary_missing' || data.status === 'permissions_needed') {
@@ -1261,6 +2441,7 @@
           state.lastEtag = '';
           state.frameSize = null;
           hideAllVirtualCursors({ resetSeq: true });
+          clearXrayOverlay({ disable: true });
           if (state.previewOpen) scheduleNextFrame(10);
         }
       } else if (!stillAlive) {
@@ -1268,6 +2449,7 @@
         state.lastEtag = '';
         state.frameSize = null;
         hideAllVirtualCursors({ resetSeq: true });
+        clearXrayOverlay({ disable: true });
       }
 
       renderWindowOptions();
@@ -1534,7 +2716,11 @@
     document.body.append(a);
     a.click();
     a.remove();
-    setTimeout(() => URL.revokeObjectURL(blobUrl), 5_000);
+    const tid = setTimeout(() => {
+      blobRevokeTimers.delete(tid);
+      URL.revokeObjectURL(blobUrl);
+    }, 5_000);
+    blobRevokeTimers.set(tid, blobUrl);
   }
 
   async function copySnapshotToClipboard() {
@@ -1674,6 +2860,29 @@
       toggleFloatingPip();
     });
 
+    if (!IS_VIEWER) {
+      el.btnRecord?.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        void toggleRecording();
+      });
+      el.btnExportSteps?.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        void exportActivity('run_steps');
+      });
+      el.btnExportScript?.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        void exportActivity('run_script');
+      });
+      el.lbXrayToggle?.addEventListener('click', () => {
+        toggleXray();
+      });
+      el.lbXrayRefresh?.addEventListener('click', () => {
+        if (state.xray.enabled && state.expanded) {
+          void fetchXrayElements({ force: true });
+        }
+      });
+    }
+
     el.btnCollapsePreview?.addEventListener('click', (ev) => {
       ev.stopPropagation();
       state.previewOpen = false;
@@ -1706,6 +2915,8 @@
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         state.recentActivity = [];
         state.activityOpen = false;
+        state.previewFilmstripId = '';
+        state.lastFilmstripSignature = '';
         state.lastActivitySignature = '';
         renderActivityTimeline();
         showToast(t('aux.toast.activity_cleared'));
@@ -1782,6 +2993,7 @@
       state.lastEtag = '';
       state.frameSize = null;
       hideAllVirtualCursors({ resetSeq: true });
+      clearXrayOverlay({ disable: true });
       syncControlsUI();
       syncVirtualCursors();
       scheduleNextFrame(10);
@@ -1990,6 +3202,10 @@
       if (!document.hidden && !state.paused) {
         void pollState();
         scheduleStatePoll();
+        if (!state.sseConnected && !sseSource) {
+          state.sseBackoffMs = SSE_RECONNECT_BASE_MS;
+          connectEventSource();
+        }
         if (IS_VIEWER || state.previewOpen) scheduleNextFrame(20);
       } else if (document.hidden) {
         hideAllVirtualCursors();
@@ -1999,9 +3215,26 @@
     window.addEventListener('beforeunload', () => {
       unloaded = true;
       stopFrameLoop();
+      closeEventSource();
+      stopRecDurationTimer();
+      clearXrayOverlay({ disable: true });
       clearTimeout(pollTimer);
       pollTimer = null;
+      clearTimeout(stateHintTimer);
+      stateHintTimer = null;
       clearTimeout(toastTimer);
+      toastTimer = null;
+      clearTimeout(activityFocusTimer);
+      activityFocusTimer = null;
+      for (const [tid, blobUrl] of blobRevokeTimers.entries()) {
+        clearTimeout(tid);
+        try {
+          URL.revokeObjectURL(blobUrl);
+        } catch {
+          // Ignore revoke errors during unload.
+        }
+      }
+      blobRevokeTimers.clear();
       clearTimeout(state.revokeTimer);
       clearTimeout(state.sessionRevokeTimer);
       stageCursorOverlay?.destroy();
@@ -2014,9 +3247,14 @@
     clearTimeout(pollTimer);
     pollTimer = null;
     if (unloaded) return;
-    const fastCursorPoll =
-      state.agentActive && (IS_VIEWER || state.previewOpen) && state.virtualCursorEnabled && !state.paused;
-    const delayMs = fastCursorPoll ? STATE_POLL_ACTIVE_MS : STATE_POLL_MS;
+    let delayMs;
+    if (state.sseConnected) {
+      delayMs = STATE_POLL_SSE_MS;
+    } else {
+      const fastCursorPoll =
+        state.agentActive && (IS_VIEWER || state.previewOpen) && state.virtualCursorEnabled && !state.paused;
+      delayMs = fastCursorPoll ? STATE_POLL_ACTIVE_MS : STATE_POLL_MS;
+    }
     pollTimer = setTimeout(async () => {
       pollTimer = null;
       if (unloaded) return;
@@ -2081,12 +3319,14 @@
     renderActivityTimeline();
     renderSessionsPanel();
     syncControlsUI();
+    if (state.xray.enabled && state.expanded) renderXrayBoxes();
   });
   wireEvents();
   loadUserSettings({ initial: true })
     .then(() => (unloaded ? null : pollState({ force: true })))
     .then(() => {
       if (unloaded) return;
+      connectEventSource();
       if (IS_VIEWER || state.previewOpen) scheduleNextFrame(30);
       scheduleStatePoll();
     });

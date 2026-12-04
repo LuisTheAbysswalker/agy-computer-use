@@ -108,7 +108,18 @@ test('runtime-bridge writes, reads, PID-guards cleanup, and extracts tool activi
     assert.equal(extractActivityFromToolCall('list_apps', {}), null);
     assert.deepEqual(
       extractActivityFromToolCall('click', { pid: 123, window_id: 456, session: 's1' }),
-      { tool: 'click', pid: 123, windowId: 456, app: '', session: 's1', conversationId: '', phase: 'start', ended: false },
+      {
+        tool: 'click',
+        pid: 123,
+        windowId: 456,
+        app: '',
+        session: 's1',
+        conversationId: '',
+        phase: 'start',
+        ended: false,
+        foreground: false,
+        stepSpec: { tool: 'click', args: { pid: 123, window_id: 456 } },
+      },
     );
     assert.deepEqual(extractActivityFromToolCall('end_session', { session: 's1' }), {
       tool: 'end_session',
@@ -443,6 +454,8 @@ test('MCP proxy resolves element_token via snapshot cache, nested run_steps, and
     conversationId: '',
     phase: 'start',
     ended: false,
+    foreground: false,
+    stepSpec: { tool: 'run_steps', args: {}, steps: [{ tool: 'click', args: {} }] },
     cursorSteps: [
       {
         coordSpace: 'screen',
@@ -1595,6 +1608,7 @@ function createPipJsSandbox({
   createImageBitmapImpl = null,
   createElementImpl = null,
   requestAnimationFrameImpl = null,
+  EventSourceImpl = null,
   initialPid = 42,
   initialWindowId = 99,
   language = 'en',
@@ -1627,15 +1641,18 @@ function createPipJsSandbox({
       },
     };
   };
-  const makeEl = (id) => {
+  const makeNode = (idOrTag) => {
     const listeners = new Map();
     const styleProps = {};
     const attrs = {};
+    const children = [];
     const obj = {
-      id,
+      id: idOrTag,
+      tagName: String(idOrTag || '').toUpperCase(),
       className: '',
       classList: makeClassList(),
       dataset: {},
+      children,
       style: {
         transform: '',
         props: styleProps,
@@ -1646,6 +1663,10 @@ function createPipJsSandbox({
       attrs,
       setAttribute(k, v) {
         attrs[k] = String(v);
+      },
+      appendChild(child) {
+        children.push(child);
+        return child;
       },
       offsetWidth: 28,
       textContent: '',
@@ -1665,6 +1686,10 @@ function createPipJsSandbox({
       toBlob: (cb) => cb(null),
       closest: () => null,
     };
+    return obj;
+  };
+  const makeEl = (id) => {
+    const obj = makeNode(id);
     elements.set(id, obj);
     return obj;
   };
@@ -1683,6 +1708,8 @@ function createPipJsSandbox({
     'pip-status-chip',
     'pip-peek-dot',
     'pip-peek-label',
+    'pip-rec-badge',
+    'pip-rec-time',
     'pip-top-status',
     'pip-switcher-caret',
     'pip-dot',
@@ -1700,6 +1727,8 @@ function createPipJsSandbox({
     'pip-expand-glyph',
     'pip-pause',
     'pip-pause-glyph',
+    'pip-record',
+    'pip-record-glyph',
     'pip-stop',
     'pip-stop-glyph',
     'pip-close',
@@ -1707,9 +1736,12 @@ function createPipJsSandbox({
   ]) {
     makeEl(id);
   }
+  elements.get('pip-rec-badge').classList.add('hidden');
 
   const storageMap = new Map();
   const timers = [];
+  const intervals = [];
+  const windowListeners = new Map();
   const docEl = { classList: makeClassList(), lang: 'en' };
   const sandbox = {
     localStorage: {
@@ -1740,8 +1772,14 @@ function createPipJsSandbox({
     clearTimeout(handle) {
       if (handle) handle.cleared = true;
     },
-    setInterval: () => ({ cleared: false }),
-    clearInterval: () => {},
+    setInterval(fn, ms) {
+      const handle = { fn, ms, cleared: false };
+      intervals.push(handle);
+      return handle;
+    },
+    clearInterval(handle) {
+      if (handle) handle.cleared = true;
+    },
     requestAnimationFrame: requestAnimationFrameImpl || (() => 0),
     Element: function Element() {},
     ClipboardItem: function ClipboardItem(items) {
@@ -1766,10 +1804,17 @@ function createPipJsSandbox({
       documentElement: docEl,
       getElementById: (id) => elements.get(id) || null,
       querySelectorAll: () => [],
-      ...(createElementImpl ? { createElement: createElementImpl } : {}),
+      createElement: createElementImpl || ((tag) => makeNode(tag)),
     },
     ...(createImageBitmapImpl ? { createImageBitmap: createImageBitmapImpl } : {}),
-    addEventListener() {},
+    ...(EventSourceImpl ? { EventSource: EventSourceImpl } : {}),
+    addEventListener(type, fn) {
+      if (!windowListeners.has(type)) windowListeners.set(type, []);
+      windowListeners.get(type).push(fn);
+    },
+    dispatchWindowEvent(type, ev = {}) {
+      for (const fn of windowListeners.get(type) || []) fn(ev);
+    },
     close() {},
   };
   if (nativeHost) {
@@ -1782,7 +1827,7 @@ function createPipJsSandbox({
   for (const rel of ['src/sidecar/ui/shared.js', 'src/sidecar/ui/i18n.js', 'src/sidecar/ui/pip.js']) {
     vm.runInContext(readFileSync(join(REPO_ROOT, rel), 'utf8'), ctx, { filename: rel });
   }
-  return { sandbox, elements, timers };
+  return { sandbox, elements, timers, intervals };
 }
 
 test('pip.js synchronizes paused state across hide/re-show and falls back cleanly for cross-platform clipboard copy', async () => {
@@ -2842,26 +2887,28 @@ test('pip.js clamps narrow-window (149x264) tooltips inside shell, syncs hitRegi
   });
   await new Promise((r) => setTimeout(r, 20));
 
-  // Simulate narrow 149x264 Calculator PiP: secondary buttons hidden (0x0), 5 primary buttons centered
+  // Simulate narrow 149x264 Calculator PiP: secondary buttons hidden (0x0), 6 primary buttons centered
   el.get('pip-shell').getBoundingClientRect = () => ({ left: 0, top: 0, width: 149, height: 264 });
   el.get('pip-pin').getBoundingClientRect = () => ({ left: 0, top: 0, width: 0, height: 0 });
   el.get('pip-snap').getBoundingClientRect = () => ({ left: 0, top: 0, width: 0, height: 0 });
-  el.get('pip-focus').getBoundingClientRect = () => ({ left: 19.5, top: 232, width: 22, height: 22 });
-  el.get('pip-expand').getBoundingClientRect = () => ({ left: 41.5, top: 232, width: 22, height: 22 });
-  el.get('pip-pause').getBoundingClientRect = () => ({ left: 63.5, top: 232, width: 22, height: 22 });
-  el.get('pip-stop').getBoundingClientRect = () => ({ left: 85.5, top: 232, width: 22, height: 22 });
-  el.get('pip-close').getBoundingClientRect = () => ({ left: 107.5, top: 232, width: 22, height: 22 });
+  el.get('pip-focus').getBoundingClientRect = () => ({ left: 14.5, top: 232, width: 20, height: 22 });
+  el.get('pip-expand').getBoundingClientRect = () => ({ left: 34.5, top: 232, width: 20, height: 22 });
+  el.get('pip-pause').getBoundingClientRect = () => ({ left: 54.5, top: 232, width: 20, height: 22 });
+  el.get('pip-record').getBoundingClientRect = () => ({ left: 74.5, top: 232, width: 20, height: 22 });
+  el.get('pip-stop').getBoundingClientRect = () => ({ left: 94.5, top: 232, width: 20, height: 22 });
+  el.get('pip-close').getBoundingClientRect = () => ({ left: 114.5, top: 232, width: 20, height: 22 });
   el.get('pip-resize-grip').getBoundingClientRect = () => ({ left: 127, top: 242, width: 22, height: 22 });
   el.get('pip-top-status').getBoundingClientRect = () => ({ left: 8, top: 8, width: 88, height: 18 });
   el.get('pip-zoom-badge').classList.add('hidden');
   el.get('pip-unlock-gpu').classList.add('hidden');
+  el.get('pip-rec-badge').classList.add('hidden');
 
   nativeMsgs.length = 0;
   sb.__agyPipHover(true);
 
   const hitMsg = nativeMsgs.find((m) => m.action === 'setHitRegions');
   assert.ok(hitMsg, 'Hovering PiP must push setHitRegions to native host');
-  assert.equal(hitMsg.pointer.length, 6, 'Narrow 149x264 mode must report all 5 visible primary buttons including #pip-focus plus clickable #pip-top-status');
+  assert.equal(hitMsg.pointer.length, 7, 'Narrow 149x264 mode must report all 6 visible primary buttons including #pip-focus and #pip-record plus clickable #pip-top-status');
   assert.equal(hitMsg.resize.length, 1);
 
   assert.equal(el.get('pip-focus').dataset.tipAlign, 'left', 'First visible button (#pip-focus) must left-align tooltip');
@@ -3218,4 +3265,340 @@ test('macos-pip.swift enforces native NSMenu safety, right-click forwarding, Gho
   assert.ok(swiftSrc.includes('if #available(macOS 14.0, *)'));
   assert.ok(swiftSrc.includes('cfg.ignoreShadowsSingleWindow = true'));
   assert.ok(swiftSrc.includes('cfg.ignoreShadowsDisplay = true'));
+});
+
+test('macos-pip.swift implements thread-safe 60fps AVAssetWriter recording, resize scaling, auto-finalize, NDJSON protocol, and NSMenu item', () => {
+  const swiftSrc = readFileSync(join(REPO_ROOT, 'src/pip/macos-pip.swift'), 'utf8');
+
+  // 1. Native AVFoundation + CoreImage imports & dedicated serial recorder queue
+  assert.ok(swiftSrc.includes('import AVFoundation'));
+  assert.ok(swiftSrc.includes('import CoreImage'));
+  assert.ok(swiftSrc.includes('final class WindowVideoRecorder'));
+  assert.ok(swiftSrc.includes('DispatchQueue(label: "com.agy.pip.recorder"'));
+
+  // 2. AVAssetWriter (.mp4, H.264, expectsMediaDataInRealTime, PixelBufferAdaptor, 32BGRA, even alignment, fragmented MP4)
+  assert.ok(swiftSrc.includes('AVAssetWriter(outputURL: outputURL, fileType: .mp4)'));
+  assert.ok(swiftSrc.includes('shouldOptimizeForNetworkUse = false'));
+  assert.ok(swiftSrc.includes('movieFragmentInterval = CMTime(seconds: 2, preferredTimescale: 600)'));
+  assert.ok(swiftSrc.includes('AVVideoCodecType.h264'));
+  assert.ok(swiftSrc.includes('expectsMediaDataInRealTime = true'));
+  assert.ok(swiftSrc.includes('AVAssetWriterInputPixelBufferAdaptor'));
+  assert.ok(swiftSrc.includes('kCVPixelFormatType_32BGRA'));
+  assert.ok(swiftSrc.includes('max(16, rawW & ~1)'));
+  assert.ok(swiftSrc.includes('max(16, rawH & ~1)'));
+
+  // 3. Non-blocking SCStream tap + backpressure + monotonic PTS + mid-recording resize CIContext scaling
+  assert.ok(swiftSrc.includes('CMSampleBufferGetPresentationTimeStamp(sampleBuffer)'));
+  assert.ok(swiftSrc.includes('recorder.append(pixelBuffer: pixelBuffer, presentationTime: pts)'));
+  assert.ok(swiftSrc.includes('isReadyForMoreMediaData'));
+  assert.ok(swiftSrc.includes('CMTimeCompare(presentationTime, lastFramePTS) <= 0'));
+  assert.ok(swiftSrc.includes('CVPixelBufferPoolCreatePixelBuffer'));
+  assert.ok(swiftSrc.includes('CIContext('));
+  assert.ok(swiftSrc.includes('scalePixelBufferOnQueue('));
+
+  // 4. Auto-finalize on stopRecording, hidePanel, stream stop(), quit, SIGTERM, applicationWillTerminate, and stdin EOF
+  assert.ok(swiftSrc.includes('signal(SIGTERM, SIG_IGN)'));
+  assert.ok(swiftSrc.includes('DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)'));
+  assert.ok(swiftSrc.includes('func applicationWillTerminate(_ notification: Notification)'));
+  assert.ok(swiftSrc.includes('stopRecordingSyncIfActive()'));
+  assert.ok(swiftSrc.includes('videoRecorder?.stop(emitIfIdle: false)'));
+  const hideStart = swiftSrc.indexOf('private func hidePanel(userInitiated: Bool)');
+  const hideEnd = swiftSrc.indexOf('func userContentController(', hideStart);
+  assert.ok(swiftSrc.slice(hideStart, hideEnd).includes('stopRecordingCommand(emitIfIdle: false)'));
+
+  // 5. NDJSON commands & recordingState event contract
+  assert.ok(swiftSrc.includes('case "startRecording":'));
+  assert.ok(swiftSrc.includes('case "stopRecording":'));
+  assert.ok(swiftSrc.includes('"event": "recordingState"'));
+  assert.ok(swiftSrc.includes('"outputPath": outputPath'));
+  assert.ok(swiftSrc.includes('"durationMs":'));
+  assert.ok(swiftSrc.includes('"frameCount":'));
+  assert.ok(swiftSrc.includes('"bytes":'));
+
+  // 6. Native right-click NSMenu Start/Stop Recording item wired to __agyPipMenuAction("toggleRecording")
+  assert.ok(swiftSrc.includes('body["recordingActive"] as? Bool'));
+  assert.ok(swiftSrc.includes('lbl("stopRecording", "Stop Recording")'));
+  assert.ok(swiftSrc.includes('lbl("startRecording", "Start Recording")'));
+  assert.ok(swiftSrc.includes('dispatchMenuActionToJs("toggleRecording", payload: [:])'));
+
+  // 7. macOS 14.0+ ScreenCaptureKit shadow guard remains intact
+  assert.ok(swiftSrc.includes('if #available(macOS 14.0, *)'));
+  assert.ok(swiftSrc.includes('cfg.ignoreShadowsSingleWindow = true'));
+  assert.ok(swiftSrc.includes('cfg.ignoreShadowsDisplay = true'));
+});
+
+test('pip.js #pip-record handles macOS recording lifecycle, busy lock, live MM:SS badge, Finder reveal toast, NSMenu toggleRecording, and non-macOS disable', async () => {
+  const apiCalls = [];
+  const nativeMsgs = [];
+  let resolveStart = null;
+  let stopShouldFail = false;
+  let revealShouldFail = false;
+  let recordingState = { active: false, supported: true, outputPath: '', startedAt: 0, durationMs: 0, frameCount: 0, bytes: 0, error: null };
+
+  const { sandbox: sb, elements: el, intervals } = createPipJsSandbox({
+    platform: 'darwin',
+    language: 'en',
+    nativeHost: { postMessage: (msg) => nativeMsgs.push(msg) },
+    fetchImpl: (url, init = {}) => {
+      const s = String(url);
+      const body = init.body ? JSON.parse(init.body) : null;
+      apiCalls.push({ url: s, body });
+      if (s.includes('/api/settings')) {
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true, settings: {} }) });
+      }
+      if (s.includes('/api/state')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            pip: {},
+            recording: recordingState,
+            windows: [{ pid: 42, windowId: 99, appName: 'Calculator', title: 'Calculator' }],
+          }),
+        });
+      }
+      if (s.includes('/api/recording/start')) {
+        return new Promise((resolve) => {
+          resolveStart = resolve;
+        });
+      }
+      if (s.includes('/api/recording/stop')) {
+        if (stopShouldFail) {
+          return Promise.resolve({ ok: false, status: 500, json: async () => ({ ok: false, error: 'stop_timeout' }) });
+        }
+        recordingState = {
+          active: false,
+          supported: true,
+          outputPath: '/tmp/AGY Computer Use/Calculator-20261204-120000.mp4',
+          startedAt: Date.now() - 4000,
+          durationMs: 4000,
+          frameCount: 240,
+          bytes: 512000,
+          error: null,
+        };
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true, recording: recordingState }) });
+      }
+      if (s.includes('/api/recording/reveal')) {
+        if (revealShouldFail) {
+          return Promise.resolve({ ok: false, status: 403, json: async () => ({ ok: false, error: 'outside_recording_dir' }) });
+        }
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true }) });
+      }
+      return Promise.resolve({ ok: false, status: 500, json: async () => ({ ok: false }) });
+    },
+  });
+
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(el.get('pip-record').classList.contains('is-disabled'), false);
+  assert.equal(el.get('pip-record').classList.contains('is-recording'), false);
+  assert.equal(el.get('pip-rec-badge').classList.contains('hidden'), true);
+
+  // 1. Rapid double-click on #pip-record fires only one POST /api/recording/start and holds busy guard
+  el.get('pip-record').dispatch('click');
+  el.get('pip-record').dispatch('click');
+  const startCalls = apiCalls.filter((c) => c.url.includes('/api/recording/start'));
+  assert.equal(startCalls.length, 1);
+  assert.deepEqual(startCalls[0].body, { pid: 42, windowId: 99, appName: 'Calculator' });
+  assert.equal(el.get('pip-record').classList.contains('is-busy'), true);
+  assert.equal(el.get('pip-record').attrs['aria-disabled'], 'true');
+
+  recordingState = {
+    active: true,
+    supported: true,
+    outputPath: '/tmp/AGY Computer Use/Calculator-20261204-120000.mp4',
+    startedAt: Date.now() - 65_000,
+    durationMs: 0,
+    frameCount: 0,
+    bytes: 0,
+    error: null,
+  };
+  resolveStart({ ok: true, status: 200, json: async () => ({ ok: true, recording: recordingState }) });
+  await new Promise((r) => setTimeout(r, 25));
+
+  assert.equal(el.get('pip-record').classList.contains('is-busy'), false);
+  assert.equal(el.get('pip-record').classList.contains('is-recording'), true);
+  assert.equal(el.get('pip-shell').classList.contains('is-recording'), true);
+  assert.equal(el.get('pip-rec-badge').classList.contains('hidden'), false);
+  assert.equal(el.get('pip-rec-time').textContent, '01:05');
+
+  // 2. Right-click context menu reports recordingActive: true and localized startRecording/stopRecording labels
+  nativeMsgs.length = 0;
+  assert.equal(sb.__agyPipOpenContextMenu(), true);
+  const ctxMsg = nativeMsgs.find((m) => m.action === 'showContextMenu');
+  assert.ok(ctxMsg);
+  assert.equal(ctxMsg.recordingActive, true);
+  assert.ok(typeof ctxMsg.labels.startRecording === 'string' && ctxMsg.labels.startRecording.length > 0);
+  assert.ok(typeof ctxMsg.labels.stopRecording === 'string' && ctxMsg.labels.stopRecording.length > 0);
+
+  // 3. Stop failure via NSMenu toggleRecording surfaces fail-closed error toast and stays recording
+  stopShouldFail = true;
+  sb.__agyPipMenuAction('toggleRecording', {});
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(el.get('pip-toast').classList.contains('error'), true);
+  assert.match(el.get('pip-toast').textContent, /stop_timeout/);
+  assert.equal(el.get('pip-record').classList.contains('is-recording'), true);
+
+  // 4. Stop success via NSMenu toggleRecording stops badge timer and shows Reveal-in-Finder toast action button
+  stopShouldFail = false;
+  nativeMsgs.length = 0;
+  sb.__agyPipMenuAction('toggleRecording', {});
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(el.get('pip-record').classList.contains('is-recording'), false);
+  assert.equal(el.get('pip-rec-badge').classList.contains('hidden'), true);
+  assert.equal(el.get('pip-toast').classList.contains('hidden'), false);
+  assert.equal(el.get('pip-toast').classList.contains('has-action'), true);
+  const recTickIntervals = intervals.filter((iv) => iv.ms === 500);
+  assert.ok(recTickIntervals.length >= 1 && recTickIntervals.every((iv) => iv.cleared), 'Recording 500ms tick interval must be cleared on stop');
+
+  const revealBtn = el.get('pip-toast').children.find((ch) => ch.className === 'pip-toast-action');
+  assert.ok(revealBtn, 'Stopped recording toast must render clickable Reveal-in-Finder button');
+
+  // Reveal failure surfaces fail-closed error toast
+  revealShouldFail = true;
+  revealBtn.dispatch('click');
+  await new Promise((r) => setTimeout(r, 25));
+  const revealCalls = apiCalls.filter((c) => c.url.includes('/api/recording/reveal'));
+  assert.equal(revealCalls.length, 1);
+  assert.deepEqual(revealCalls[0].body, { path: '/tmp/AGY Computer Use/Calculator-20261204-120000.mp4' });
+  assert.equal(el.get('pip-toast').classList.contains('error'), true);
+  assert.match(el.get('pip-toast').textContent, /outside_recording_dir/);
+
+  // 5. Non-macOS platform disables #pip-record fail-closed with zero API call
+  const winCalls = [];
+  const { elements: elWin } = createPipJsSandbox({
+    platform: 'win32',
+    language: 'en',
+    fetchImpl: async (url) => {
+      winCalls.push(String(url));
+      if (String(url).includes('/api/settings')) return { ok: true, status: 200, json: async () => ({ ok: true, settings: {} }) };
+      if (String(url).includes('/api/state')) {
+        return { ok: true, status: 200, json: async () => ({ ok: true, pip: {}, recording: { active: false, supported: false }, windows: [] }) };
+      }
+      return { ok: false, status: 500, json: async () => ({ ok: false }) };
+    },
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(elWin.get('pip-record').classList.contains('is-disabled'), true);
+  assert.equal(elWin.get('pip-record').attrs['aria-disabled'], 'true');
+  elWin.get('pip-record').dispatch('click');
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(winCalls.some((u) => u.includes('/api/recording/start')), false);
+  assert.equal(elWin.get('pip-toast').classList.contains('error'), true);
+});
+
+test('pip.js connects EventSource /api/events for instant recording/cursor/pip updates, reconnects on error, and cleans up on beforeunload', async () => {
+  const sseInstances = [];
+  class FakeEventSource {
+    constructor(url) {
+      this.url = url;
+      this.closed = false;
+      this.listeners = new Map();
+      sseInstances.push(this);
+    }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+    emit(type, payload) {
+      const ev = payload === undefined ? {} : { data: typeof payload === 'string' ? payload : JSON.stringify(payload) };
+      for (const fn of this.listeners.get(type) || []) fn(ev);
+    }
+    close() {
+      this.closed = true;
+    }
+  }
+
+  const { sandbox: sb, elements: el, timers, intervals } = createPipJsSandbox({
+    platform: 'darwin',
+    language: 'en',
+    EventSourceImpl: FakeEventSource,
+    fetchImpl: async (url) => {
+      if (String(url).includes('/api/settings')) return { ok: true, status: 200, json: async () => ({ ok: true, settings: {} }) };
+      if (String(url).includes('/api/state')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            pip: {},
+            windows: [{ pid: 42, windowId: 99, appName: 'Calculator' }],
+          }),
+        };
+      }
+      return { ok: false, status: 500, json: async () => ({ ok: false }) };
+    },
+  });
+
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(sseInstances.length, 1);
+  assert.equal(sseInstances[0].url, '/api/events?token=test-tok');
+
+  // Instant SSE recording event activates recording UI without waiting for poll
+  sseInstances[0].emit('connected', { ok: true });
+  sseInstances[0].emit('recording', {
+    active: true,
+    supported: true,
+    outputPath: '/tmp/AGY Computer Use/Calc.mp4',
+    startedAt: Date.now() - 12_000,
+    durationMs: 12_000,
+    frameCount: 600,
+    bytes: 0,
+    error: null,
+  });
+  assert.equal(el.get('pip-record').classList.contains('is-recording'), true);
+  assert.equal(el.get('pip-rec-badge').classList.contains('hidden'), false);
+  assert.equal(el.get('pip-rec-time').textContent, '00:12');
+
+  // Instant SSE cursor envelope from a DIFFERENT window must be ignored (session/window isolation)
+  sseInstances[0].emit('cursor', {
+    pid: 9999,
+    windowId: 8888,
+    cursor: {
+      seq: 10,
+      nx: 0.2,
+      ny: 0.2,
+      action: 'click',
+      button: 'left',
+      sourceWidth: 230,
+      sourceHeight: 408,
+      ts: Date.now(),
+    },
+  });
+  assert.equal(el.get('pip-agent-cursor').classList.contains('visible'), false, 'Mismatched pid/windowId SSE cursor envelope must be ignored');
+
+  // Instant SSE cursor envelope matching selected window unwraps payload.cursor and renders virtual cursor
+  sseInstances[0].emit('cursor', {
+    pid: 42,
+    windowId: 99,
+    cursor: {
+      seq: 11,
+      nx: 0.5,
+      ny: 0.5,
+      action: 'click',
+      button: 'left',
+      sourceWidth: 230,
+      sourceHeight: 408,
+      ts: Date.now(),
+    },
+  });
+  assert.equal(el.get('pip-agent-cursor').classList.contains('visible'), true);
+
+  // Instant SSE pip event updates pinned state
+  sseInstances[0].emit('pip', { pinned: true });
+  assert.equal(el.get('pip-pin').classList.contains('active'), true);
+
+  // SSE error closes socket and schedules backoff reconnect
+  sseInstances[0].emit('error');
+  assert.equal(sseInstances[0].closed, true);
+  const reconnectTimer = timers.find((tm) => !tm.cleared && tm.ms === 1500);
+  assert.ok(reconnectTimer, 'SSE error must schedule backoff reconnect timer');
+  reconnectTimer.fn();
+  assert.equal(sseInstances.length, 2);
+  assert.equal(sseInstances[1].closed, false);
+
+  // beforeunload cleanly closes active EventSource and clears all active intervals
+  sb.dispatchWindowEvent('beforeunload');
+  assert.equal(sseInstances[1].closed, true);
+  assert.ok(intervals.every((iv) => iv.cleared), 'beforeunload must clear both recording tick and state poll intervals');
 });

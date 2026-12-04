@@ -8,7 +8,7 @@ import { CuaError, CuaMcpBridge, extractStructuredContent } from '../cua/bridge.
 import { FrameCaptureService } from '../cua/capture.mjs';
 import { DiscoveryService } from '../cua/discovery.mjs';
 import { DESKTOP_BROWSER_TOOLS, DESKTOP_CORE_TOOLS, MINIMAL_TOOLS, createToolPolicy } from '../mcp/profiles.mjs';
-import { createPipManager } from '../pip/manager.mjs';
+import { createPipManager, resolveDefaultRecordingDir } from '../pip/manager.mjs';
 import { clearRuntimeEndpoint, writeRuntimeEndpoint } from '../pip/runtime-bridge.mjs';
 import { resolveCallerConversationFromTranscripts } from '../pip/transcript-attribution.mjs';
 import {
@@ -38,8 +38,10 @@ import {
   sendHtml,
   sendJson,
 } from './http-utils.mjs';
+import { createEventHub } from './events.mjs';
 import { launchPopoutWindow } from './popout.mjs';
 import { createControlRouteHandler } from './routes-control.mjs';
+import { createDriverRouteHandler } from './routes-driver.mjs';
 import { createUpdateCoordinator } from './update-coordinator.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -145,24 +147,40 @@ export async function createLivePaneServer(options = {}) {
         })
       : null);
 
+  let pipManager = null;
+
+  const eventHub = createEventHub({
+    maxClients: options.maxSseClients,
+    heartbeatMs: options.sseHeartbeatMs,
+    getDefaultConversationId: () => pipManager?.getStatus?.().activeConversationId || '',
+  });
+
   const windowElementsCache = new Map();
   const windowElementsInflight = new Map();
   const WINDOW_ELEMENTS_TTL_MS = 2_500;
 
-  async function resolveWindowElements({ pid, windowId } = {}) {
+  async function resolveWindowElements({ pid, windowId, force = false, throwOnError = false } = {}) {
     const numPid = Number(pid);
     const numWid = Number(windowId);
     if (!Number.isInteger(numPid) || numPid <= 0 || !Number.isInteger(numWid) || numWid <= 0) {
+      if (throwOnError) {
+        throw new CuaError('INVALID_TARGET', 'pid and window_id must be positive integers');
+      }
       return null;
     }
-    if (!bridge || typeof bridge.callTool !== 'function') return null;
+    if (!bridge || typeof bridge.callTool !== 'function') {
+      if (throwOnError) {
+        throw new CuaError('DISCONNECTED', 'cua-driver bridge is unavailable');
+      }
+      return null;
+    }
     const key = `${numPid}:${numWid}`;
     const now = Date.now();
     const cached = windowElementsCache.get(key);
-    if (cached && now - cached.ts < WINDOW_ELEMENTS_TTL_MS) {
+    if (!force && cached && now - cached.ts < WINDOW_ELEMENTS_TTL_MS) {
       return cached.elements;
     }
-    if (windowElementsInflight.has(key)) {
+    if (!force && windowElementsInflight.has(key)) {
       return windowElementsInflight.get(key);
     }
     const p = (async () => {
@@ -190,12 +208,21 @@ export async function createLivePaneServer(options = {}) {
             continue;
           }
           const idx = Number(item.element_index);
+          const label = String(item.label || '').trim();
+          const title = String(item.title || '').trim();
+          const description = String(item.description || '').trim();
+          const name = label || title || description;
           elements.push({
             index: Number.isInteger(idx) && idx >= 0 ? idx : null,
             role: String(item.role || '').trim(),
-            label: String(item.label || '').trim(),
-            title: String(item.title || '').trim(),
-            description: String(item.description || '').trim(),
+            label,
+            title,
+            description,
+            name,
+            x: Math.round(x * 10) / 10,
+            y: Math.round(y * 10) / 10,
+            w: Math.round(w * 10) / 10,
+            h: Math.round(h * 10) / 10,
             cx: Math.round((x + w / 2) * 10) / 10,
             cy: Math.round((y + h / 2) * 10) / 10,
           });
@@ -207,19 +234,124 @@ export async function createLivePaneServer(options = {}) {
         windowElementsCache.set(key, { ts: Date.now(), elements });
         return elements;
       } catch (err) {
+        if (throwOnError) throw err;
         if (err instanceof ReferenceError || err instanceof TypeError || err instanceof SyntaxError) {
           process.stderr.write(`[agy-computer-use/sidecar] resolveWindowElements error: ${err.message}\n`);
         }
         return null;
       } finally {
-        windowElementsInflight.delete(key);
+        if (windowElementsInflight.get(key) === p) {
+          windowElementsInflight.delete(key);
+        }
       }
     })();
     windowElementsInflight.set(key, p);
     return p;
   }
 
-  const pipManager =
+  async function getWindowElements({ pid, windowId, force = false } = {}) {
+    const numPid = Number(pid);
+    const numWid = Number(windowId);
+    if (!Number.isInteger(numPid) || numPid <= 0 || !Number.isInteger(numWid) || numWid <= 0) {
+      throw new CuaError('INVALID_TARGET', 'pid and window_id must be positive integers');
+    }
+
+    const [rawElements, snap] = await Promise.all([
+      resolveWindowElements({ pid: numPid, windowId: numWid, force, throwOnError: true }),
+      discovery?.getSnapshot ? discovery.getSnapshot({ force }).catch(() => null) : Promise.resolve(null),
+    ]);
+
+    const list = Array.isArray(rawElements) ? rawElements : [];
+    const matchedWin = snap?.windows?.find((w) => w.pid === numPid && w.windowId === numWid) || null;
+    let windowBounds =
+      matchedWin?.bounds && Number(matchedWin.bounds.width) > 0 && Number(matchedWin.bounds.height) > 0
+        ? {
+            x: Number(matchedWin.bounds.x || 0),
+            y: Number(matchedWin.bounds.y || 0),
+            width: Number(matchedWin.bounds.width),
+            height: Number(matchedWin.bounds.height),
+          }
+        : null;
+
+    if (!windowBounds) {
+      const axWin = list.find((el) => el.role === 'AXWindow' && el.w > 0 && el.h > 0);
+      if (axWin) {
+        windowBounds = { x: axWin.x, y: axWin.y, width: axWin.w, height: axWin.h };
+      }
+    }
+
+    if (!windowBounds) {
+      return { pid: numPid, windowId: numWid, windowBounds: null, elements: [] };
+    }
+
+    const winLeft = windowBounds.x;
+    const winTop = windowBounds.y;
+    const winRight = winLeft + windowBounds.width;
+    const winBottom = winTop + windowBounds.height;
+    const winW = windowBounds.width;
+    const winH = windowBounds.height;
+
+    const normalized = [];
+    for (const el of list) {
+      // Filter global menu bar elements or any off-window element whose center falls outside target window bounds.
+      const centerInside =
+        el.cx >= winLeft - 1 &&
+        el.cx <= winRight + 1 &&
+        el.cy >= winTop - 1 &&
+        el.cy <= winBottom + 1;
+      if (!centerInside) continue;
+      if ((el.role === 'AXMenuBar' || el.role === 'AXMenuBarItem') && (el.y < winTop || el.w > winW + 4)) {
+        continue;
+      }
+
+      const rawRx = (el.x - winLeft) / winW;
+      const rawRy = (el.y - winTop) / winH;
+      const rawRx2 = (el.x + el.w - winLeft) / winW;
+      const rawRy2 = (el.y + el.h - winTop) / winH;
+
+      const rx = Math.round(Math.max(0, Math.min(1, rawRx)) * 10000) / 10000;
+      const ry = Math.round(Math.max(0, Math.min(1, rawRy)) * 10000) / 10000;
+      const rx2 = Math.round(Math.max(0, Math.min(1, rawRx2)) * 10000) / 10000;
+      const ry2 = Math.round(Math.max(0, Math.min(1, rawRy2)) * 10000) / 10000;
+      const rw = Math.round(Math.max(0, rx2 - rx) * 10000) / 10000;
+      const rh = Math.round(Math.max(0, ry2 - ry) * 10000) / 10000;
+      if (rw <= 0 || rh <= 0) continue;
+
+      normalized.push({
+        ...el,
+        rx,
+        ry,
+        rw,
+        rh,
+      });
+    }
+
+    return {
+      pid: numPid,
+      windowId: numWid,
+      windowBounds,
+      elements: normalized,
+    };
+  }
+
+  const defaultCaptureThumbnail =
+    options.enableFilmstripCapture === false
+      ? null
+      : async ({ pid, windowId }) => {
+          if (!capture || typeof capture.capture !== 'function') return null;
+          const frame = await capture.capture({
+            pid,
+            windowId,
+            maxDimension: 320,
+            format: 'jpeg',
+            quality: 65,
+            bypassMicroCache: false,
+          });
+          if (!frame || !Buffer.isBuffer(frame.buffer)) return null;
+          return { buffer: frame.buffer, mimeType: frame.mimeType || 'image/jpeg' };
+        };
+
+  pipManager =
     options.pipManager ||
     (options.enablePipManager === true
       ? createPipManager({
@@ -234,6 +366,21 @@ export async function createLivePaneServer(options = {}) {
             typeof options.resolveWindowElements === 'function'
               ? options.resolveWindowElements
               : resolveWindowElements,
+          captureThumbnail:
+            options.captureThumbnail !== undefined ? options.captureThumbnail : defaultCaptureThumbnail,
+          onEvent: (type, payload, opts) => {
+            if (type === 'pip') {
+              eventHub.broadcast('pip', (client) =>
+                getPipStatus({ conversationId: client.conversationId || null }),
+              );
+              return;
+            }
+            eventHub.broadcast(type, payload, opts);
+          },
+          recordingDir: options.recordingDir || '',
+          recordingTimeoutMs: options.recordingTimeoutMs,
+          destroyGraceMs: options.destroyGraceMs,
+          thumbnailMinIntervalMs: options.thumbnailMinIntervalMs,
           getAnchorBounds: () =>
             hostInjector && typeof hostInjector.getHostContentBounds === 'function'
               ? hostInjector.getHostContentBounds()
@@ -284,6 +431,29 @@ export async function createLivePaneServer(options = {}) {
     typeof options.detectHostLanguage === 'function'
       ? options.detectHostLanguage
       : () => detectAntigravityHostLanguage({ env });
+
+  function getRecordingStatus() {
+    if (typeof pipManager?.getRecordingStatus === 'function') {
+      return pipManager.getRecordingStatus();
+    }
+    return {
+      supported: process.platform === 'darwin',
+      active: false,
+      starting: false,
+      stopping: false,
+      outputPath: '',
+      filename: '',
+      dir: String(options.recordingDir || '').trim() || resolveDefaultRecordingDir(),
+      pid: null,
+      windowId: null,
+      appName: '',
+      startedAt: 0,
+      durationMs: 0,
+      frameCount: 0,
+      bytes: 0,
+      error: null,
+    };
+  }
 
   function getPipStatus(query = {}) {
     if (pipManager) return pipManager.getStatus(query);
@@ -474,6 +644,26 @@ export async function createLivePaneServer(options = {}) {
     res.end(entry.buffer);
   }
 
+  const clearToolsCatalogCache = () => {
+    toolsCatalogGen += 1;
+    toolsCatalogCache = { tools: [], fetchedAt: 0 };
+    toolsCatalogInFlight = null;
+  };
+
+  const driverRoutes = createDriverRouteHandler({
+    options,
+    bridge,
+    discovery,
+    capture,
+    auth,
+    pipManager,
+    eventHub,
+    getPipStatus,
+    getRecordingStatus,
+    getWindowElements,
+    clearToolsCatalogCache,
+  });
+
   const handleMutatingApi = createControlRouteHandler({
     options,
     bridge,
@@ -489,11 +679,9 @@ export async function createLivePaneServer(options = {}) {
     ownedDisplayIds,
     getActualOrigin: () => actualOrigin,
     getPipStatus,
-    clearToolsCatalogCache: () => {
-      toolsCatalogGen += 1;
-      toolsCatalogCache = { tools: [], fetchedAt: 0 };
-      toolsCatalogInFlight = null;
-    },
+    clearToolsCatalogCache,
+    invalidateDriverStatusCache: driverRoutes.invalidateDriverStatusCache,
+    onStateMutated: (reason) => eventHub.broadcast('state-hint', { reason }),
     onUpdateApplied,
     onReloadRequested,
   });
@@ -733,10 +921,15 @@ export async function createLivePaneServer(options = {}) {
             ownedDisplayIds: [...ownedDisplayIds],
             captureStats: capture.getStats(),
             pip: getPipStatus({ conversationId: conversationId || null }),
+            recording: getRecordingStatus(),
             recentActivity,
             language: settingsStore.get().language,
             hostLanguage: detectHostLang(),
           });
+          return;
+        }
+
+        if (method === 'GET' && (await driverRoutes.handleGet(req, res, url, pathname))) {
           return;
         }
 
@@ -792,6 +985,9 @@ export async function createLivePaneServer(options = {}) {
               code: 'READ_ONLY_SCOPE',
               error: 'Control actions require sidecar admin token',
             });
+            return;
+          }
+          if (await driverRoutes.handlePost(req, res, pathname)) {
             return;
           }
           await handleMutatingApi(req, res, pathname);
@@ -866,7 +1062,8 @@ export async function createLivePaneServer(options = {}) {
         clearInterval(conversationWatchTimer);
         conversationWatchTimer = null;
       }
-      pipManager?.destroy();
+      await pipManager?.destroy?.();
+      eventHub.closeAll();
       if (options.enableRuntimeFile === true) {
         clearRuntimeEndpoint({ filePath: options.runtimeFilePath });
       }
@@ -916,6 +1113,7 @@ export async function createLivePaneServer(options = {}) {
     hostInjector,
     startHostInjector: () => hostInjector?.start?.(),
     pipManager,
+    eventHub,
     ownedDisplayIds,
     close,
   };

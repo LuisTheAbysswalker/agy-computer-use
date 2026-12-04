@@ -15,6 +15,216 @@ import { terminateChildProcess } from '../shared/process.mjs';
 const execFileAsync = promisify(execFile);
 const SESSION_UNSAFE_RE = /[\u0000-\u0020\u007f\s]/;
 
+export const VALID_DRIVER_CHANNELS = Object.freeze(['stable', 'nightly']);
+export const VALID_CURSOR_STYLES = Object.freeze([
+  'signature_arc',
+  'spring_settle',
+  'magnetic',
+  'comet_swoop',
+  'adaptive',
+  'classic',
+  'default',
+]);
+export const VALID_CURSOR_TIMINGS = Object.freeze(['native', 'fitts', 'fixed', 'steady', 'default']);
+export const VALID_CURSOR_EFFECT_KEYS = Object.freeze(['trail', 'glow', 'magnet', 'ripple', 'squish']);
+export const VALID_CURSOR_EFFECT_VALUES = Object.freeze(['on', 'off', 'default']);
+export const VALID_CURSOR_BADGES = Object.freeze(['minimal', 'verbose', 'off', 'default']);
+export const VALID_CURSOR_TOGGLES = Object.freeze(['on', 'off', 'default']);
+export const VALID_CURSOR_ROTATES = Object.freeze(['heading', 'lean', 'off', 'default']);
+
+const ALLOWED_CURSOR_PATCH_KEYS = new Set([
+  'reset',
+  'style',
+  'timing',
+  'effects',
+  'badges',
+  'float',
+  'halo',
+  'rotate',
+]);
+
+function safeParseJson(text) {
+  if (typeof text !== 'string' || !text.trim()) return null;
+  try {
+    return JSON.parse(text.trim());
+  } catch {
+    return null;
+  }
+}
+
+export function validateDriverChannel(channel) {
+  if (typeof channel !== 'string' || !VALID_DRIVER_CHANNELS.includes(channel)) {
+    throw new CuaError('INVALID_ARGUMENT', 'channel must be "stable" or "nightly"');
+  }
+  return channel;
+}
+
+export function validateCursorConfigPatch(patch) {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+    throw new CuaError('INVALID_ARGUMENT', 'cursor config payload must be a JSON object');
+  }
+
+  for (const key of Object.keys(patch)) {
+    if (!ALLOWED_CURSOR_PATCH_KEYS.has(key)) {
+      throw new CuaError('INVALID_ARGUMENT', `Unknown cursor config key "${key}"`);
+    }
+  }
+
+  if (patch.reset !== undefined) {
+    if (typeof patch.reset !== 'boolean') {
+      throw new CuaError('INVALID_ARGUMENT', 'reset must be a boolean');
+    }
+    if (patch.reset === true) {
+      return [
+        ['config', 'set', 'cursor.motion', 'default'],
+        ['config', 'set', 'cursor.badges', 'default'],
+        ['config', 'set', 'cursor.float', 'default'],
+        ['config', 'set', 'cursor.halo', 'default'],
+        ['config', 'set', 'cursor.rotate', 'default'],
+      ];
+    }
+  }
+
+  const commands = [];
+
+  if (patch.style !== undefined) {
+    if (typeof patch.style !== 'string' || !VALID_CURSOR_STYLES.includes(patch.style)) {
+      throw new CuaError('INVALID_ARGUMENT', `Invalid cursor style "${String(patch.style)}"`);
+    }
+    commands.push(['config', 'set', 'cursor.motion.style', patch.style]);
+  }
+
+  if (patch.timing !== undefined) {
+    if (typeof patch.timing !== 'string' || !VALID_CURSOR_TIMINGS.includes(patch.timing)) {
+      throw new CuaError('INVALID_ARGUMENT', `Invalid cursor timing "${String(patch.timing)}"`);
+    }
+    const cliVal = patch.timing === 'steady' ? 'default' : patch.timing;
+    commands.push(['config', 'set', 'cursor.motion.timing', cliVal]);
+  }
+
+  if (patch.effects !== undefined) {
+    if (!patch.effects || typeof patch.effects !== 'object' || Array.isArray(patch.effects)) {
+      throw new CuaError('INVALID_ARGUMENT', 'effects must be an object mapping effect keys to on|off|default');
+    }
+    for (const [ek, ev] of Object.entries(patch.effects)) {
+      if (!VALID_CURSOR_EFFECT_KEYS.includes(ek)) {
+        throw new CuaError('INVALID_ARGUMENT', `Unknown cursor effect key "${ek}"`);
+      }
+      if (typeof ev !== 'string' || !VALID_CURSOR_EFFECT_VALUES.includes(ev)) {
+        throw new CuaError('INVALID_ARGUMENT', `Invalid cursor effect value "${String(ev)}" for "${ek}"`);
+      }
+      commands.push(['config', 'set', `cursor.motion.effects.${ek}`, ev]);
+    }
+  }
+
+  if (patch.badges !== undefined) {
+    if (typeof patch.badges !== 'string' || !VALID_CURSOR_BADGES.includes(patch.badges)) {
+      throw new CuaError('INVALID_ARGUMENT', `Invalid cursor badges value "${String(patch.badges)}"`);
+    }
+    commands.push(['config', 'set', 'cursor.badges', patch.badges]);
+  }
+
+  if (patch.float !== undefined) {
+    if (typeof patch.float !== 'string' || !VALID_CURSOR_TOGGLES.includes(patch.float)) {
+      throw new CuaError('INVALID_ARGUMENT', `Invalid cursor float value "${String(patch.float)}"`);
+    }
+    commands.push(['config', 'set', 'cursor.float', patch.float]);
+  }
+
+  if (patch.halo !== undefined) {
+    if (typeof patch.halo !== 'string' || !VALID_CURSOR_TOGGLES.includes(patch.halo)) {
+      throw new CuaError('INVALID_ARGUMENT', `Invalid cursor halo value "${String(patch.halo)}"`);
+    }
+    commands.push(['config', 'set', 'cursor.halo', patch.halo]);
+  }
+
+  if (patch.rotate !== undefined) {
+    if (typeof patch.rotate !== 'string' || !VALID_CURSOR_ROTATES.includes(patch.rotate)) {
+      throw new CuaError('INVALID_ARGUMENT', `Invalid cursor rotate value "${String(patch.rotate)}"`);
+    }
+    commands.push(['config', 'set', 'cursor.rotate', patch.rotate]);
+  }
+
+  if (commands.length === 0) {
+    throw new CuaError('INVALID_ARGUMENT', 'No valid cursor config changes provided');
+  }
+
+  return commands;
+}
+
+function normalizeTriState(val) {
+  if (val === true || val === 'on' || val === 'true') return 'on';
+  if (val === false || val === 'off' || val === 'false') return 'off';
+  return 'default';
+}
+
+function normalizeOnOff(val, fallback = 'on') {
+  if (val === true || val === 'on' || val === 'true') return 'on';
+  if (val === false || val === 'off' || val === 'false') return 'off';
+  return fallback;
+}
+
+export function normalizeDriverConfig(rawConfig) {
+  const rawCursor = rawConfig?.cursor && typeof rawConfig.cursor === 'object' ? rawConfig.cursor : {};
+  const rawMotion = rawCursor.motion && typeof rawCursor.motion === 'object' ? rawCursor.motion : {};
+  const rawEffects = rawMotion.effects && typeof rawMotion.effects === 'object' ? rawMotion.effects : {};
+
+  const style =
+    typeof rawMotion.style === 'string' && VALID_CURSOR_STYLES.includes(rawMotion.style) && rawMotion.style !== 'default'
+      ? rawMotion.style
+      : 'signature_arc';
+  const timing =
+    typeof rawMotion.timing === 'string' && VALID_CURSOR_TIMINGS.includes(rawMotion.timing) && rawMotion.timing !== 'default'
+      ? rawMotion.timing
+      : 'steady';
+  const badges =
+    typeof rawCursor.badges === 'string' && VALID_CURSOR_BADGES.includes(rawCursor.badges) && rawCursor.badges !== 'default'
+      ? rawCursor.badges
+      : 'minimal';
+  const rotate =
+    typeof rawCursor.rotate === 'string' && VALID_CURSOR_ROTATES.includes(rawCursor.rotate) && rawCursor.rotate !== 'default'
+      ? rawCursor.rotate
+      : 'heading';
+
+  return {
+    cursor: {
+      style,
+      timing,
+      effects: {
+        trail: normalizeTriState(rawEffects.trail),
+        glow: normalizeTriState(rawEffects.glow),
+        magnet: normalizeTriState(rawEffects.magnet),
+        ripple: normalizeTriState(rawEffects.ripple),
+        squish: normalizeTriState(rawEffects.squish),
+      },
+      badges,
+      float: normalizeOnOff(rawCursor.float, 'on'),
+      halo: normalizeOnOff(rawCursor.halo, 'on'),
+      rotate,
+    },
+  };
+}
+
+export function parseCursorThemes(stdout) {
+  const text = String(stdout || '').trim();
+  if (!text) return [];
+  const parsed = safeParseJson(text);
+  if (Array.isArray(parsed)) {
+    return parsed
+      .map((item) => (typeof item === 'string' ? item.trim() : String(item?.id || item?.name || '').trim()))
+      .filter(Boolean);
+  }
+  if (parsed && Array.isArray(parsed.themes)) {
+    return parsed.themes
+      .map((item) => (typeof item === 'string' ? item.trim() : String(item?.id || item?.name || '').trim()))
+      .filter(Boolean);
+  }
+  return text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => Boolean(line) && !line.startsWith('#'));
+}
+
 export function validateSessionId(sessionId) {
   if (typeof sessionId !== 'string') {
     throw new CuaError('INVALID_ARGUMENT', 'session must be a non-empty string');
@@ -458,6 +668,169 @@ export class CuaMcpBridge {
       windowsHide: true,
     });
     return { ok: true, stdout: String(stdout || '').trim(), stderr: String(stderr || '').trim() };
+  }
+
+  async getDriverStatus({ force = false, timeoutMs = 5_000 } = {}) {
+    const binaryPath = this.getBinaryPath();
+    if (!binaryPath) {
+      return {
+        available: false,
+        version: null,
+        update: null,
+        channel: null,
+        permissions: null,
+        config: normalizeDriverConfig(null),
+        themes: [],
+      };
+    }
+
+    const checkUpdateArgs = force ? ['check-update', '--json', '--no-cache'] : ['check-update', '--json'];
+    const [updateRes, channelRes, permsRes, configRes, themesRes] = await Promise.allSettled([
+      this.runCli(checkUpdateArgs, { timeoutMs }),
+      this.runCli(['channel', 'status', '--json'], { timeoutMs }),
+      this.runCli(['permissions', 'status', '--json'], { timeoutMs }),
+      this.runCli(['config', 'show'], { timeoutMs }),
+      this.runCli(['cursor-theme', 'list'], { timeoutMs }),
+    ]);
+
+    const update = updateRes.status === 'fulfilled' ? safeParseJson(updateRes.value.stdout) : null;
+    const channel = channelRes.status === 'fulfilled' ? safeParseJson(channelRes.value.stdout) : null;
+    const permissions = permsRes.status === 'fulfilled' ? safeParseJson(permsRes.value.stdout) : null;
+    const rawConfig = configRes.status === 'fulfilled' ? safeParseJson(configRes.value.stdout) : null;
+    const themes = themesRes.status === 'fulfilled' ? parseCursorThemes(themesRes.value.stdout) : [];
+
+    const version =
+      channel?.current_version ||
+      update?.current_version ||
+      rawConfig?.version ||
+      this.#serverInfo?.version ||
+      null;
+
+    return {
+      available: true,
+      version: version ? String(version) : null,
+      update,
+      channel,
+      permissions,
+      config: normalizeDriverConfig(rawConfig),
+      themes,
+    };
+  }
+
+  async setDriverChannel(channel, { timeoutMs = 6_000 } = {}) {
+    const cleanChannel = validateDriverChannel(channel);
+    let resCli;
+    try {
+      resCli = await this.runCli(['channel', 'set', cleanChannel, '--json'], { timeoutMs });
+    } catch (err) {
+      if (err instanceof CuaError) throw err;
+      if (err?.killed) {
+        throw new CuaError('TIMEOUT', `Setting driver channel timed out after ${timeoutMs}ms`);
+      }
+      const detail = String(err?.stderr || err?.stdout || '').trim();
+      throw new CuaError('DRIVER_CLI_FAILED', detail || `Failed to set channel "${cleanChannel}"`);
+    }
+    const parsed = safeParseJson(resCli.stdout);
+    return {
+      ok: true,
+      channel: parsed || { selected_channel: cleanChannel },
+      stdout: resCli.stdout,
+    };
+  }
+
+  async updateDriver({ apply = false, timeoutMs = 60_000 } = {}) {
+    const args = apply === true ? ['update', '--apply', '--json'] : ['update', '--json'];
+    let resCli;
+    try {
+      resCli = await this.runCli(args, { timeoutMs });
+    } catch (err) {
+      if (err instanceof CuaError) throw err;
+      if (err?.killed) {
+        throw new CuaError('TIMEOUT', `cua-driver update timed out after ${timeoutMs}ms`);
+      }
+      const detail = String(err?.stderr || err?.stdout || '').trim();
+      throw new CuaError('DRIVER_UPDATE_FAILED', detail || 'cua-driver update failed');
+    }
+    const parsed = safeParseJson(resCli.stdout);
+    return {
+      ok: true,
+      applied: apply === true,
+      result: parsed,
+      stdout: resCli.stdout,
+      stderr: resCli.stderr,
+    };
+  }
+
+  async diagnoseDriver({ timeoutMs = 10_000 } = {}) {
+    let resCli;
+    try {
+      resCli = await this.runCli(['diagnose'], { timeoutMs, allowNonZeroExit: true });
+    } catch (err) {
+      if (err instanceof CuaError) throw err;
+      if (err?.killed) {
+        throw new CuaError('TIMEOUT', `cua-driver diagnose timed out after ${timeoutMs}ms`);
+      }
+      throw new CuaError('DRIVER_CLI_FAILED', 'cua-driver diagnose failed');
+    }
+    return {
+      ok: true,
+      exitCode: Number.isInteger(resCli.exitCode) ? resCli.exitCode : 0,
+      stdout: resCli.stdout,
+      stderr: resCli.stderr,
+      report: resCli.stdout || resCli.stderr,
+      ranAt: Date.now(),
+    };
+  }
+
+  async testDriver({ timeoutMs = 25_000 } = {}) {
+    let resCli;
+    try {
+      resCli = await this.runCli(['test', '--json'], { timeoutMs, allowNonZeroExit: true });
+    } catch (err) {
+      if (err instanceof CuaError) throw err;
+      if (err?.killed) {
+        throw new CuaError('TIMEOUT', `cua-driver test timed out after ${timeoutMs}ms`);
+      }
+      throw new CuaError('DRIVER_CLI_FAILED', 'cua-driver test failed');
+    }
+    const parsed = safeParseJson(resCli.stdout);
+    const exitCode = Number.isInteger(resCli.exitCode) ? resCli.exitCode : 0;
+    return {
+      ok: true,
+      passed: exitCode === 0,
+      exitCode,
+      result: parsed,
+      stdout: resCli.stdout,
+      stderr: resCli.stderr,
+      ranAt: Date.now(),
+    };
+  }
+
+  async setCursorConfig(patch, { timeoutMs = 6_000 } = {}) {
+    const commands = validateCursorConfigPatch(patch);
+    for (const cmdArgs of commands) {
+      try {
+        await this.runCli(cmdArgs, { timeoutMs });
+      } catch (err) {
+        if (err instanceof CuaError) throw err;
+        if (err?.killed) {
+          throw new CuaError('TIMEOUT', `Updating cursor config timed out after ${timeoutMs}ms`);
+        }
+        const detail = String(err?.stderr || err?.stdout || '').trim();
+        throw new CuaError('DRIVER_CLI_FAILED', detail || `Failed to update ${cmdArgs[2]}`);
+      }
+    }
+    let rawConfig = null;
+    try {
+      const showRes = await this.runCli(['config', 'show'], { timeoutMs });
+      rawConfig = safeParseJson(showRes.stdout);
+    } catch {
+      rawConfig = null;
+    }
+    return {
+      ok: true,
+      config: rawConfig ? normalizeDriverConfig(rawConfig) : null,
+    };
   }
 
   #rejectAllPending(err) {

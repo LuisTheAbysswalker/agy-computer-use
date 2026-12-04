@@ -4,8 +4,14 @@ import { existsSync, readFileSync, statSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { atomicWriteJson, resolvePluginDataDir } from '../shared/settings.mjs';
 
+export const INPUT_TEXT_PLACEHOLDER = '<INPUT_TEXT>';
+
 export const GUI_ACTIVITY_TOOLS = new Set([
   'launch_app',
+  'kill_app',
+  'bring_to_front',
+  'clipboard_read',
+  'clipboard_write',
   'get_window_state',
   'get_desktop_state',
   'run_steps',
@@ -25,6 +31,134 @@ export const GUI_ACTIVITY_TOOLS = new Set([
   'verify_state',
   'zoom',
 ]);
+
+const STRUCTURAL_NUMERIC_KEYS = Object.freeze([
+  'pid',
+  'window_id',
+  'x',
+  'y',
+  'from_x',
+  'from_y',
+  'to_x',
+  'to_y',
+  'nth',
+  'delta_x',
+  'delta_y',
+]);
+
+const STRUCTURAL_STRING_KEYS = Object.freeze([
+  'app',
+  'button',
+  'role',
+  'name',
+  'key',
+  'direction',
+]);
+
+const STRUCTURAL_ARRAY_KEYS = Object.freeze(['keys', 'menu_path']);
+
+function sanitizeStructuralArgs(args) {
+  const out = {};
+  if (!args || typeof args !== 'object') return out;
+
+  for (const key of STRUCTURAL_NUMERIC_KEYS) {
+    const raw = key === 'window_id' && args.window_id === undefined ? args.windowId : args[key];
+    if (raw === null || raw === undefined || raw === '') continue;
+    const num = Number(raw);
+    if (!Number.isFinite(num)) continue;
+    if (key === 'pid' || key === 'window_id') {
+      if (Number.isInteger(num) && num > 0) out[key] = num;
+    } else if (key === 'nth') {
+      if (Number.isInteger(num) && num >= 0) out[key] = num;
+    } else {
+      out[key] = Math.round(num * 100) / 100;
+    }
+  }
+
+  for (const key of STRUCTURAL_STRING_KEYS) {
+    const raw = args[key];
+    if (typeof raw !== 'string') continue;
+    const clean = raw.trim().slice(0, 96);
+    if (clean) out[key] = clean;
+  }
+
+  for (const key of STRUCTURAL_ARRAY_KEYS) {
+    const raw = args[key];
+    if (Array.isArray(raw)) {
+      const cleaned = raw
+        .filter((item) => typeof item === 'string' && item.trim())
+        .slice(0, 12)
+        .map((item) => item.trim().slice(0, 48));
+      if (cleaned.length > 0) out[key] = cleaned;
+    } else if (key === 'menu_path' && typeof raw === 'string' && raw.trim()) {
+      out[key] = raw.trim().slice(0, 96);
+    }
+  }
+
+  return out;
+}
+
+export function sanitizeStepSpec(toolName, args = {}, depth = 0) {
+  const cleanTool = typeof toolName === 'string' ? toolName.trim().slice(0, 64) : '';
+  if (!cleanTool) return null;
+
+  const cleanArgs = sanitizeStructuralArgs(args);
+
+  // Privacy invariant: NEVER store clipboard content, and ALWAYS redact input text/value.
+  if (cleanTool === 'type_text') {
+    cleanArgs.text = INPUT_TEXT_PLACEHOLDER;
+  } else if (cleanTool === 'set_value') {
+    cleanArgs.value = INPUT_TEXT_PLACEHOLDER;
+  } else if (cleanTool === 'clipboard_read' || cleanTool === 'clipboard_write') {
+    // Metadata only: keep at most structural target identifiers (pid/window_id/app), zero clipboard data.
+    for (const k of Object.keys(cleanArgs)) {
+      if (k !== 'pid' && k !== 'window_id' && k !== 'app') {
+        delete cleanArgs[k];
+      }
+    }
+    return { tool: cleanTool, args: cleanArgs };
+  }
+
+  if (cleanTool === 'run_steps' && depth === 0 && Array.isArray(args?.steps)) {
+    const cleanSteps = [];
+    for (const step of args.steps) {
+      if (cleanSteps.length >= MAX_CURSOR_STEPS) break;
+      if (!step || typeof step !== 'object') continue;
+      const stepTool = String(step.tool || step.action || '').trim();
+      if (!stepTool) continue;
+      const stepArgs =
+        (step.args && typeof step.args === 'object' && step.args) ||
+        (step.arguments && typeof step.arguments === 'object' && step.arguments) ||
+        step;
+      const subSpec = sanitizeStepSpec(stepTool, stepArgs, depth + 1);
+      if (subSpec) cleanSteps.push(subSpec);
+    }
+    return { tool: 'run_steps', args: cleanArgs, steps: cleanSteps };
+  }
+
+  return { tool: cleanTool, args: cleanArgs };
+}
+
+export function isForegroundToolCall(toolName, args = {}) {
+  if (toolName === 'bring_to_front') return true;
+  if (args && typeof args === 'object') {
+    if (args.delivery_mode === 'foreground') return true;
+    if (toolName === 'run_steps' && Array.isArray(args.steps)) {
+      for (const step of args.steps) {
+        if (!step || typeof step !== 'object') continue;
+        const stepTool = String(step.tool || step.action || '').trim();
+        const stepArgs =
+          (step.args && typeof step.args === 'object' && step.args) ||
+          (step.arguments && typeof step.arguments === 'object' && step.arguments) ||
+          step;
+        if (stepTool === 'bring_to_front' || stepArgs?.delivery_mode === 'foreground') {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
 
 export const CURSOR_ACTION_TOOLS = new Set([
   'click',
@@ -413,6 +547,8 @@ export function extractActivityFromToolCall(
 
   const cursorHint = extractCursorHintFromToolArgs(toolName, args);
   const cursorSteps = extractCursorStepsFromToolArgs(toolName, args, { resolveElement });
+  const foreground = isForegroundToolCall(toolName, args);
+  const stepSpec = sanitizeStepSpec(toolName, args);
   const activity = {
     tool: toolName,
     pid,
@@ -422,6 +558,8 @@ export function extractActivityFromToolCall(
     conversationId: cleanConvId,
     phase: 'start',
     ended: false,
+    foreground,
+    stepSpec,
   };
   if (cursorHint) {
     activity.cursor = cursorHint;

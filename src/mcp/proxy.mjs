@@ -337,13 +337,31 @@ export function createMcpFilterProxy({
     return resolvedBinary;
   }
 
+  function extractErrorCode(msg) {
+    if (msg?.error) {
+      const code = msg.error.code;
+      if (typeof code === 'string' && code.trim()) return code.trim();
+      return 'RPC_ERROR';
+    }
+    if (msg?.result?.isError) {
+      const scCode = msg.result?.structuredContent?.code;
+      if (typeof scCode === 'string' && scCode.trim()) return scCode.trim();
+      return 'TOOL_ERROR';
+    }
+    return null;
+  }
+
   function failAllInflight(code, message) {
+    const now = Date.now();
     for (const [id, meta] of inflightMeta) {
       if (meta?.reqActivity && !meta.reqActivity.ended) {
         emitActivity({
           ...meta.reqActivity,
           phase: 'finish',
           ended: false,
+          isError: true,
+          errorCode: 'RPC_ERROR',
+          durationMs: meta.startedAt ? Math.max(0, now - meta.startedAt) : null,
         });
       }
       writeClient({ jsonrpc: '2.0', id, error: { code, message } });
@@ -363,6 +381,8 @@ export function createMcpFilterProxy({
           ...reqActivity,
           phase: 'finish',
           ended: false,
+          isError: true,
+          errorCode: 'RPC_ERROR',
         });
       }
       if (hasRequestId(msg)) {
@@ -452,6 +472,8 @@ export function createMcpFilterProxy({
           ...reqActivity,
           phase: 'finish',
           ended: false,
+          isError: true,
+          errorCode: 'RPC_ERROR',
         });
       }
       if (hasRequestId(initialMsg)) {
@@ -617,6 +639,9 @@ export function createMcpFilterProxy({
             });
           }
           // Always pair every `start` with a `finish` so in-flight PiP keep-alive never leaks.
+          const isError = Boolean(msg.result.isError);
+          const errorCode = isError ? extractErrorCode(msg) : null;
+          const durationMs = meta.startedAt ? Math.max(0, Date.now() - meta.startedAt) : null;
           emitActivity({
             tool: meta.toolName,
             pid: mergedPid,
@@ -626,8 +651,13 @@ export function createMcpFilterProxy({
             conversationId: convId,
             phase: 'finish',
             ended: false,
+            isError,
+            errorCode,
+            durationMs,
+            foreground: Boolean(meta.reqActivity?.foreground),
+            stepSpec: meta.reqActivity?.stepSpec || null,
           });
-          if (!msg.result.isError && CURSOR_ACTION_TOOLS.has(meta.toolName)) {
+          if (!isError && CURSOR_ACTION_TOOLS.has(meta.toolName)) {
             writeClient(msg);
             probeAgentCursorState({
               toolName: meta.toolName,
@@ -646,6 +676,9 @@ export function createMcpFilterProxy({
           ...meta.reqActivity,
           phase: 'finish',
           ended: false,
+          isError: true,
+          errorCode: extractErrorCode(msg),
+          durationMs: meta.startedAt ? Math.max(0, Date.now() - meta.startedAt) : null,
         });
       }
     }
@@ -692,12 +725,14 @@ export function createMcpFilterProxy({
 
   function forwardToUpstream(msg) {
     const reqActivity = reqActivityMap.get(msg) || null;
+    const startedAt = Date.now();
     if (hasRequestId(msg)) {
       inflightMeta.set(msg.id, {
         method: msg.method,
         toolName: msg.method === 'tools/call' ? msg.params?.name || '' : '',
         toolArgs: msg.method === 'tools/call' ? msg.params?.arguments || null : null,
         reqActivity,
+        startedAt,
       });
     }
     if (!writeUpstream(msg) && hasRequestId(msg)) {
@@ -707,6 +742,9 @@ export function createMcpFilterProxy({
           ...reqActivity,
           phase: 'finish',
           ended: false,
+          isError: true,
+          errorCode: 'RPC_ERROR',
+          durationMs: Math.max(0, Date.now() - startedAt),
         });
       }
       writeClient({

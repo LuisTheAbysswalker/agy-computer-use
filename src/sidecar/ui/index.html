@@ -20,6 +20,7 @@
             <span class="dot"></span>
             <span id="live-pill-text">IDLE</span>
           </span>
+          <span id="sse-dot" class="sse-dot hidden" data-i18n-title="aux.sse_live" title="Real-time SSE connected" aria-hidden="true"></span>
         </div>
         <div class="topbar-actions">
           <button id="btn-pip-toggle" class="pip-toggle-btn" data-i18n-title="aux.pip_btn_title" title="弹出 / 收起原生置顶悬浮 PiP 小窗">
@@ -81,10 +82,16 @@
               <span id="caption-vdisp" class="vdisp-tag hidden">VDisplay</span>
             </div>
 
-            <div class="stage-hover-bar">
+            <div id="stage-hover-bar" class="stage-hover-bar">
               <div class="stage-quick-btns">
                 <button id="btn-pip-stage" class="glass-btn glass-btn-accent" data-i18n-title="aux.pip_btn_title" title="弹出置顶悬浮 PiP" aria-label="Floating PiP">
                   PiP
+                </button>
+                <button id="btn-record" class="glass-btn glass-btn-rec" type="button" aria-pressed="false" data-i18n-title="aux.rec_start" title="Record 60fps MP4" aria-label="Record 60fps MP4">
+                  <span id="rec-icon" class="svg-glyph">
+                    <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="8" cy="8" r="4.4"/></svg>
+                  </span>
+                  <span id="rec-duration-badge" class="rec-duration-badge hidden">00:00</span>
                 </button>
                 <button id="btn-pause" class="glass-btn glass-btn-icon" data-i18n-title="pip.ui.title_pause" title="暂停 / 恢复实时刷新" aria-label="Pause or resume">
                   <span id="pause-icon" class="svg-glyph">
@@ -136,10 +143,20 @@
               <span class="window-panel-title" data-i18n="aux.activity.title">最近操作记录</span>
               <span id="activity-count-badge" class="count-badge">0</span>
             </div>
-            <button type="button" id="btn-activity-clear" class="activity-clear-btn" data-i18n="aux.activity.clear">
-              清空
-            </button>
+            <div class="activity-head-actions">
+              <button type="button" id="btn-export-steps" class="activity-action-btn" data-i18n-title="aux.timeline.export_steps" title="Export Steps">
+                <span id="export-steps-label" data-i18n="aux.timeline.export_steps">Steps</span>
+              </button>
+              <button type="button" id="btn-export-script" class="activity-action-btn" data-i18n-title="aux.timeline.export_script" title="Export Script">
+                <span id="export-script-label" data-i18n="aux.timeline.export_script">Script</span>
+              </button>
+              <button type="button" id="btn-activity-clear" class="activity-clear-btn" data-i18n="aux.activity.clear">
+                清空
+              </button>
+            </div>
           </div>
+          <div id="activity-filmstrip" class="activity-filmstrip hidden" role="list"></div>
+          <div id="filmstrip-preview" class="filmstrip-preview hidden"></div>
           <div id="activity-list" class="activity-list hidden" role="list"></div>
         </section>
 
@@ -200,6 +217,17 @@
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3.5v9M3.5 8h9"/></svg>
           </button>
           <button id="lb-zoom-reset" class="glass-btn" data-i18n="common.reset">重置</button>
+          <button id="lb-xray-toggle" class="glass-btn glass-btn-xray" type="button" aria-pressed="false" data-i18n-title="aux.xray.toggle" title="X-Ray">
+            <span id="lb-xray-icon" class="svg-glyph" aria-hidden="true">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="4.5"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2"/></svg>
+            </span>
+            <span id="lb-xray-label" data-i18n="aux.xray.toggle">X-Ray</span>
+          </button>
+          <button id="lb-xray-refresh" class="glass-btn glass-btn-icon hidden" type="button" data-i18n-title="aux.xray.refresh" title="Refresh X-Ray" aria-label="Refresh X-Ray">
+            <span id="lb-xray-refresh-icon" class="svg-glyph" aria-hidden="true">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6M13.5 2.5v2.9h-2.9"/></svg>
+            </span>
+          </button>
           <button id="lb-copy-snap" class="glass-btn glass-btn-icon" data-i18n-title="aux.copy_snap_title" title="复制截图" aria-label="Copy PNG">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><rect x="5.2" y="5.2" width="8.2" height="8.2" rx="1.6"/><path d="M3.8 10.8h-.6a1.4 1.4 0 0 1-1.4-1.4V3.6a1.4 1.4 0 0 1 1.4-1.4h5.8a1.4 1.4 0 0 1 1.4 1.4v.6"/></svg>
           </button>
@@ -212,6 +240,7 @@
       <div id="lb-viewport" class="lb-viewport">
         <canvas id="lb-canvas" class="lb-canvas"></canvas>
         <div id="lb-cursor-layer" class="vcursor-layer" aria-hidden="true"></div>
+        <div id="lb-xray-layer" class="xray-layer hidden" aria-hidden="true"></div>
       </div>
       <div class="lightbox-foot">
         <span data-i18n="aux.lb_foot">滚轮缩放 · 按住拖拽平移 · 双击重置 · Esc 退出</span>

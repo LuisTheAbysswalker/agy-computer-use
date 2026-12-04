@@ -1,7 +1,11 @@
 import Cocoa
 import WebKit
 import CoreGraphics
+import CoreImage
 import Darwin
+#if canImport(AVFoundation)
+import AVFoundation
+#endif
 #if canImport(ScreenCaptureKit)
 import ScreenCaptureKit
 import CoreMedia
@@ -175,10 +179,575 @@ final class VideoHostView: NSView {
     }
 }
 
+#if canImport(ScreenCaptureKit) && canImport(AVFoundation)
+// Cross-SDK compatibility abstraction for AVAssetWriter (macOS 12.3 through macOS 27+).
+// Keeps classic AVAssetWriterInputPixelBufferAdaptor working across macOS 12.3–27+ SDKs
+// with zero deprecation warnings under -warnings-as-errors while remaining compilable on older SDKs.
+private protocol PixelBufferWriterSession: AnyObject {
+    var writerStatus: AVAssetWriter.Status { get }
+    var writerError: Error? { get }
+    var isReadyForMoreMediaData: Bool { get }
+    var pixelBufferPool: CVPixelBufferPool? { get }
+    func startSession(atSourceTime startTime: CMTime)
+    func append(_ pixelBuffer: CVPixelBuffer, withPresentationTime presentationTime: CMTime) -> Bool
+    func markAsFinished()
+    func finishWriting(completionHandler handler: @escaping @Sendable () -> Void)
+    func cancelWriting()
+}
+
+private protocol PixelBufferWriterFactory {
+    func makeSession(outputURL: URL, width: Int, height: Int, fps: Int) throws -> PixelBufferWriterSession
+}
+
+@available(*, deprecated, message: "macOS 12.3+ AVAssetWriter compatibility backend")
+private final class CompatAssetWriterSession: PixelBufferWriterSession {
+    private let writer: AVAssetWriter
+    private let input: AVAssetWriterInput
+    private let adaptor: AVAssetWriterInputPixelBufferAdaptor
+
+    init(outputURL: URL, width: Int, height: Int, fps: Int) throws {
+        let nextWriter = try AVAssetWriter(outputURL: outputURL, fileType: .mp4)
+        nextWriter.shouldOptimizeForNetworkUse = false
+        nextWriter.movieFragmentInterval = CMTime(seconds: 2, preferredTimescale: 600)
+
+        let pixels = Double(width * height)
+        let targetBitrate = max(2_500_000, min(18_000_000, Int(pixels * Double(max(15, fps)) * 0.14)))
+        let compressionProps: [String: Any] = [
+            AVVideoAverageBitRateKey: targetBitrate,
+            AVVideoExpectedSourceFrameRateKey: fps,
+            AVVideoMaxKeyFrameIntervalKey: max(30, fps * 2),
+            AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
+        ]
+        let videoSettings: [String: Any] = [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: width,
+            AVVideoHeightKey: height,
+            AVVideoCompressionPropertiesKey: compressionProps,
+        ]
+        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
+        videoInput.expectsMediaDataInRealTime = true
+
+        let sourceAttrs: [String: Any] = [
+            kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA),
+            kCVPixelBufferWidthKey as String: width,
+            kCVPixelBufferHeightKey as String: height,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:],
+        ]
+        let pixelAdaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: videoInput,
+            sourcePixelBufferAttributes: sourceAttrs
+        )
+
+        guard nextWriter.canAdd(videoInput) else {
+            throw NSError(domain: "com.agy.pip.recorder", code: 1, userInfo: [NSLocalizedDescriptionKey: "writer_cannot_add_input"])
+        }
+        nextWriter.add(videoInput)
+
+        guard nextWriter.startWriting() else {
+            let msg = nextWriter.error?.localizedDescription ?? "writer_start_failed"
+            throw NSError(domain: "com.agy.pip.recorder", code: 2, userInfo: [NSLocalizedDescriptionKey: msg])
+        }
+
+        self.writer = nextWriter
+        self.input = videoInput
+        self.adaptor = pixelAdaptor
+    }
+
+    var writerStatus: AVAssetWriter.Status { writer.status }
+    var writerError: Error? { writer.error }
+    var isReadyForMoreMediaData: Bool { input.isReadyForMoreMediaData }
+    var pixelBufferPool: CVPixelBufferPool? { adaptor.pixelBufferPool }
+
+    func startSession(atSourceTime startTime: CMTime) {
+        writer.startSession(atSourceTime: startTime)
+    }
+
+    func append(_ pixelBuffer: CVPixelBuffer, withPresentationTime presentationTime: CMTime) -> Bool {
+        adaptor.append(pixelBuffer, withPresentationTime: presentationTime)
+    }
+
+    func markAsFinished() {
+        input.markAsFinished()
+    }
+
+    func finishWriting(completionHandler handler: @escaping @Sendable () -> Void) {
+        writer.finishWriting(completionHandler: handler)
+    }
+
+    func cancelWriting() {
+        writer.cancelWriting()
+    }
+}
+
+private struct CompatAssetWriterFactory: PixelBufferWriterFactory {
+    @available(*, deprecated)
+    private func createCompatSession(outputURL: URL, width: Int, height: Int, fps: Int) throws -> PixelBufferWriterSession {
+        try CompatAssetWriterSession(outputURL: outputURL, width: width, height: height, fps: fps)
+    }
+
+    func makeSession(outputURL: URL, width: Int, height: Int, fps: Int) throws -> PixelBufferWriterSession {
+        return try (self as CompatAssetWriterFactoryBridge).bridgeMakeSession(outputURL: outputURL, width: width, height: height, fps: fps)
+    }
+}
+
+private protocol CompatAssetWriterFactoryBridge {
+    func bridgeMakeSession(outputURL: URL, width: Int, height: Int, fps: Int) throws -> PixelBufferWriterSession
+}
+
+extension CompatAssetWriterFactory: CompatAssetWriterFactoryBridge {
+    @available(*, deprecated)
+    func bridgeMakeSession(outputURL: URL, width: Int, height: Int, fps: Int) throws -> PixelBufferWriterSession {
+        try createCompatSession(outputURL: outputURL, width: width, height: height, fps: fps)
+    }
+}
+
+@available(macOS 12.3, *)
+final class WindowVideoRecorder: @unchecked Sendable {
+    private let recorderQueue = DispatchQueue(label: "com.agy.pip.recorder", qos: .userInitiated)
+    private let stateLock = NSLock()
+    private var _isRecording: Bool = false
+    private var _inFlightFrames: Int = 0
+    private let maxInFlightFrames: Int = 2
+    private let writerFactory: PixelBufferWriterFactory = CompatAssetWriterFactory()
+
+    private var writerSession: PixelBufferWriterSession? = nil
+    private var outputURL: URL? = nil
+    private var outputPath: String = ""
+    private var targetFps: Int = 60
+    private var writerWidth: Int = 0
+    private var writerHeight: Int = 0
+    private var startedAtMs: Int64 = 0
+    private var firstFramePTS: CMTime = .invalid
+    private var lastFramePTS: CMTime = .invalid
+    private var frameCount: Int = 0
+    private var sessionStarted: Bool = false
+    private var isStopping: Bool = false
+    private var pendingStopCompletions: [(([String: Any]) -> Void)] = []
+    private lazy var ciContext: CIContext = CIContext(options: [.useSoftwareRenderer: false])
+
+    var onStateChange: (([String: Any]) -> Void)?
+
+    var isRecording: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return _isRecording
+    }
+
+    private func setRecordingFlag(_ active: Bool) {
+        stateLock.lock()
+        _isRecording = active
+        stateLock.unlock()
+    }
+
+    private func nowEpochMs() -> Int64 {
+        Int64((Date().timeIntervalSince1970 * 1000.0).rounded())
+    }
+
+    private func makeStateEvent(
+        active: Bool,
+        outputPath: String,
+        startedAt: Int64,
+        durationMs: Int64,
+        frameCount: Int,
+        bytes: Int64,
+        error: String?
+    ) -> [String: Any] {
+        return [
+            "event": "recordingState",
+            "active": active,
+            "outputPath": outputPath,
+            "startedAt": startedAt,
+            "durationMs": max(0, durationMs),
+            "frameCount": max(0, frameCount),
+            "bytes": max(0, bytes),
+            "error": error ?? NSNull(),
+        ]
+    }
+
+    private func notifyState(_ payload: [String: Any]) {
+        guard let cb = onStateChange else { return }
+        DispatchQueue.main.async {
+            cb(payload)
+        }
+    }
+
+    private func resetWriterStateOnQueue() {
+        writerSession = nil
+        outputURL = nil
+        writerWidth = 0
+        writerHeight = 0
+        firstFramePTS = .invalid
+        lastFramePTS = .invalid
+        frameCount = 0
+        sessionStarted = false
+        isStopping = false
+    }
+
+    func start(outputPath rawPath: String, fps: Int = 60) {
+        let cleanPath = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let clampedFps = max(1, min(60, fps))
+        recorderQueue.async { [weak self] in
+            guard let self = self else { return }
+            guard !cleanPath.isEmpty,
+                  cleanPath.hasPrefix("/"),
+                  cleanPath.lowercased().hasSuffix(".mp4") else {
+                self.notifyState(self.makeStateEvent(
+                    active: false,
+                    outputPath: cleanPath,
+                    startedAt: 0,
+                    durationMs: 0,
+                    frameCount: 0,
+                    bytes: 0,
+                    error: "invalid_output_path"
+                ))
+                return
+            }
+            if self.isRecording || self.isStopping {
+                let elapsed = self.startedAtMs > 0 ? max(0, self.nowEpochMs() - self.startedAtMs) : 0
+                self.notifyState(self.makeStateEvent(
+                    active: self.isRecording,
+                    outputPath: self.outputPath,
+                    startedAt: self.startedAtMs,
+                    durationMs: elapsed,
+                    frameCount: self.frameCount,
+                    bytes: 0,
+                    error: "recording_already_active"
+                ))
+                return
+            }
+
+            let url = URL(fileURLWithPath: cleanPath)
+            let parentDir = url.deletingLastPathComponent()
+            do {
+                try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true, attributes: nil)
+                if FileManager.default.fileExists(atPath: url.path) {
+                    try FileManager.default.removeItem(at: url)
+                }
+            } catch {
+                self.notifyState(self.makeStateEvent(
+                    active: false,
+                    outputPath: cleanPath,
+                    startedAt: 0,
+                    durationMs: 0,
+                    frameCount: 0,
+                    bytes: 0,
+                    error: "prepare_output_failed: \(error.localizedDescription)"
+                ))
+                return
+            }
+
+            self.resetWriterStateOnQueue()
+            self.outputURL = url
+            self.outputPath = cleanPath
+            self.targetFps = clampedFps
+            self.startedAtMs = self.nowEpochMs()
+            self.setRecordingFlag(true)
+
+            self.notifyState(self.makeStateEvent(
+                active: true,
+                outputPath: cleanPath,
+                startedAt: self.startedAtMs,
+                durationMs: 0,
+                frameCount: 0,
+                bytes: 0,
+                error: nil
+            ))
+        }
+    }
+
+    func append(pixelBuffer: CVPixelBuffer, presentationTime: CMTime) {
+        guard presentationTime.isValid, !presentationTime.isIndefinite else { return }
+        stateLock.lock()
+        guard _isRecording, _inFlightFrames < maxInFlightFrames else {
+            stateLock.unlock()
+            return
+        }
+        _inFlightFrames += 1
+        stateLock.unlock()
+
+        recorderQueue.async { [weak self] in
+            guard let self = self else { return }
+            defer {
+                self.stateLock.lock()
+                self._inFlightFrames = max(0, self._inFlightFrames - 1)
+                self.stateLock.unlock()
+            }
+            self.processFrameOnQueue(pixelBuffer: pixelBuffer, presentationTime: presentationTime)
+        }
+    }
+
+    private func initializeWriterOnQueue(width rawW: Int, height rawH: Int) -> Bool {
+        guard let url = outputURL, rawW >= 16, rawH >= 16 else { return false }
+        let alignedW = max(16, rawW & ~1)
+        let alignedH = max(16, rawH & ~1)
+
+        do {
+            let session = try writerFactory.makeSession(outputURL: url, width: alignedW, height: alignedH, fps: targetFps)
+            self.writerSession = session
+            self.writerWidth = alignedW
+            self.writerHeight = alignedH
+            return true
+        } catch {
+            failActiveRecordingOnQueue(reason: "writer_init_failed: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    private func failActiveRecordingOnQueue(reason: String) {
+        let path = outputPath
+        let started = startedAtMs
+        let frames = frameCount
+        let elapsed = started > 0 ? max(0, nowEpochMs() - started) : 0
+        setRecordingFlag(false)
+        writerSession?.cancelWriting()
+        resetWriterStateOnQueue()
+        startedAtMs = 0
+        notifyState(makeStateEvent(
+            active: false,
+            outputPath: path,
+            startedAt: started,
+            durationMs: elapsed,
+            frameCount: frames,
+            bytes: 0,
+            error: reason
+        ))
+    }
+
+    private func scalePixelBufferOnQueue(_ source: CVPixelBuffer, session: PixelBufferWriterSession) -> CVPixelBuffer? {
+        guard let pool = session.pixelBufferPool else { return nil }
+        var pooledOpt: CVPixelBuffer? = nil
+        let status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &pooledOpt)
+        guard status == kCVReturnSuccess, let pooled = pooledOpt else { return nil }
+
+        let dstW = CGFloat(writerWidth)
+        let dstH = CGFloat(writerHeight)
+        let srcW = CGFloat(CVPixelBufferGetWidth(source))
+        let srcH = CGFloat(CVPixelBufferGetHeight(source))
+        guard dstW >= 16, dstH >= 16, srcW >= 1, srcH >= 1 else { return nil }
+
+        let scale = min(dstW / srcW, dstH / srcH)
+        let scaledW = srcW * scale
+        let scaledH = srcH * scale
+        let tx = (dstW - scaledW) / 2.0
+        let ty = (dstH - scaledH) / 2.0
+
+        let srcImage = CIImage(cvPixelBuffer: source)
+        let fitted = srcImage
+            .transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            .transformed(by: CGAffineTransform(translationX: tx, y: ty))
+        let dstRect = CGRect(x: 0, y: 0, width: dstW, height: dstH)
+        let bg = CIImage(color: CIColor(red: 0.047, green: 0.055, blue: 0.078, alpha: 1.0))
+            .cropped(to: dstRect)
+        let composited = fitted.composited(over: bg)
+        ciContext.render(composited, to: pooled, bounds: dstRect, colorSpace: CGColorSpaceCreateDeviceRGB())
+        return pooled
+    }
+
+    private func processFrameOnQueue(pixelBuffer: CVPixelBuffer, presentationTime: CMTime) {
+        guard isRecording, !isStopping else { return }
+
+        let bufW = CVPixelBufferGetWidth(pixelBuffer)
+        let bufH = CVPixelBufferGetHeight(pixelBuffer)
+        guard bufW >= 16, bufH >= 16 else { return }
+
+        if writerSession == nil {
+            guard initializeWriterOnQueue(width: bufW, height: bufH) else { return }
+        }
+        guard let session = writerSession else { return }
+
+        if session.writerStatus == .failed || session.writerStatus == .cancelled {
+            failActiveRecordingOnQueue(reason: session.writerError?.localizedDescription ?? "writer_failed")
+            return
+        }
+        guard session.isReadyForMoreMediaData else { return }
+
+        if !sessionStarted {
+            session.startSession(atSourceTime: presentationTime)
+            firstFramePTS = presentationTime
+            sessionStarted = true
+        } else if lastFramePTS.isValid, CMTimeCompare(presentationTime, lastFramePTS) <= 0 {
+            return
+        }
+
+        let bufFormat = CVPixelBufferGetPixelFormatType(pixelBuffer)
+        let bufferToAppend: CVPixelBuffer
+        if bufW == writerWidth && bufH == writerHeight && bufFormat == kCVPixelFormatType_32BGRA {
+            bufferToAppend = pixelBuffer
+        } else if let scaled = scalePixelBufferOnQueue(pixelBuffer, session: session) {
+            bufferToAppend = scaled
+        } else {
+            return
+        }
+
+        if session.append(bufferToAppend, withPresentationTime: presentationTime) {
+            lastFramePTS = presentationTime
+            frameCount += 1
+        } else if session.writerStatus == .failed {
+            failActiveRecordingOnQueue(reason: session.writerError?.localizedDescription ?? "append_failed")
+        }
+    }
+
+    func stop(emitIfIdle: Bool = true, completion: (([String: Any]) -> Void)? = nil) {
+        recorderQueue.async { [weak self] in
+            guard let self = self else { return }
+            self.stopOnQueue(emitIfIdle: emitIfIdle, completion: completion)
+        }
+    }
+
+    func stopSync(timeout: TimeInterval = 2.5) {
+        let sem = DispatchSemaphore(value: 0)
+        var shouldWait = false
+        recorderQueue.sync {
+            if self.isRecording || self.isStopping {
+                shouldWait = true
+                self.stopOnQueue(emitIfIdle: false) { _ in
+                    sem.signal()
+                }
+            }
+        }
+        if shouldWait {
+            _ = sem.wait(timeout: .now() + timeout)
+        }
+    }
+
+    private func computeDurationMs(first: CMTime, last: CMTime, startedAt: Int64) -> Int64 {
+        if first.isValid && last.isValid {
+            let sec = CMTimeGetSeconds(CMTimeSubtract(last, first))
+            if sec.isFinite && sec >= 0 {
+                return Int64((sec * 1000.0).rounded())
+            }
+        }
+        if startedAt > 0 {
+            return max(0, nowEpochMs() - startedAt)
+        }
+        return 0
+    }
+
+    private func fileSizeBytes(at path: String) -> Int64 {
+        guard !path.isEmpty,
+              let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+              let num = attrs[.size] as? NSNumber else {
+            return 0
+        }
+        return num.int64Value
+    }
+
+    private func stopOnQueue(emitIfIdle: Bool, completion: (([String: Any]) -> Void)?) {
+        if !isRecording && !isStopping {
+            let idleEvent = makeStateEvent(
+                active: false,
+                outputPath: outputPath,
+                startedAt: 0,
+                durationMs: 0,
+                frameCount: 0,
+                bytes: 0,
+                error: nil
+            )
+            if emitIfIdle {
+                notifyState(idleEvent)
+            }
+            completion?(idleEvent)
+            return
+        }
+        if isStopping {
+            if let completion = completion {
+                pendingStopCompletions.append(completion)
+            }
+            return
+        }
+
+        isStopping = true
+        setRecordingFlag(false)
+        if let completion = completion {
+            pendingStopCompletions.append(completion)
+        }
+
+        let capturedSession = writerSession
+        let capturedPath = outputPath
+        let capturedStartedAt = startedAtMs
+        let capturedFrames = frameCount
+        let capturedFirst = firstFramePTS
+        let capturedLast = lastFramePTS
+
+        writerSession = nil
+        outputURL = nil
+        writerWidth = 0
+        writerHeight = 0
+        firstFramePTS = .invalid
+        lastFramePTS = .invalid
+        frameCount = 0
+        sessionStarted = false
+        startedAtMs = 0
+
+        let flushCompletions: ([String: Any]) -> Void = { [weak self] ev in
+            guard let self = self else { return }
+            self.recorderQueue.async {
+                self.isStopping = false
+                let callbacks = self.pendingStopCompletions
+                self.pendingStopCompletions.removeAll()
+                for cb in callbacks {
+                    cb(ev)
+                }
+            }
+        }
+
+        guard let activeSession = capturedSession,
+              capturedFrames > 0,
+              activeSession.writerStatus == .writing else {
+            capturedSession?.cancelWriting()
+            if !capturedPath.isEmpty {
+                try? FileManager.default.removeItem(atPath: capturedPath)
+            }
+            let ev = makeStateEvent(
+                active: false,
+                outputPath: capturedPath,
+                startedAt: capturedStartedAt,
+                durationMs: 0,
+                frameCount: capturedFrames,
+                bytes: 0,
+                error: capturedFrames == 0 ? "no_frames_captured" : (capturedSession?.writerError?.localizedDescription ?? "writer_not_writing")
+            )
+            notifyState(ev)
+            isStopping = false
+            let callbacks = pendingStopCompletions
+            pendingStopCompletions.removeAll()
+            for cb in callbacks {
+                cb(ev)
+            }
+            return
+        }
+
+        activeSession.markAsFinished()
+        activeSession.finishWriting { [weak self] in
+            guard let self = self else { return }
+            let durationMs = self.computeDurationMs(first: capturedFirst, last: capturedLast, startedAt: capturedStartedAt)
+            let bytes = self.fileSizeBytes(at: capturedPath)
+            let errStr: String? = (activeSession.writerStatus == .completed)
+                ? nil
+                : (activeSession.writerError?.localizedDescription ?? "writer_finish_failed")
+            let ev = self.makeStateEvent(
+                active: false,
+                outputPath: capturedPath,
+                startedAt: capturedStartedAt,
+                durationMs: durationMs,
+                frameCount: capturedFrames,
+                bytes: bytes,
+                error: errStr
+            )
+            self.notifyState(ev)
+            flushCompletions(ev)
+        }
+    }
+}
+#endif
+
 #if canImport(ScreenCaptureKit)
 @available(macOS 12.3, *)
 final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     private weak var targetLayer: CALayer?
+    #if canImport(AVFoundation)
+    weak var videoRecorder: WindowVideoRecorder?
+    #endif
     private let stateLock = NSLock()
     private var stream: SCStream?
     private var activeWindowId: CGWindowID = 0
@@ -465,6 +1034,9 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
     }
 
     func stop() {
+        #if canImport(AVFoundation)
+        videoRecorder?.stop(emitIfIdle: false)
+        #endif
         stopInternal(notifyFallback: true)
     }
 
@@ -536,6 +1108,12 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
               let surfaceRef = CVPixelBufferGetIOSurface(pixelBuffer)?.takeUnretainedValue() else {
             return
         }
+        #if canImport(AVFoundation)
+        if let recorder = videoRecorder, recorder.isRecording {
+            let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+            recorder.append(pixelBuffer: pixelBuffer, presentationTime: pts)
+        }
+        #endif
 
         var liveContentSize: CGSize? = nil
         if let rectDict = firstAtt[.contentRect] as? NSDictionary,
@@ -1044,6 +1622,11 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     #if canImport(ScreenCaptureKit)
     private var nativeStreamerAny: AnyObject? = nil
     #endif
+    #if canImport(ScreenCaptureKit) && canImport(AVFoundation)
+    private var videoRecorderAny: AnyObject? = nil
+    #endif
+    private var isRecordingActive: Bool = false
+    private var sigtermSource: DispatchSourceSignal? = nil
 
     func emit(_ dict: [String: Any]) {
         guard let data = try? JSONSerialization.data(withJSONObject: dict, options: []),
@@ -1117,10 +1700,28 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             self?.syncHostActivationVisibility()
         }
         startStdinReader()
+        installSignalHandlers()
         emit([
             "event": "ready",
             "nativeScreenCaptureAccess": hasNativeScreenAccess(),
         ])
+    }
+
+    private func installSignalHandlers() {
+        signal(SIGTERM, SIG_IGN)
+        let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        source.setEventHandler { [weak self] in
+            self?.stopRecordingSyncIfActive()
+            self?.stopNativeStream()
+            NSApp.terminate(nil)
+        }
+        source.resume()
+        sigtermSource = source
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        stopRecordingSyncIfActive()
+        stopNativeStream()
     }
 
     private func buildPanel() {
@@ -1204,6 +1805,16 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             streamer.onSourceSizeChange = { [weak self] srcSize in
                 self?.handleLiveSourceSizeChange(srcSize)
             }
+            #if canImport(AVFoundation)
+            let recorder = WindowVideoRecorder()
+            recorder.onStateChange = { [weak self] payload in
+                guard let self = self else { return }
+                self.isRecordingActive = (payload["active"] as? Bool) ?? false
+                self.emit(payload)
+            }
+            streamer.videoRecorder = recorder
+            videoRecorderAny = recorder
+            #endif
             nativeStreamerAny = streamer
         }
         #endif
@@ -1294,6 +1905,72 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             streamer.stop()
         }
         #endif
+    }
+
+    private func emitRecordingError(_ reason: String, outputPath: String = "") {
+        isRecordingActive = false
+        emit([
+            "event": "recordingState",
+            "active": false,
+            "outputPath": outputPath,
+            "startedAt": Int64(0),
+            "durationMs": Int64(0),
+            "frameCount": 0,
+            "bytes": Int64(0),
+            "error": reason,
+        ])
+    }
+
+    private func startRecordingCommand(outputPath: String, fps: Int) {
+        #if canImport(ScreenCaptureKit) && canImport(AVFoundation)
+        if #available(macOS 12.3, *), let recorder = videoRecorderAny as? WindowVideoRecorder {
+            guard hasNativeScreenAccess() else {
+                emitRecordingError("screen_recording_permission_required", outputPath: outputPath)
+                return
+            }
+            guard currentWindowId > 0 else {
+                emitRecordingError("no_target_window", outputPath: outputPath)
+                return
+            }
+            if !nativeStreamActive {
+                syncNativeStream()
+            }
+            recorder.start(outputPath: outputPath, fps: fps)
+            return
+        }
+        #endif
+        emitRecordingError("recording_unavailable", outputPath: outputPath)
+    }
+
+    private func stopRecordingCommand(emitIfIdle: Bool = true) {
+        #if canImport(ScreenCaptureKit) && canImport(AVFoundation)
+        if #available(macOS 12.3, *), let recorder = videoRecorderAny as? WindowVideoRecorder {
+            recorder.stop(emitIfIdle: emitIfIdle)
+            return
+        }
+        #endif
+        if emitIfIdle {
+            isRecordingActive = false
+            emit([
+                "event": "recordingState",
+                "active": false,
+                "outputPath": "",
+                "startedAt": Int64(0),
+                "durationMs": Int64(0),
+                "frameCount": 0,
+                "bytes": Int64(0),
+                "error": NSNull(),
+            ])
+        }
+    }
+
+    private func stopRecordingSyncIfActive() {
+        #if canImport(ScreenCaptureKit) && canImport(AVFoundation)
+        if #available(macOS 12.3, *), let recorder = videoRecorderAny as? WindowVideoRecorder {
+            recorder.stopSync(timeout: 2.5)
+        }
+        #endif
+        isRecordingActive = false
     }
 
     private func setNativePaused(_ paused: Bool) {
@@ -1590,6 +2267,20 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             self?.dispatchMenuActionToJs(moveAction, payload: ["pid": selPid, "windowId": selWid])
         }
         menu.addItem(moveItem)
+
+        // 4b. Start / Stop 60fps MP4 Recording (single source of truth via Sidecar HTTP endpoints)
+        let recordingActive = (body["recordingActive"] as? Bool) ?? isRecordingActive
+        let recTitle = recordingActive
+            ? lbl("stopRecording", "Stop Recording")
+            : lbl("startRecording", "Start Recording")
+        let recItem = bridge.makeItem(
+            title: recTitle,
+            state: recordingActive ? .on : .off,
+            enabled: recordingActive || hasSelected
+        ) { [weak self] in
+            self?.dispatchMenuActionToJs("toggleRecording", payload: [:])
+        }
+        menu.addItem(recItem)
 
         // 5. Resting Ghost Opacity
         let ghostItem = bridge.makeItem(
@@ -2136,7 +2827,20 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
                 syncNativeStream()
             }
 
+        case "startRecording":
+            if let wid = (msg["windowId"] as? NSNumber)?.uint32Value, wid > 0, wid != currentWindowId {
+                currentWindowId = wid
+                syncNativeStream()
+            }
+            let outPath = (msg["outputPath"] as? String) ?? ""
+            let recFps = (msg["fps"] as? NSNumber)?.intValue ?? 60
+            startRecordingCommand(outputPath: outPath, fps: recFps)
+
+        case "stopRecording":
+            stopRecordingCommand(emitIfIdle: true)
+
         case "quit":
+            stopRecordingSyncIfActive()
             stopNativeStream()
             NSApp.terminate(nil)
 
@@ -2195,6 +2899,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             isMenuOpen = false
         }
         setNativePaused(false)
+        stopRecordingCommand(emitIfIdle: false)
         stopNativeStream()
         resetCursorIfOwned()
         if !panel.isVisible {
@@ -2503,6 +3208,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
                 }
             }
             DispatchQueue.main.async {
+                self?.stopRecordingSyncIfActive()
                 self?.stopNativeStream()
                 NSApp.terminate(nil)
             }

@@ -32,6 +32,20 @@
       '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"/></svg>',
     zoomOut:
       '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M3.5 8h9"/></svg>',
+    record:
+      '<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="5.6" stroke="currentColor" stroke-width="1.4"/><circle cx="8" cy="8" r="3.1" fill="currentColor"/></svg>',
+    stopRecord:
+      '<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="5.6" stroke="currentColor" stroke-width="1.4"/><rect x="5.4" y="5.4" width="5.2" height="5.2" rx="1.1" fill="currentColor"/></svg>',
+    xray:
+      '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 5.2V3.8A1.3 1.3 0 0 1 3.8 2.5h1.4M10.8 2.5h1.4a1.3 1.3 0 0 1 1.3 1.3v1.4M13.5 10.8v1.4a1.3 1.3 0 0 1-1.3 1.3h-1.4M5.2 13.5H3.8a1.3 1.3 0 0 1-1.3-1.3v-1.4"/><rect x="5.2" y="5.2" width="5.6" height="5.6" rx="1"/></svg>',
+    export:
+      '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.6v6.8M5.4 5.2L8 2.6l2.6 2.6M3 10.2v2.1a1.2 1.2 0 0 0 1.2 1.2h7.6a1.2 1.2 0 0 0 1.2-1.2v-2.1"/></svg>',
+    finder:
+      '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.2 4.6a1.4 1.4 0 0 1 1.4-1.4h3l1.3 1.5h4.5a1.4 1.4 0 0 1 1.4 1.4v5.7a1.4 1.4 0 0 1-1.4 1.4H3.6a1.4 1.4 0 0 1-1.4-1.4V4.6z"/></svg>',
+    sparkles:
+      '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.2l1.2 3.3 3.3 1.2-3.3 1.2L8 11.2 6.8 7.9 3.5 6.7l3.3-1.2L8 2.2zM12.3 10.4l.6 1.5 1.5.6-1.5.6-.6 1.5-.6-1.5-1.5-.6 1.5-.6.6-1.5z"/></svg>',
+    refresh:
+      '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6M13.5 2.5v2.9h-2.9"/></svg>',
   });
 
   function readAndScrubToken(boot = null) {
@@ -191,6 +205,45 @@
   }
 
   /**
+   * Computes aspect-fit (`contain` / `resizeAspect`) rectangle for a source media
+   * inside a viewport container. Shared by both Virtual Cursor and X-Ray AX overlays.
+   */
+  function computeContainRect(viewportW, viewportH, sourceW, sourceH) {
+    const vw = Number(viewportW);
+    const vh = Number(viewportH);
+    if (!Number.isFinite(vw) || !Number.isFinite(vh) || vw <= 0 || vh <= 0) {
+      return { left: 0, top: 0, width: 0, height: 0, scale: 1 };
+    }
+    const sw = Number(sourceW);
+    const sh = Number(sourceH);
+    if (!Number.isFinite(sw) || !Number.isFinite(sh) || sw <= 0 || sh <= 0) {
+      return { left: 0, top: 0, width: vw, height: vh, scale: 1 };
+    }
+    const srcAspect = sw / sh;
+    const boxAspect = vw / vh;
+    if (srcAspect > boxAspect) {
+      const width = vw;
+      const height = vw / srcAspect;
+      return {
+        left: 0,
+        top: (vh - height) / 2,
+        width,
+        height,
+        scale: width / sw,
+      };
+    }
+    const height = vh;
+    const width = vh * srcAspect;
+    return {
+      left: (vw - width) / 2,
+      top: 0,
+      width,
+      height,
+      scale: height / sh,
+    };
+  }
+
+  /**
    * Reusable cross-platform virtual AI agent cursor overlay shared across
    * Aux Pane preview, Lightbox, and standalone HD `/viewer`.
    * Maps normalized window coordinates using contain/aspect-fit (`resizeAspect`)
@@ -325,24 +378,13 @@
       const boxH = rect.height;
       const tf = typeof getTransform === 'function' ? getTransform() || {} : {};
       const srcAspect = resolveAspectRatio(tf);
+      const contain =
+        srcAspect > 0
+          ? computeContainRect(boxW, boxH, srcAspect, 1)
+          : computeContainRect(boxW, boxH, 0, 0);
 
-      let vw = boxW;
-      let vh = boxH;
-      let vx = 0;
-      let vy = 0;
-      if (srcAspect > 0) {
-        const boxAspect = boxW / boxH;
-        if (srcAspect > boxAspect) {
-          vh = boxW / srcAspect;
-          vy = (boxH - vh) / 2;
-        } else {
-          vw = boxH * srcAspect;
-          vx = (boxW - vw) / 2;
-        }
-      }
-
-      const rawX = vx + Math.max(0, Math.min(1, Number(nx))) * vw;
-      const rawY = vy + Math.max(0, Math.min(1, Number(ny))) * vh;
+      const rawX = contain.left + Math.max(0, Math.min(1, Number(nx))) * contain.width;
+      const rawY = contain.top + Math.max(0, Math.min(1, Number(ny))) * contain.height;
       const zoomRaw = Number(tf.zoom);
       const zoom = Number.isFinite(zoomRaw) && zoomRaw > 0 ? zoomRaw : 1;
       const panX = Number.isFinite(Number(tf.panX)) ? Number(tf.panX) : 0;
@@ -591,6 +633,7 @@
     formatRelativeTime,
     debounce,
     copyPngBlobToBrowserClipboard,
+    computeContainRect,
     createVirtualCursorOverlay,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

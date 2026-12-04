@@ -104,6 +104,8 @@ export function createControlRouteHandler({
   getActualOrigin,
   getPipStatus,
   clearToolsCatalogCache,
+  invalidateDriverStatusCache = null,
+  onStateMutated = null,
   onUpdateApplied,
   onReloadRequested,
 }) {
@@ -360,6 +362,7 @@ export function createControlRouteHandler({
         discovery.invalidate();
         capture.clearCache();
         clearToolsCatalogCache();
+        invalidateDriverStatusCache?.();
       }
       if (prev.leftSidebarEntry !== next.leftSidebarEntry && hostInjector) {
         await hostInjector.setEnabled(next.leftSidebarEntry);
@@ -505,6 +508,11 @@ export function createControlRouteHandler({
         source: body.source === 'passive' ? 'passive' : 'mcp',
         cursor: body.cursor && typeof body.cursor === 'object' ? body.cursor : null,
         cursorSteps: Array.isArray(body.cursorSteps) ? body.cursorSteps.slice(0, 32) : null,
+        isError: Boolean(body.isError),
+        errorCode: typeof body.errorCode === 'string' ? body.errorCode : null,
+        durationMs: body.durationMs ?? null,
+        foreground: Boolean(body.foreground),
+        stepSpec: body.stepSpec && typeof body.stepSpec === 'object' ? body.stepSpec : null,
       });
       sendJson(res, 200, { ok: true, ...result, pip: getPipStatus() });
       return;
@@ -512,6 +520,9 @@ export function createControlRouteHandler({
 
     if (pathname === '/api/activity/clear') {
       const cleared = pipManager?.clearActivityLog?.() || { cleared: true };
+      if (!pipManager) {
+        onStateMutated?.('activity_cleared');
+      }
       sendJson(res, 200, { ok: true, ...cleared });
       return;
     }

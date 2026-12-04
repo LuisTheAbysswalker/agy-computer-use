@@ -42,6 +42,19 @@
         <span id="pip-peek-label" class="pip-peek-label">Computer Use</span>
       </div>
 
+      <!-- Always-visible live recording duration badge (clickable to stop recording) -->
+      <button
+        type="button"
+        id="pip-rec-badge"
+        class="pip-rec-badge hidden"
+        data-i18n-title="pip.ui.tip_record_stop"
+        title="停止录制"
+        aria-label="Stop recording"
+      >
+        <span class="pip-rec-dot" aria-hidden="true"></span>
+        <span id="pip-rec-time" class="pip-rec-time">00:00</span>
+      </button>
+
       <!-- Hover-only whisper-thin top scrim (zero heavy box/border — keeps app titlebar & tabs clean) -->
       <div class="pip-top-scrim">
         <button
@@ -106,6 +119,11 @@
         <button id="pip-pause" type="button" class="pip-btn" data-tip-key="pip.ui.tip_pause" data-tip="暂停" aria-label="Pause or resume">
           <span id="pip-pause-glyph" class="pip-btn-glyph" aria-hidden="true">
             <svg viewBox="0 0 16 16" fill="currentColor"><rect x="4" y="3.2" width="2.8" height="9.6" rx="0.9"/><rect x="9.2" y="3.2" width="2.8" height="9.6" rx="0.9"/></svg>
+          </span>
+        </button>
+        <button id="pip-record" type="button" class="pip-btn pip-btn-record" data-tip-key="pip.ui.tip_record_start" data-tip="开始录屏" aria-label="Start or stop recording">
+          <span id="pip-record-glyph" class="pip-btn-glyph" aria-hidden="true">
+            <svg viewBox="0 0 16 16" fill="currentColor"><circle cx="8" cy="8" r="4.5"/></svg>
           </span>
         </button>
         <button id="pip-stop" type="button" class="pip-btn pip-btn-danger" data-tip-key="pip.ui.tip_stop" data-tip="急停" aria-label="Emergency stop">

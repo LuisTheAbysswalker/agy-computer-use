@@ -1,0 +1,1112 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = join(__dirname, '..');
+const UI_DIR = join(REPO_ROOT, 'src', 'sidecar', 'ui');
+
+function readUi(name) {
+  return readFileSync(join(UI_DIR, name), 'utf8');
+}
+
+function createFakeClassList(el) {
+  const set = new Set();
+  const sync = () => {
+    el._className = [...set].join(' ');
+  };
+  return {
+    add(...names) {
+      for (const n of names) {
+        if (n) set.add(n);
+      }
+      sync();
+    },
+    remove(...names) {
+      for (const n of names) set.delete(n);
+      sync();
+    },
+    toggle(name, force) {
+      if (force === undefined) {
+        if (set.has(name)) set.delete(name);
+        else set.add(name);
+      } else if (force) {
+        set.add(name);
+      } else {
+        set.delete(name);
+      }
+      sync();
+      return set.has(name);
+    },
+    contains(name) {
+      return set.has(name);
+    },
+    setFromString(str) {
+      set.clear();
+      for (const tok of String(str || '').split(/\s+/)) {
+        if (tok) set.add(tok);
+      }
+      sync();
+    },
+    toArray() {
+      return [...set];
+    },
+  };
+}
+
+function createFakeElement(tagName, doc, { id = '', className = '', attrs = {} } = {}) {
+  const listeners = new Map();
+  const attrMap = new Map();
+  const styleProps = new Map();
+  const el = {
+    tagName: String(tagName || 'div').toUpperCase(),
+    id,
+    _className: '',
+    ownerDocument: doc,
+    parentNode: null,
+    children: [],
+    dataset: {},
+    disabled: false,
+    checked: false,
+    open: false,
+    value: '',
+    options: [],
+    tabIndex: -1,
+    _textContent: '',
+    _innerHTML: '',
+    style: {
+      setProperty(k, v) {
+        styleProps.set(k, String(v));
+        this[k] = String(v);
+      },
+      getPropertyValue(k) {
+        return styleProps.get(k) || '';
+      },
+      transform: '',
+      width: '',
+    },
+    get className() {
+      return this._className;
+    },
+    set className(val) {
+      this.classList.setFromString(val);
+    },
+    get textContent() {
+      if (this._textContent) return this._textContent;
+      return this.children.map((c) => c.textContent).join('');
+    },
+    set textContent(val) {
+      this._textContent = String(val ?? '');
+      this.children = [];
+    },
+    get innerHTML() {
+      return this._innerHTML;
+    },
+    set innerHTML(val) {
+      this._innerHTML = String(val ?? '');
+      if (this._innerHTML === '') {
+        this.children = [];
+        this._textContent = '';
+      }
+    },
+    setAttribute(k, v) {
+      const sv = String(v);
+      attrMap.set(k, sv);
+      if (k === 'class') this.classList.setFromString(sv);
+      if (k === 'id') {
+        this.id = sv;
+        doc._byId.set(sv, this);
+      }
+      if (k.startsWith('data-')) {
+        const camel = k.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+        this.dataset[camel] = sv;
+      }
+    },
+    getAttribute(k) {
+      if (k === 'class') return this._className;
+      return attrMap.has(k) ? attrMap.get(k) : null;
+    },
+    append(...nodes) {
+      for (const node of nodes) {
+        if (!node) continue;
+        node.parentNode = this;
+        this.children.push(node);
+      }
+    },
+    appendChild(node) {
+      if (node) {
+        node.parentNode = this;
+        this.children.push(node);
+      }
+      return node;
+    },
+    remove() {
+      if (!this.parentNode) return;
+      const idx = this.parentNode.children.indexOf(this);
+      if (idx >= 0) this.parentNode.children.splice(idx, 1);
+      this.parentNode = null;
+    },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    removeEventListener(type, fn) {
+      const arr = listeners.get(type);
+      if (!arr) return;
+      const idx = arr.indexOf(fn);
+      if (idx >= 0) arr.splice(idx, 1);
+    },
+    dispatchEvent(type, ev = {}) {
+      const event = {
+        type,
+        target: this,
+        currentTarget: this,
+        defaultPrevented: false,
+        preventDefault() {
+          this.defaultPrevented = true;
+        },
+        stopPropagation() {},
+        ...ev,
+      };
+      for (const fn of [...(listeners.get(type) || [])]) {
+        fn(event);
+      }
+      return event;
+    },
+    click() {
+      if (this.disabled) return;
+      return this.dispatchEvent('click');
+    },
+    scrollIntoView() {},
+    blur() {},
+    querySelectorAll(selector) {
+      return queryElements(this, selector);
+    },
+    querySelector(selector) {
+      return queryElements(this, selector)[0] || null;
+    },
+  };
+  el.classList = createFakeClassList(el);
+  if (className) el.className = className;
+  if (id) doc._byId.set(id, el);
+  for (const [k, v] of Object.entries(attrs)) {
+    el.setAttribute(k, v);
+  }
+  return el;
+}
+
+function matchesSimpleSelector(el, sel) {
+  const s = sel.trim();
+  if (!s) return false;
+  if (s.includes(' ')) {
+    const parts = s.split(/\s+/);
+    const leaf = parts[parts.length - 1];
+    if (!matchesSimpleSelector(el, leaf)) return false;
+    let parent = el.parentNode;
+    for (let i = parts.length - 2; i >= 0; i -= 1) {
+      let found = false;
+      while (parent) {
+        if (matchesSimpleSelector(parent, parts[i])) {
+          found = true;
+          parent = parent.parentNode;
+          break;
+        }
+        parent = parent.parentNode;
+      }
+      if (!found) return false;
+    }
+    return true;
+  }
+  const attrRe = /\[([^=\]]+)(?:="([^"]*)")?\]/g;
+  if (s.includes('[')) {
+    const prefix = s.slice(0, s.indexOf('['));
+    if (prefix && !matchesSimpleSelector(el, prefix)) return false;
+    let matchedAny = false;
+    let m;
+    while ((m = attrRe.exec(s)) !== null) {
+      matchedAny = true;
+      const [, attrName, attrVal] = m;
+      const got = el.getAttribute(attrName);
+      if (got === null) return false;
+      if (attrVal !== undefined && got !== attrVal) return false;
+    }
+    return matchedAny;
+  }
+  if (s.startsWith('#')) return el.id === s.slice(1);
+  if (s.startsWith('.')) {
+    const classes = s.slice(1).split('.');
+    return classes.every((c) => el.classList.contains(c));
+  }
+  return el.tagName.toLowerCase() === s.toLowerCase();
+}
+
+function queryElements(root, selector) {
+  const out = [];
+  const walk = (node) => {
+    for (const child of node.children || []) {
+      if (matchesSimpleSelector(child, selector)) out.push(child);
+      walk(child);
+    }
+  };
+  walk(root);
+  return out;
+}
+
+function createFakeDocument() {
+  const doc = {
+    _byId: new Map(),
+    title: '',
+    activeElement: null,
+    documentElement: { lang: 'zh-CN' },
+    body: null,
+    createElement(tag) {
+      return createFakeElement(tag, doc);
+    },
+    createElementNS(_ns, tag) {
+      return createFakeElement(tag, doc);
+    },
+    getElementById(id) {
+      return doc._byId.get(id) || null;
+    },
+    querySelectorAll(sel) {
+      return queryElements(doc.body, sel);
+    },
+    querySelector(sel) {
+      return queryElements(doc.body, sel)[0] || null;
+    },
+  };
+  doc.body = createFakeElement('body', doc);
+  return doc;
+}
+
+function flushMicrotasks() {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+function loadSharedAndI18n({ lang = 'zh-CN' } = {}) {
+  const doc = createFakeDocument();
+  const sandbox = {
+    window: null,
+    document: doc,
+    navigator: { language: lang },
+    URL,
+    URLSearchParams,
+    Headers,
+    performance: { now: () => Date.now() },
+    setTimeout,
+    clearTimeout,
+    requestAnimationFrame: (cb) => cb(),
+    cancelAnimationFrame: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    console,
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  sandbox.location = { href: 'http://127.0.0.1:54267/settings', search: '' };
+  sandbox.__AGY_CU_BOOT__ = { language: lang, version: '0.3.19', token: 'admin-tok' };
+  vm.createContext(sandbox);
+  vm.runInContext(readUi('shared.js'), sandbox);
+  vm.runInContext(readUi('i18n.js'), sandbox);
+  return { sandbox, doc };
+}
+
+function createSettingsHarness({ fetchHandler, lang = 'zh-CN' }) {
+  const doc = createFakeDocument();
+  const clipboardWrites = [];
+  const winListeners = new Map();
+
+  const make = (tag, id = '', className = '', attrs = {}, parent = doc.body) => {
+    const el = createFakeElement(tag, doc, { id, className, attrs });
+    parent.append(el);
+    return el;
+  };
+
+  // Header & 4-tab nav
+  make('header', 'page-header-wrap');
+  make('main', 'main-scroll');
+  make('h2', 'section-title');
+  make('p', 'section-desc');
+  make('span', 'nav-version');
+  make('span', 'about-version');
+  make('button', 'nav-update-pill', 'hidden');
+  make('span', 'save-badge', 'save-badge hidden');
+  make('div', 'toast', 'toast hidden');
+
+  const tabsNav = make('nav', '', 'cu-tabs');
+  for (const tabKey of ['overview', 'preview', 'mcp', 'host']) {
+    make('button', '', `nav-item${tabKey === 'overview' ? ' active' : ''}`, { 'data-tab': tabKey }, tabsNav);
+    make('section', `tab-${tabKey}`, `tab-panel${tabKey === 'overview' ? '' : ' hidden'}`);
+  }
+
+  // Minimal required base settings DOM nodes
+  for (const id of [
+    'kpi-driver', 'kpi-driver-sub', 'kpi-driver-dot',
+    'kpi-perms', 'kpi-perms-sub', 'kpi-perms-dot',
+    'kpi-profile', 'kpi-profile-sub',
+    'kpi-perf', 'kpi-perf-sub', 'kpi-perf-dot',
+    'pip-hero-badge', 'pip-status-detail', 'btn-nav-pip',
+    'telemetry-detail', 'cdp-pill', 'cdp-detail',
+    'settings-path-hint', 'native-stream-detail', 'btn-open-screen-rec',
+    'update-detail', 'btn-check-update', 'btn-check-update-label', 'btn-apply-update',
+    'budget-summary', 'budget-savings', 'budget-fill', 'tool-groups',
+    'set-quality-val', 'set-quality-desc', 'row-jpeg-quality',
+  ]) {
+    make('div', id);
+  }
+  for (const id of [
+    'toggle-auto-pip-overview', 'set-auto-pip', 'set-pip-only-host', 'set-pip-virtual-cursor',
+    'set-autofollow', 'set-left-sidebar', 'set-auto-check-updates', 'set-auto-install-updates',
+    'toggle-telemetry',
+  ]) {
+    make('input', id);
+  }
+  for (const id of [
+    'set-pip-corner', 'set-pip-size', 'set-pip-autohide', 'set-fps',
+    'set-format', 'set-quality', 'set-compact-dim', 'set-expanded-dim',
+    'set-vdisp-preset', 'set-vdisp-name', 'set-driver-path', 'set-language',
+  ]) {
+    const el = make('select', id);
+    el.options = [];
+  }
+
+  // Section III #11: Driver Runtime Cockpit DOM inside #tab-overview
+  const tabOverview = doc.getElementById('tab-overview');
+  const cockpitCard = make('div', 'card-driver-cockpit', 'card', {}, tabOverview);
+  make('span', 'driver-cockpit-version', 'about-ver-pill', {}, cockpitCard);
+  make('span', 'driver-update-pill', 'status-pill', {}, cockpitCard);
+  make('button', 'btn-driver-refresh', 'btn-secondary', {}, cockpitCard);
+  make('div', 'driver-cockpit-loading', 'driver-banner hidden', {}, cockpitCard);
+  make('div', 'driver-cockpit-offline', 'driver-banner driver-banner-warn hidden', {}, cockpitCard);
+  make('div', 'driver-version-detail', 'row-desc', {}, cockpitCard);
+  make('button', 'btn-driver-check-update', 'btn-secondary', {}, cockpitCard);
+  make('button', 'btn-driver-apply-update', 'btn-primary hidden', {}, cockpitCard);
+  make('div', 'driver-channel-desc', 'row-desc', {}, cockpitCard);
+
+  const chSeg = make('div', 'driver-channel-segmented', 'compact-segmented', {}, cockpitCard);
+  make('button', '', 'compact-seg-btn active', { 'data-channel': 'stable' }, chSeg);
+  make('button', '', 'compact-seg-btn', { 'data-channel': 'nightly' }, chSeg);
+
+  make('button', 'btn-driver-selftest', 'btn-secondary', {}, cockpitCard);
+  const checksGrid = make('div', 'driver-checks-grid', 'driver-checks-grid', {}, cockpitCard);
+  for (const checkKey of ['permissions', 'screen', 'pointer', 'typing']) {
+    const pill = make('div', `driver-check-${checkKey}`, 'driver-check-pill', { 'data-check': checkKey }, checksGrid);
+    make('span', '', 'check-dot', {}, pill);
+    make('span', '', 'check-label', {}, pill);
+    make('span', '', 'check-state', {}, pill);
+  }
+  const testDetails = make('details', 'driver-selftest-details', 'driver-details hidden', {}, cockpitCard);
+  make('pre', 'driver-selftest-raw', 'doctor-output driver-pre', {}, testDetails);
+
+  make('button', 'btn-driver-diagnose', 'btn-secondary', {}, cockpitCard);
+  make('button', 'btn-driver-diagnose-copy', 'btn-ghost hidden', {}, cockpitCard);
+  make('span', 'driver-tcc-bundle', 'tcc-v mono', {}, cockpitCard);
+  make('span', 'driver-tcc-responsible', 'tcc-v mono', {}, cockpitCard);
+  make('span', 'driver-tcc-daemon', 'tcc-v mono', {}, cockpitCard);
+  make('span', 'driver-tcc-status', 'tcc-v mono', {}, cockpitCard);
+  const diagDetails = make('details', 'driver-diagnose-details', 'driver-details hidden', {}, cockpitCard);
+  make('pre', 'driver-diagnose-output', 'doctor-output driver-pre', {}, diagDetails);
+
+  // Section III #11: Virtual Cursor Workshop DOM inside #tab-preview
+  const tabPreview = doc.getElementById('tab-preview');
+  const workshopCard = make('div', 'card-cursor-workshop', 'card', {}, tabPreview);
+  make('span', 'cursor-workshop-status', 'status-pill hidden', {}, workshopCard);
+  make('button', 'btn-cursor-reset', 'btn-secondary', {}, workshopCard);
+  make('div', 'cursor-workshop-banner', 'driver-banner hidden', {}, workshopCard);
+
+  const styleGrid = make('div', 'cursor-style-grid', 'cursor-style-grid', {}, workshopCard);
+  for (const st of ['signature_arc', 'spring_settle', 'magnetic', 'comet_swoop', 'adaptive', 'classic']) {
+    make('button', '', 'cursor-style-btn', { 'data-cursor-style': st }, styleGrid);
+  }
+
+  const timingSeg = make('div', 'cursor-timing-segmented', 'compact-segmented', {}, workshopCard);
+  for (const tm of ['steady', 'native', 'fitts', 'fixed']) {
+    make('button', '', 'compact-seg-btn', { 'data-cursor-timing': tm }, timingSeg);
+  }
+
+  const effectsList = make('div', 'cursor-effects-list', 'cursor-effects-list', {}, workshopCard);
+  for (const eff of ['trail', 'glow', 'magnet', 'ripple', 'squish']) {
+    const row = make('div', '', 'cursor-effect-row', { 'data-effect-row': eff }, effectsList);
+    for (const val of ['default', 'on', 'off']) {
+      make('button', '', 'compact-seg-btn', { 'data-cursor-effect': eff, 'data-effect-val': val }, row);
+    }
+  }
+
+  const badgesSeg = make('div', 'cursor-badges-segmented', 'compact-segmented', {}, workshopCard);
+  for (const b of ['minimal', 'verbose', 'off']) {
+    make('button', '', 'compact-seg-btn', { 'data-cursor-badges': b }, badgesSeg);
+  }
+
+  const rotateSeg = make('div', 'cursor-rotate-segmented', 'compact-segmented', {}, workshopCard);
+  for (const r of ['heading', 'lean', 'off']) {
+    make('button', '', 'compact-seg-btn', { 'data-cursor-rotate': r }, rotateSeg);
+  }
+
+  const floatSeg = make('div', 'cursor-float-segmented', 'compact-segmented', {}, workshopCard);
+  for (const f of ['on', 'off']) {
+    make('button', '', 'compact-seg-btn', { 'data-cursor-float': f }, floatSeg);
+  }
+
+  const haloSeg = make('div', 'cursor-halo-segmented', 'compact-segmented', {}, workshopCard);
+  for (const h of ['on', 'off']) {
+    make('button', '', 'compact-seg-btn', { 'data-cursor-halo': h }, haloSeg);
+  }
+
+  make('div', 'cursor-themes-list', 'cursor-themes-chips', {}, workshopCard);
+
+  const sandbox = {
+    window: null,
+    document: doc,
+    navigator: {
+      language: lang,
+      clipboard: {
+        async writeText(text) {
+          clipboardWrites.push(String(text));
+        },
+      },
+    },
+    URL,
+    URLSearchParams,
+    Headers,
+    Blob,
+    performance: { now: () => Date.now() },
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    requestAnimationFrame: (cb) => cb(),
+    cancelAnimationFrame: () => {},
+    fetch: fetchHandler,
+    console,
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  sandbox.location = { href: 'http://127.0.0.1:54267/settings', search: '' };
+  sandbox.__AGY_CU_BOOT__ = { language: lang, version: '0.3.19', token: 'admin-tok' };
+  sandbox.addEventListener = (type, fn) => {
+    if (!winListeners.has(type)) winListeners.set(type, []);
+    winListeners.get(type).push(fn);
+  };
+  sandbox.removeEventListener = () => {};
+
+  vm.createContext(sandbox);
+  vm.runInContext(readUi('shared.js'), sandbox);
+  vm.runInContext(readUi('i18n.js'), sandbox);
+  vm.runInContext(readUi('settings.js'), sandbox);
+
+  return { sandbox, doc, clipboardWrites };
+}
+
+test('SHARED.computeContainRect computes exact contain geometry and handles edge cases safely', () => {
+  const { sandbox } = loadSharedAndI18n();
+  const { computeContainRect } = sandbox.AgyCuShared;
+  assert.equal(typeof computeContainRect, 'function');
+
+  // Wide source inside 400x300 viewport -> 400x200 centered vertically
+  assert.deepEqual({ ...computeContainRect(400, 300, 1600, 800) }, {
+    left: 0,
+    top: 50,
+    width: 400,
+    height: 200,
+    scale: 0.25,
+  });
+
+  // Tall source inside 400x300 viewport -> 150x300 centered horizontally
+  assert.deepEqual({ ...computeContainRect(400, 300, 400, 800) }, {
+    left: 125,
+    top: 0,
+    width: 150,
+    height: 300,
+    scale: 0.375,
+  });
+
+  // Exact aspect match -> fills viewport with no letterboxing
+  assert.deepEqual({ ...computeContainRect(400, 300, 800, 600) }, {
+    left: 0,
+    top: 0,
+    width: 400,
+    height: 300,
+    scale: 0.5,
+  });
+
+  // Invalid/zero viewport -> safe zero box (no NaN / Infinity)
+  assert.deepEqual({ ...computeContainRect(0, 300, 800, 600) }, {
+    left: 0,
+    top: 0,
+    width: 0,
+    height: 0,
+    scale: 1,
+  });
+  assert.deepEqual({ ...computeContainRect(NaN, -10, 800, 600) }, {
+    left: 0,
+    top: 0,
+    width: 0,
+    height: 0,
+    scale: 1,
+  });
+
+  // Missing source dims -> fills viewport with scale=1
+  assert.deepEqual({ ...computeContainRect(400, 300, 0, 0) }, {
+    left: 0,
+    top: 0,
+    width: 400,
+    height: 300,
+    scale: 1,
+  });
+
+  // Verify shared.js reuses computeContainRect inside createVirtualCursorOverlay
+  const sharedSrc = readUi('shared.js');
+  assert.match(sharedSrc, /computeContainRect\(boxW,\s*boxH,/);
+});
+
+test('SHARED.ICONS exposes all 7 Section III icons while preserving all existing icons', () => {
+  const { sandbox } = loadSharedAndI18n();
+  const { ICONS } = sandbox.AgyCuShared;
+
+  const existingIcons = [
+    'pause', 'play', 'stop', 'expand', 'restore', 'pin', 'camera',
+    'copyImg', 'popout', 'close', 'focus', 'toDisplay', 'toMain', 'zoomIn', 'zoomOut',
+  ];
+  const newIcons = ['record', 'stopRecord', 'xray', 'export', 'finder', 'sparkles', 'refresh'];
+
+  for (const name of [...existingIcons, ...newIcons]) {
+    assert.equal(typeof ICONS[name], 'string', `Expected SHARED.ICONS.${name} to be a string`);
+    assert.match(ICONS[name], /^<svg\s[\s\S]*<\/svg>$/, `SHARED.ICONS.${name} must be a valid SVG markup string`);
+  }
+});
+
+test('i18n.js has 100% zh-CN/en parity across all Section III (#8/#9/#10/#11) keys and preserves UI hygiene', () => {
+  const i18nSrc = readUi('i18n.js');
+  const { sandbox } = loadSharedAndI18n({ lang: 'zh-CN' });
+  const I18N = sandbox.AgyCuI18n;
+
+  const dictMatch = i18nSrc.match(/'zh-CN':\s*\{([\s\S]*?)\n    \},\n\n    en:\s*\{([\s\S]*?)\n    \},\n  \};/);
+  assert.ok(dictMatch, 'Expected zh-CN and en dictionaries in i18n.js');
+  const extractKeys = (block) => [...block.matchAll(/^\s*'([^']+)':/gm)].map((m) => m[1]);
+  const zhKeys = extractKeys(dictMatch[1]);
+  const enKeys = extractKeys(dictMatch[2]);
+  const zhSet = new Set(zhKeys);
+  const enSet = new Set(enKeys);
+
+  assert.equal(zhKeys.length, zhSet.size, 'zh-CN dictionary must have no duplicate keys');
+  assert.equal(enKeys.length, enSet.size, 'en dictionary must have no duplicate keys');
+  assert.deepEqual(zhKeys.filter((k) => !enSet.has(k)), [], 'Every zh-CN key must exist in en');
+  assert.deepEqual(enKeys.filter((k) => !zhSet.has(k)), [], 'Every en key must exist in zh-CN');
+
+  const requiredSection3Keys = [
+    // #8
+    'pip.ui.tip_record_start', 'pip.ui.tip_record_stop', 'pip.ui.toast_rec_started',
+    'pip.ui.toast_rec_stopped', 'pip.ui.toast_rec_fail', 'pip.ui.btn_reveal_finder',
+    'pip.menu.start_recording', 'pip.menu.stop_recording', 'aux.rec_start', 'aux.rec_stop',
+    'aux.rec_macos_only', 'aux.rec_reveal', 'aux.rec_saved', 'aux.rec_fail',
+    // #9
+    'aux.timeline.badge_fg', 'aux.timeline.badge_err', 'aux.timeline.badge_clip',
+    'aux.timeline.badge_kill', 'aux.timeline.export_steps', 'aux.timeline.export_script',
+    'aux.timeline.export_copied', 'aux.timeline.export_empty', 'aux.timeline.export_fail',
+    'aux.timeline.filmstrip_title', 'aux.sse_live',
+    // #10
+    'aux.xray.toggle', 'aux.xray.refresh', 'aux.xray.loading', 'aux.xray.empty',
+    'aux.xray.error', 'aux.xray.copied', 'aux.xray.hint',
+    // #11
+    'settings.driver.title', 'settings.driver.sub', 'settings.driver.refresh',
+    'settings.driver.offline_title', 'settings.driver.channel_title',
+    'settings.driver.apply_update', 'settings.driver.apply_confirm',
+    'settings.driver.selftest_run', 'settings.driver.diagnose_run',
+    'settings.cursor_workshop.title', 'settings.cursor_workshop.style_signature_arc',
+    'settings.cursor_workshop.timing_steady', 'settings.cursor_workshop.effect_trail',
+    'settings.cursor_workshop.reset',
+  ];
+
+  for (const key of requiredSection3Keys) {
+    I18N.setLang('zh-CN');
+    const zhVal = I18N.t(key);
+    assert.ok(zhVal && zhVal !== key, `Missing zh-CN translation for ${key}`);
+    I18N.setLang('en');
+    const enVal = I18N.t(key);
+    assert.ok(enVal && enVal !== key, `Missing en translation for ${key}`);
+  }
+
+  // Zero ES module syntax & zero forbidden strings in owned files
+  for (const file of ['shared.js', 'i18n.js', 'settings.js']) {
+    const src = readUi(file);
+    assert.doesNotMatch(src, /^\s*(import|export)\s+/m, `${file} must remain classic IIFE`);
+    assert.doesNotMatch(src, /\/Users\/lu|Powertools/, `${file} must not contain private paths or forbidden brand text`);
+  }
+  for (const file of ['settings.html', 'settings.css']) {
+    const src = readUi(file);
+    assert.doesNotMatch(src, /\/Users\/lu|Powertools/, `${file} must not contain private paths or forbidden brand text`);
+  }
+});
+
+test('Settings HTML preserves strict 4-tab invariant and package.json version lockstep', () => {
+  const html = readUi('settings.html');
+  const settingsJs = readUi('settings.js');
+  const pkgVersion = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8')).version;
+  const escapedVer = pkgVersion.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+  const tabMatches = [...html.matchAll(/class="nav-item[^"]*"\s+data-tab="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(tabMatches, ['overview', 'preview', 'mcp', 'host'], 'Settings must strictly retain the existing 4 tabs');
+
+  const panelMatches = [...html.matchAll(/<section\s+id="tab-([^"]+)"\s+class="tab-panel/g)].map((m) => m[1]);
+  assert.deepEqual(panelMatches, ['overview', 'preview', 'mcp', 'host']);
+
+  // Verify #card-driver-cockpit is inside #tab-overview and #card-cursor-workshop is inside #tab-preview
+  const overviewStart = html.indexOf('id="tab-overview"');
+  const previewStart = html.indexOf('id="tab-preview"');
+  const mcpStart = html.indexOf('id="tab-mcp"');
+  const cockpitPos = html.indexOf('id="card-driver-cockpit"');
+  const workshopPos = html.indexOf('id="card-cursor-workshop"');
+  assert.ok(cockpitPos > overviewStart && cockpitPos < previewStart, '#card-driver-cockpit must live inside #tab-overview');
+  assert.ok(workshopPos > previewStart && workshopPos < mcpStart, '#card-cursor-workshop must live inside #tab-preview');
+
+  // Version literals stay in lockstep with package.json
+  assert.match(html, new RegExp(`id="nav-version"[^>]*>v${escapedVer}<`));
+  assert.match(html, new RegExp(`id="about-version"[^>]*>v${escapedVer}<`));
+  assert.match(settingsJs, new RegExp(`'${escapedVer}'`));
+});
+
+test('Driver Runtime Cockpit hydrates, switches channel, enforces 2-step update, runs manual 4-check self-test & diagnose + copy', async () => {
+  const calls = [];
+  let driverPayload = {
+    ok: true,
+    available: true,
+    version: '0.73.0',
+    update: {
+      current_version: '0.73.0',
+      latest_version: '0.74.0',
+      update_available: true,
+      current_channel: 'stable',
+      selected_channel: 'stable',
+      error: null,
+    },
+    channel: { current_channel: 'stable', selected_channel: 'stable' },
+    permissions: {
+      accessibility: true,
+      screen_recording: true,
+      daemon_running: true,
+      source: {
+        bundle_id: 'com.trycua.driver',
+        responsible_bundle_id: 'com.trycua.driver',
+      },
+    },
+    config: {
+      cursor: {
+        style: 'signature_arc',
+        timing: 'steady',
+        effects: { trail: 'default', glow: 'on', magnet: 'default', ripple: 'default', squish: 'off' },
+        badges: 'minimal',
+        rotate: 'heading',
+        float: 'on',
+        halo: 'on',
+      },
+    },
+    themes: ['cua.default', 'cua.neon'],
+  };
+
+  const { doc, clipboardWrites } = createSettingsHarness({
+    fetchHandler: async (url, opts = {}) => {
+      const method = (opts.method || 'GET').toUpperCase();
+      const body = opts.body ? JSON.parse(opts.body) : null;
+      calls.push({ method, url, body });
+
+      if (url === '/api/settings') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            settings: {
+              language: 'zh-CN',
+              autoPip: true,
+              defaultFps: 'auto',
+              streamFormat: 'jpeg',
+              jpegQuality: 82,
+              compactDimension: 680,
+              expandedDimension: 1600,
+              autoFollow: true,
+              virtualDisplayWidth: 1280,
+              virtualDisplayHeight: 800,
+              virtualDisplayName: 'Agent Desktop',
+              leftSidebarEntry: true,
+              customDriverPath: '',
+              autoCheckUpdates: false,
+              toolProfile: 'desktop',
+              extraTools: [],
+              disableTools: [],
+            },
+            defaults: {},
+            toolsCatalog: [],
+            profileSets: { desktop: [], 'desktop+browser': [], minimal: [] },
+          }),
+        };
+      }
+      if (url.startsWith('/api/diagnostics')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            version: '0.3.19',
+            platform: 'darwin',
+            bridge: { binaryFound: true, binaryPath: '/usr/local/bin/cua-driver', serverInfo: { version: '0.73.0' } },
+            permissions: { accessibility: true, screenRecording: true },
+            pip: { supported: true, visible: false, nativeScreenCaptureAccess: true },
+            cdp: { enabled: true, mounted: true, cdpPort: 50011 },
+          }),
+        };
+      }
+      if (url.startsWith('/api/driver/status')) {
+        return { ok: true, status: 200, json: async () => structuredClone(driverPayload) };
+      }
+      if (url === '/api/driver/channel') {
+        driverPayload.channel.selected_channel = body.channel;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            channel: { current_channel: 'stable', selected_channel: body.channel },
+          }),
+        };
+      }
+      if (url === '/api/driver/update') {
+        driverPayload.version = '0.74.0';
+        driverPayload.update.current_version = '0.74.0';
+        driverPayload.update.update_available = false;
+        driverPayload.channel.current_channel = driverPayload.channel.selected_channel;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true, updated: true, newVersion: '0.74.0' }),
+        };
+      }
+      if (url === '/api/driver/test') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            passed: false,
+            exitCode: 1,
+            result: {
+              checks: [
+                { name: 'permissions', passed: true },
+                { name: 'screen', passed: true },
+                { name: 'pointer', passed: true },
+                { name: 'typing', passed: false, detail: 'TextEdit timed out' },
+              ],
+            },
+            stdout: 'permissions: PASS\nscreen: PASS\npointer: PASS\ntyping: FAIL',
+          }),
+        };
+      }
+      if (url === '/api/driver/diagnose') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            exitCode: 0,
+            report: 'cua-driver diagnose report\ndaemon=running\nbundle=com.trycua.driver',
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    },
+  });
+
+  await flushMicrotasks();
+  await flushMicrotasks();
+
+  // 1. Hydrated cleanly and NEVER auto-ran POST /api/driver/test
+  assert.equal(doc.getElementById('driver-cockpit-version').textContent, 'v0.73.0');
+  assert.equal(doc.getElementById('driver-tcc-bundle').textContent, 'com.trycua.driver');
+  assert.equal(doc.getElementById('driver-tcc-responsible').textContent, 'com.trycua.driver');
+  assert.equal(doc.getElementById('btn-driver-apply-update').classList.contains('hidden'), false);
+  assert.equal(calls.some((c) => c.url === '/api/driver/test'), false, 'Self-test MUST NOT auto-run on page open');
+
+  // 2. Refresh button hits /api/driver/status?force=1
+  doc.getElementById('btn-driver-refresh').click();
+  await flushMicrotasks();
+  assert.equal(calls.some((c) => c.url === '/api/driver/status?force=1'), true);
+
+  // 3. Switch channel stable -> nightly
+  const nightlyBtn = doc.querySelector('#driver-channel-segmented [data-channel="nightly"]');
+  nightlyBtn.click();
+  await flushMicrotasks();
+  const channelCall = calls.find((c) => c.url === '/api/driver/channel');
+  assert.deepEqual(channelCall?.body, { channel: 'nightly' });
+  assert.equal(nightlyBtn.classList.contains('active'), true);
+
+  // 4. 2-step confirm Apply Upgrade: click 1 arms, click 2 posts { apply: true }
+  const applyBtn = doc.getElementById('btn-driver-apply-update');
+  applyBtn.click();
+  assert.equal(applyBtn.classList.contains('armed'), true);
+  assert.equal(calls.some((c) => c.url === '/api/driver/update'), false, 'First click must only arm confirmation');
+
+  applyBtn.click();
+  await flushMicrotasks();
+  await flushMicrotasks();
+  const updateCall = calls.find((c) => c.url === '/api/driver/update');
+  assert.deepEqual(updateCall?.body, { apply: true });
+  assert.equal(doc.getElementById('driver-cockpit-version').textContent, 'v0.74.0');
+  assert.equal(applyBtn.classList.contains('hidden'), true);
+
+  // 5. Manual 4-check self-test renders structured pass/fail pills + raw details
+  doc.getElementById('btn-driver-selftest').click();
+  await flushMicrotasks();
+  assert.equal(doc.getElementById('driver-check-permissions').classList.contains('pass'), true);
+  assert.equal(doc.getElementById('driver-check-screen').classList.contains('pass'), true);
+  assert.equal(doc.getElementById('driver-check-pointer').classList.contains('pass'), true);
+  assert.equal(doc.getElementById('driver-check-typing').classList.contains('fail'), true);
+  assert.equal(doc.getElementById('driver-selftest-details').classList.contains('hidden'), false);
+  assert.match(doc.getElementById('driver-selftest-raw').textContent, /typing: FAIL/);
+
+  // 6. Deep Diagnose + Copy
+  doc.getElementById('btn-driver-diagnose').click();
+  await flushMicrotasks();
+  assert.equal(doc.getElementById('driver-diagnose-details').classList.contains('hidden'), false);
+  assert.equal(doc.getElementById('driver-diagnose-details').open, true);
+  assert.match(doc.getElementById('driver-diagnose-output').textContent, /cua-driver diagnose report/);
+  const copyBtn = doc.getElementById('btn-driver-diagnose-copy');
+  assert.equal(copyBtn.classList.contains('hidden'), false);
+  copyBtn.click();
+  await flushMicrotasks();
+  assert.equal(clipboardWrites.length, 1);
+  assert.match(clipboardWrites[0], /bundle=com\.trycua\.driver/);
+});
+
+test('Driver Cockpit & Virtual Cursor Workshop enter clean offline state when cua-driver is unavailable', async () => {
+  const { doc } = createSettingsHarness({
+    fetchHandler: async (url) => {
+      if (url === '/api/settings') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            settings: {
+              language: 'en',
+              autoPip: true,
+              defaultFps: 'auto',
+              streamFormat: 'jpeg',
+              jpegQuality: 82,
+              compactDimension: 680,
+              expandedDimension: 1600,
+              autoFollow: true,
+              virtualDisplayWidth: 1280,
+              virtualDisplayHeight: 800,
+              virtualDisplayName: 'Agent Desktop',
+              leftSidebarEntry: true,
+              customDriverPath: '',
+              autoCheckUpdates: false,
+              toolProfile: 'desktop',
+              extraTools: [],
+              disableTools: [],
+            },
+            defaults: {},
+            toolsCatalog: [],
+            profileSets: { desktop: [], 'desktop+browser': [], minimal: [] },
+          }),
+        };
+      }
+      if (url.startsWith('/api/diagnostics')) {
+        return { ok: true, status: 200, json: async () => ({ ok: true, version: '0.3.19', platform: 'darwin', bridge: { binaryFound: false } }) };
+      }
+      if (url.startsWith('/api/driver/status')) {
+        return { ok: true, status: 200, json: async () => ({ ok: true, available: false }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    },
+  });
+
+  await flushMicrotasks();
+  await flushMicrotasks();
+
+  assert.equal(doc.getElementById('driver-cockpit-offline').classList.contains('hidden'), false);
+  assert.equal(doc.getElementById('cursor-workshop-banner').classList.contains('hidden'), false);
+  assert.equal(doc.getElementById('btn-driver-refresh').disabled, false, 'Refresh must stay enabled to recover');
+  assert.equal(doc.getElementById('btn-driver-check-update').disabled, true);
+  assert.equal(doc.getElementById('btn-driver-selftest').disabled, true);
+  assert.equal(doc.getElementById('btn-driver-diagnose').disabled, true);
+  assert.equal(doc.getElementById('btn-cursor-reset').disabled, true);
+  for (const btn of doc.querySelectorAll('#driver-channel-segmented .compact-seg-btn')) {
+    assert.equal(btn.disabled, true);
+  }
+  for (const btn of doc.querySelectorAll('#cursor-style-grid [data-cursor-style]')) {
+    assert.equal(btn.disabled, true);
+  }
+});
+
+test('Virtual Cursor Workshop mutates style/timing/effects/badges/rotate/float/halo, resets defaults, and rolls back fail-closed on API error', async () => {
+  const posted = [];
+  let failNext = false;
+  let cursorState = {
+    style: 'signature_arc',
+    timing: 'steady',
+    effects: { trail: 'default', glow: 'default', magnet: 'default', ripple: 'default', squish: 'default' },
+    badges: 'minimal',
+    rotate: 'heading',
+    float: 'on',
+    halo: 'on',
+  };
+
+  const { doc } = createSettingsHarness({
+    fetchHandler: async (url, opts = {}) => {
+      const body = opts.body ? JSON.parse(opts.body) : null;
+      if (url === '/api/settings') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            settings: {
+              language: 'en',
+              autoPip: true,
+              defaultFps: 'auto',
+              streamFormat: 'jpeg',
+              jpegQuality: 82,
+              compactDimension: 680,
+              expandedDimension: 1600,
+              autoFollow: true,
+              virtualDisplayWidth: 1280,
+              virtualDisplayHeight: 800,
+              virtualDisplayName: 'Agent Desktop',
+              leftSidebarEntry: true,
+              customDriverPath: '',
+              autoCheckUpdates: false,
+              toolProfile: 'desktop',
+              extraTools: [],
+              disableTools: [],
+            },
+            defaults: {},
+            toolsCatalog: [],
+            profileSets: { desktop: [], 'desktop+browser': [], minimal: [] },
+          }),
+        };
+      }
+      if (url.startsWith('/api/diagnostics')) {
+        return { ok: true, status: 200, json: async () => ({ ok: true, version: '0.3.19', platform: 'darwin', bridge: { binaryFound: true } }) };
+      }
+      if (url.startsWith('/api/driver/status')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            available: true,
+            version: '0.73.0',
+            update: { update_available: false, current_version: '0.73.0', latest_version: '0.73.0' },
+            channel: { current_channel: 'stable', selected_channel: 'stable' },
+            config: { cursor: structuredClone(cursorState) },
+            themes: ['cua.default'],
+          }),
+        };
+      }
+      if (url === '/api/driver/cursor-config') {
+        posted.push(body);
+        if (failNext) {
+          failNext = false;
+          return { ok: false, status: 400, json: async () => ({ ok: false, error: 'INVALID_CURSOR_OPTION' }) };
+        }
+        if (body.reset) {
+          cursorState = {
+            style: 'signature_arc',
+            timing: 'steady',
+            effects: { trail: 'default', glow: 'default', magnet: 'default', ripple: 'default', squish: 'default' },
+            badges: 'minimal',
+            rotate: 'heading',
+            float: 'on',
+            halo: 'on',
+          };
+        } else {
+          if (body.style) cursorState.style = body.style;
+          if (body.timing) cursorState.timing = body.timing;
+          if (body.effects) cursorState.effects = { ...cursorState.effects, ...body.effects };
+          if (body.badges) cursorState.badges = body.badges;
+          if (body.rotate) cursorState.rotate = body.rotate;
+          if (body.float) cursorState.float = body.float;
+          if (body.halo) cursorState.halo = body.halo;
+        }
+        return { ok: true, status: 200, json: async () => ({ ok: true, config: { cursor: structuredClone(cursorState) } }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    },
+  });
+
+  await flushMicrotasks();
+  await flushMicrotasks();
+
+  // Read-only theme chip rendered
+  const themeChips = doc.querySelectorAll('#cursor-themes-list .theme-chip');
+  assert.equal(themeChips.length, 1);
+  assert.equal(themeChips[0].textContent, 'cua.default');
+
+  // Style -> comet_swoop
+  const cometBtn = doc.querySelector('#cursor-style-grid [data-cursor-style="comet_swoop"]');
+  cometBtn.click();
+  await flushMicrotasks();
+  assert.deepEqual(posted.at(-1), { style: 'comet_swoop' });
+  assert.equal(cometBtn.classList.contains('active'), true);
+
+  // Timing -> fitts
+  const fittsBtn = doc.querySelector('#cursor-timing-segmented [data-cursor-timing="fitts"]');
+  fittsBtn.click();
+  await flushMicrotasks();
+  assert.deepEqual(posted.at(-1), { timing: 'fitts' });
+  assert.equal(fittsBtn.classList.contains('active'), true);
+
+  // Effect trail -> on
+  const trailOnBtn = doc.querySelector('#cursor-effects-list [data-cursor-effect="trail"][data-effect-val="on"]');
+  trailOnBtn.click();
+  await flushMicrotasks();
+  assert.deepEqual(posted.at(-1), { effects: { trail: 'on' } });
+  assert.equal(trailOnBtn.classList.contains('active'), true);
+
+  // Badges -> verbose, Rotate -> lean, Float -> off, Halo -> off
+  doc.querySelector('#cursor-badges-segmented [data-cursor-badges="verbose"]').click();
+  await flushMicrotasks();
+  assert.deepEqual(posted.at(-1), { badges: 'verbose' });
+
+  doc.querySelector('#cursor-rotate-segmented [data-cursor-rotate="lean"]').click();
+  await flushMicrotasks();
+  assert.deepEqual(posted.at(-1), { rotate: 'lean' });
+
+  doc.querySelector('#cursor-float-segmented [data-cursor-float="off"]').click();
+  await flushMicrotasks();
+  assert.deepEqual(posted.at(-1), { float: 'off' });
+
+  doc.querySelector('#cursor-halo-segmented [data-cursor-halo="off"]').click();
+  await flushMicrotasks();
+  assert.deepEqual(posted.at(-1), { halo: 'off' });
+
+  // Fail-closed rollback when server rejects a mutation
+  failNext = true;
+  const classicBtn = doc.querySelector('#cursor-style-grid [data-cursor-style="classic"]');
+  classicBtn.click();
+  await flushMicrotasks();
+  assert.equal(cometBtn.classList.contains('active'), true, 'Active style must remain rolled back to comet_swoop');
+  assert.equal(classicBtn.classList.contains('active'), false);
+  assert.equal(doc.getElementById('toast').classList.contains('error'), true);
+  assert.match(doc.getElementById('toast').textContent, /INVALID_CURSOR_OPTION/);
+
+  // Reset Defaults
+  doc.getElementById('btn-cursor-reset').click();
+  await flushMicrotasks();
+  assert.deepEqual(posted.at(-1), { reset: true });
+  assert.equal(
+    doc.querySelector('#cursor-style-grid [data-cursor-style="signature_arc"]').classList.contains('active'),
+    true,
+  );
+  assert.equal(
+    doc.querySelector('#cursor-timing-segmented [data-cursor-timing="steady"]').classList.contains('active'),
+    true,
+  );
+  assert.equal(
+    doc.querySelector('#cursor-effects-list [data-cursor-effect="trail"][data-effect-val="default"]').classList.contains('active'),
+    true,
+  );
+});

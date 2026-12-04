@@ -12,6 +12,12 @@
   const apiFetch = SHARED.createApiFetch(TOKEN);
 
   const TAB_KEYS = ['overview', 'preview', 'mcp', 'host'];
+  const CURSOR_STYLES = ['signature_arc', 'spring_settle', 'magnetic', 'comet_swoop', 'adaptive', 'classic'];
+  const CURSOR_TIMINGS = ['steady', 'native', 'fitts', 'fixed'];
+  const CURSOR_EFFECTS = ['trail', 'glow', 'magnet', 'ripple', 'squish'];
+  const CURSOR_BADGES = ['minimal', 'verbose', 'off'];
+  const CURSOR_ROTATES = ['heading', 'lean', 'off'];
+  const DRIVER_CHECK_KEYS = ['permissions', 'screen', 'pointer', 'typing'];
 
   const state = {
     tab: 'overview',
@@ -29,20 +35,37 @@
     selectedToolName: '',
     resetArmed: false,
     resetTimer: null,
+    // Section III #11: Driver Runtime Cockpit & Virtual Cursor Workshop
+    driverStatus: null,
+    driverLoading: true,
+    driverError: '',
+    driverChannelBusy: false,
+    driverUpdateArmed: false,
+    driverUpdateArmTimer: null,
+    driverUpdateBusy: false,
+    driverTestBusy: false,
+    driverTestResult: null,
+    driverDiagnoseBusy: false,
+    driverDiagnoseText: '',
+    cursorBusy: false,
+    cursorConfig: null,
+    cursorThemes: [],
   };
 
   const $ = (id) => document.getElementById(id);
 
   let toastTimer = null;
   let saveBadgeTimer = null;
+  let driverLoadGen = 0;
 
-  function showToast(msg) {
+  function showToast(msg, { error = false } = {}) {
     const el = $('toast');
     if (!el) return;
     el.textContent = msg;
+    el.classList.toggle('error', Boolean(error));
     el.classList.remove('hidden');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.add('hidden'), 2600);
+    toastTimer = setTimeout(() => el.classList.add('hidden'), error ? 3600 : 2600);
   }
 
   function flashSaved(label) {
@@ -564,7 +587,7 @@
     const d = state.diagnostics;
     if (!d) return;
 
-    const verText = `v${d.version || BOOT.version || '0.3.19'}`;
+    const verText = `v${d.version || BOOT.version || '0.3.20'}`;
     if ($('nav-version')) $('nav-version').textContent = verText;
     if ($('about-version')) $('about-version').textContent = verText;
 
@@ -901,7 +924,765 @@
     }
   }
 
+  function formatVersionLabel(ver) {
+    const clean = String(ver || '').trim().replace(/^v/i, '');
+    return clean ? `v${clean}` : '--';
+  }
+
+  function normalizeTriState(val) {
+    if (val === true || val === 'on') return 'on';
+    if (val === false || val === 'off') return 'off';
+    return 'default';
+  }
+
+  function normalizeOnOff(val, fallback = 'on') {
+    if (val === false || val === 'off') return 'off';
+    if (val === true || val === 'on') return 'on';
+    return fallback;
+  }
+
+  function cloneCursorConfig(cfg) {
+    if (!cfg) return null;
+    return {
+      style: cfg.style,
+      timing: cfg.timing,
+      effects: { ...(cfg.effects || {}) },
+      badges: cfg.badges,
+      rotate: cfg.rotate,
+      float: cfg.float,
+      halo: cfg.halo,
+    };
+  }
+
+  function normalizeCursorConfig(raw) {
+    const cur = raw?.config?.cursor || raw?.cursor || raw || {};
+    const motion = cur.motion && typeof cur.motion === 'object' ? cur.motion : {};
+    const rawStyle = String(cur.style ?? motion.style ?? '').trim();
+    const style = CURSOR_STYLES.includes(rawStyle) ? rawStyle : 'signature_arc';
+    const rawTiming = String(cur.timing ?? motion.timing ?? '').trim();
+    const timing = rawTiming === 'default' || !rawTiming
+      ? 'steady'
+      : CURSOR_TIMINGS.includes(rawTiming)
+        ? rawTiming
+        : 'steady';
+    const rawEffects = cur.effects && typeof cur.effects === 'object'
+      ? cur.effects
+      : motion.effects && typeof motion.effects === 'object'
+        ? motion.effects
+        : {};
+    const effects = {};
+    for (const key of CURSOR_EFFECTS) {
+      effects[key] = normalizeTriState(rawEffects[key]);
+    }
+    const rawBadges = String(cur.badges ?? '').trim();
+    const badges = CURSOR_BADGES.includes(rawBadges) ? rawBadges : 'minimal';
+    const rawRotate = String(cur.rotate ?? '').trim();
+    const rotate = CURSOR_ROTATES.includes(rawRotate) ? rawRotate : 'heading';
+    const floatMode = normalizeOnOff(cur.float, 'on');
+    const haloMode = normalizeOnOff(cur.halo, 'on');
+    return { style, timing, effects, badges, rotate, float: floatMode, halo: haloMode };
+  }
+
+  function normalizeThemes(rawThemes) {
+    if (!Array.isArray(rawThemes)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const item of rawThemes) {
+      const label =
+        typeof item === 'string'
+          ? item.trim()
+          : String(item?.id || item?.name || '').trim();
+      if (label && !seen.has(label)) {
+        seen.add(label);
+        out.push(label);
+      }
+    }
+    return out;
+  }
+
+  function normalizeDriverStatus(data) {
+    if (!data || typeof data !== 'object') {
+      return { available: false, version: '', update: {}, channel: {}, permissions: null, config: null, themes: [] };
+    }
+    const upd = data.update && typeof data.update === 'object' ? data.update : {};
+    const ch = data.channel && typeof data.channel === 'object' ? data.channel : {};
+    const version = String(
+      data.version || upd.current_version || upd.currentVersion || ch.current_version || ch.currentVersion || '',
+    ).trim();
+    const available = data.available === false
+      ? false
+      : Boolean(data.available || version || data.config || data.channel || data.update);
+    const currentChannel = String(
+      ch.current_channel || ch.currentChannel || ch.channel || upd.current_channel || upd.currentChannel || 'stable',
+    ).trim() || 'stable';
+    const selectedChannel = String(
+      ch.selected_channel || ch.selectedChannel || ch.channel || upd.selected_channel || upd.selectedChannel || currentChannel,
+    ).trim() || currentChannel;
+    const latestVersion = String(upd.latest_version || upd.latestVersion || version || '').trim();
+    const hasUpdate = Boolean(upd.update_available ?? upd.hasUpdate ?? upd.updateAvailable);
+    const permsRaw = data.permissions && typeof data.permissions === 'object' ? data.permissions : null;
+    const permSrc = permsRaw?.source && typeof permsRaw.source === 'object' ? permsRaw.source : {};
+    const permissions = permsRaw
+      ? {
+          accessibility: typeof permsRaw.accessibility === 'boolean' ? permsRaw.accessibility : null,
+          screenRecording:
+            typeof permsRaw.screenRecording === 'boolean'
+              ? permsRaw.screenRecording
+              : typeof permsRaw.screen_recording === 'boolean'
+                ? permsRaw.screen_recording
+                : null,
+          daemonRunning:
+            typeof permsRaw.daemonRunning === 'boolean'
+              ? permsRaw.daemonRunning
+              : typeof permsRaw.daemon_running === 'boolean'
+                ? permsRaw.daemon_running
+                : null,
+          bundleId: String(
+            permSrc.bundle_id || permSrc.bundleId || permsRaw.bundleId || permsRaw.bundle_id || '',
+          ).trim(),
+          responsibleBundleId: String(
+            permSrc.responsible_bundle_id ||
+              permSrc.responsibleBundleId ||
+              permsRaw.responsibleBundleId ||
+              permsRaw.responsible_bundle_id ||
+              '',
+          ).trim(),
+        }
+      : null;
+
+    return {
+      available,
+      version,
+      update: {
+        hasUpdate,
+        currentVersion: String(upd.current_version || upd.currentVersion || version || '').trim(),
+        latestVersion,
+        error: upd.error ? String(upd.error) : '',
+      },
+      channel: {
+        current: currentChannel === 'nightly' ? 'nightly' : 'stable',
+        selected: selectedChannel === 'nightly' ? 'nightly' : 'stable',
+      },
+      permissions,
+      cursor: available ? normalizeCursorConfig(data) : null,
+      themes: normalizeThemes(data.themes),
+    };
+  }
+
+  function isDriverAvailable() {
+    return Boolean(state.driverStatus && state.driverStatus.available);
+  }
+
+  function normalizeCheckEntryStatus(entry) {
+    if (entry === true) return 'pass';
+    if (entry === false) return 'fail';
+    if (typeof entry === 'string') {
+      const s = entry.toLowerCase();
+      if (s === 'pass' || s === 'passed' || s === 'ok' || s === 'true') return 'pass';
+      if (s === 'skip' || s === 'skipped' || s === 'n/a') return 'skip';
+      if (s === 'fail' || s === 'failed' || s === 'error' || s === 'false') return 'fail';
+      return 'idle';
+    }
+    if (!entry || typeof entry !== 'object') return 'idle';
+    if (entry.skipped === true || String(entry.status || '').toLowerCase() === 'skipped' || String(entry.status || '').toLowerCase() === 'skip') {
+      return 'skip';
+    }
+    if (typeof entry.passed === 'boolean') return entry.passed ? 'pass' : 'fail';
+    if (typeof entry.ok === 'boolean') return entry.ok ? 'pass' : 'fail';
+    if (typeof entry.status === 'string') return normalizeCheckEntryStatus(entry.status);
+    return 'idle';
+  }
+
+  function normalizeSelfTestResult(data) {
+    const checks = { permissions: 'idle', screen: 'idle', pointer: 'idle', typing: 'idle' };
+    const sourceChecks =
+      data?.checks ??
+      data?.result?.checks ??
+      data?.result?.steps ??
+      data?.parsed?.checks ??
+      (data?.result && typeof data.result === 'object' ? data.result : null);
+    if (Array.isArray(sourceChecks)) {
+      for (const item of sourceChecks) {
+        const keyRaw = String(item?.id || item?.key || item?.name || item?.check || '').toLowerCase();
+        const st = normalizeCheckEntryStatus(item);
+        if (keyRaw.includes('perm') || keyRaw.includes('tcc') || keyRaw.includes('access')) {
+          checks.permissions = st;
+        } else if (keyRaw.includes('screen') || keyRaw.includes('capture') || keyRaw.includes('display')) {
+          checks.screen = st;
+        } else if (keyRaw.includes('point') || keyRaw.includes('cursor') || keyRaw.includes('mouse')) {
+          checks.pointer = st;
+        } else if (keyRaw.includes('typ') || keyRaw.includes('text') || keyRaw.includes('key')) {
+          checks.typing = st;
+        }
+      }
+    } else if (sourceChecks && typeof sourceChecks === 'object') {
+      for (const key of DRIVER_CHECK_KEYS) {
+        if (key in sourceChecks) {
+          checks[key] = normalizeCheckEntryStatus(sourceChecks[key]);
+        }
+      }
+    }
+
+    const vals = Object.values(checks);
+    const hasStructured = vals.some((v) => v !== 'idle');
+    const explicitPassed = typeof data?.passed === 'boolean'
+      ? data.passed
+      : typeof data?.result?.passed === 'boolean'
+        ? data.result.passed
+        : typeof data?.healthy === 'boolean'
+          ? data.healthy
+          : Number.isInteger(data?.exitCode)
+            ? data.exitCode === 0
+            : null;
+    const passed = explicitPassed !== null
+      ? explicitPassed && !vals.includes('fail')
+      : hasStructured && !vals.includes('fail');
+
+    const rawText = [data?.stdout, data?.stderr]
+      .filter((x) => typeof x === 'string' && x.trim())
+      .join('\n')
+      .trim() ||
+      (typeof data?.output === 'string' && data.output.trim() ? data.output.trim() : '') ||
+      JSON.stringify(data?.result || data?.checks || data || {}, null, 2);
+
+    return { passed, checks, rawText };
+  }
+
+  function disarmDriverUpdate() {
+    clearTimeout(state.driverUpdateArmTimer);
+    state.driverUpdateArmTimer = null;
+    state.driverUpdateArmed = false;
+  }
+
+  function renderDriverCockpit() {
+    const card = $('card-driver-cockpit');
+    if (!card) return;
+
+    const st = state.driverStatus;
+    const loading = state.driverLoading;
+    const available = isDriverAvailable();
+    const versionEl = $('driver-cockpit-version');
+    const pillEl = $('driver-update-pill');
+    const loadBanner = $('driver-cockpit-loading');
+    const offBanner = $('driver-cockpit-offline');
+    const detailEl = $('driver-version-detail');
+    const checkBtn = $('btn-driver-check-update');
+    const applyBtn = $('btn-driver-apply-update');
+    const refreshBtn = $('btn-driver-refresh');
+    const channelDesc = $('driver-channel-desc');
+    const testBtn = $('btn-driver-selftest');
+    const diagBtn = $('btn-driver-diagnose');
+    const diagCopyBtn = $('btn-driver-diagnose-copy');
+
+    if (refreshBtn) refreshBtn.disabled = loading;
+    loadBanner?.classList.toggle('hidden', !loading);
+    offBanner?.classList.toggle('hidden', loading || available);
+    card.classList.toggle('is-offline', !loading && !available);
+
+    if (versionEl) {
+      versionEl.textContent = available ? formatVersionLabel(st.version) : '--';
+    }
+
+    if (pillEl) {
+      if (loading) {
+        pillEl.textContent = t('settings.driver.status_loading');
+        pillEl.className = 'status-pill';
+      } else if (!available) {
+        pillEl.textContent = t('settings.driver.status_offline');
+        pillEl.className = 'status-pill warn';
+      } else if (st.update?.error) {
+        pillEl.textContent = t('settings.driver.status_error');
+        pillEl.className = 'status-pill warn';
+      } else if (st.update?.hasUpdate) {
+        pillEl.textContent = t('settings.driver.status_update_avail', {
+          ver: String(st.update.latestVersion || '').replace(/^v/i, ''),
+        });
+        pillEl.className = 'status-pill ok';
+      } else {
+        pillEl.textContent = t('settings.driver.status_latest');
+        pillEl.className = 'status-pill ok';
+      }
+    }
+
+    const activeChannel = st?.channel?.selected || 'stable';
+    const runningChannel = st?.channel?.current || activeChannel;
+    const channelDiffers = available && activeChannel !== runningChannel;
+    const showApply = available && (Boolean(st?.update?.hasUpdate) || channelDiffers);
+
+    if (detailEl) {
+      if (loading) {
+        detailEl.textContent = t('settings.driver.loading');
+      } else if (!available) {
+        detailEl.textContent = state.driverError
+          ? t('settings.driver.load_fail', { err: state.driverError })
+          : t('settings.driver.offline_desc');
+      } else if (st.update?.error) {
+        detailEl.textContent = t('settings.driver.version_detail_err', { err: st.update.error });
+      } else if (st.update?.hasUpdate) {
+        detailEl.textContent = t('settings.driver.version_detail_update', {
+          latest: String(st.update.latestVersion || '').replace(/^v/i, ''),
+          cur: String(st.update.currentVersion || st.version || '').replace(/^v/i, ''),
+          channel: activeChannel,
+        });
+      } else {
+        detailEl.textContent = t('settings.driver.version_detail_latest', { channel: activeChannel });
+      }
+    }
+
+    if (checkBtn) {
+      checkBtn.disabled = !available || loading || state.driverUpdateBusy;
+      checkBtn.textContent = loading ? t('settings.driver.checking') : t('settings.driver.check_update');
+    }
+
+    if (applyBtn) {
+      applyBtn.classList.toggle('hidden', !showApply);
+      applyBtn.disabled = !showApply || state.driverUpdateBusy || loading;
+      applyBtn.classList.toggle('armed', state.driverUpdateArmed && !state.driverUpdateBusy);
+      applyBtn.textContent = state.driverUpdateBusy
+        ? t('settings.driver.applying')
+        : state.driverUpdateArmed
+          ? t('settings.driver.apply_confirm')
+          : t('settings.driver.apply_update');
+    }
+
+    if (channelDesc) {
+      channelDesc.textContent = channelDiffers
+        ? t('settings.driver.channel_pending', { selected: activeChannel, current: runningChannel })
+        : t('settings.driver.channel_desc');
+    }
+
+    document.querySelectorAll('#driver-channel-segmented .compact-seg-btn').forEach((btn) => {
+      const chVal = btn.dataset.channel;
+      btn.classList.toggle('active', available && chVal === activeChannel);
+      btn.disabled = !available || loading || state.driverChannelBusy || state.driverUpdateBusy;
+    });
+
+    if (testBtn) {
+      testBtn.disabled = !available || loading || state.driverTestBusy;
+      testBtn.textContent = state.driverTestBusy
+        ? t('settings.driver.selftest_busy')
+        : t('settings.driver.selftest_run');
+    }
+
+    const testChecks = state.driverTestResult?.checks || {};
+    for (const key of DRIVER_CHECK_KEYS) {
+      const pill = $(`driver-check-${key}`);
+      if (!pill) continue;
+      const status = testChecks[key] || 'idle';
+      pill.classList.remove('pass', 'fail', 'skip');
+      if (status === 'pass' || status === 'fail' || status === 'skip') {
+        pill.classList.add(status);
+      }
+      const stateSpan = pill.querySelector('.check-state');
+      if (stateSpan) {
+        stateSpan.textContent = t(`settings.driver.check_status_${status}`);
+      }
+    }
+
+    const testDetails = $('driver-selftest-details');
+    const testRawEl = $('driver-selftest-raw');
+    if (testDetails && testRawEl) {
+      const hasRaw = Boolean(state.driverTestResult?.rawText);
+      testDetails.classList.toggle('hidden', !hasRaw);
+      if (hasRaw) {
+        testRawEl.textContent = state.driverTestResult.rawText;
+        testRawEl.classList.toggle('warn', state.driverTestResult.passed === false);
+      }
+    }
+
+    // Permissions attribution block
+    const p = st?.permissions || null;
+    if ($('driver-tcc-bundle')) {
+      $('driver-tcc-bundle').textContent = p?.bundleId || '--';
+    }
+    if ($('driver-tcc-responsible')) {
+      $('driver-tcc-responsible').textContent = p?.responsibleBundleId || '--';
+    }
+    if ($('driver-tcc-daemon')) {
+      $('driver-tcc-daemon').textContent = p && typeof p.daemonRunning === 'boolean'
+        ? p.daemonRunning
+          ? t('settings.driver.tcc_daemon_up')
+          : t('settings.driver.tcc_daemon_down')
+        : '--';
+    }
+    if ($('driver-tcc-status')) {
+      if (p && (typeof p.accessibility === 'boolean' || typeof p.screenRecording === 'boolean')) {
+        $('driver-tcc-status').textContent = p.accessibility && p.screenRecording
+          ? t('settings.driver.tcc_ok')
+          : t('settings.driver.tcc_partial', {
+              acc: p.accessibility ? '✓' : '✕',
+              scr: p.screenRecording ? '✓' : '✕',
+            });
+      } else {
+        $('driver-tcc-status').textContent = '--';
+      }
+    }
+
+    if (diagBtn) {
+      diagBtn.disabled = !available || loading || state.driverDiagnoseBusy;
+      diagBtn.textContent = state.driverDiagnoseBusy
+        ? t('settings.driver.diagnose_busy')
+        : t('settings.driver.diagnose_run');
+    }
+
+    const hasDiagText = Boolean(state.driverDiagnoseText);
+    if (diagCopyBtn) {
+      diagCopyBtn.classList.toggle('hidden', !hasDiagText);
+      diagCopyBtn.disabled = !hasDiagText;
+    }
+    const diagDetails = $('driver-diagnose-details');
+    const diagOut = $('driver-diagnose-output');
+    if (diagDetails && diagOut) {
+      diagDetails.classList.toggle('hidden', !hasDiagText);
+      if (hasDiagText) {
+        diagOut.textContent = state.driverDiagnoseText;
+      }
+    }
+  }
+
+  function renderCursorWorkshop() {
+    const card = $('card-cursor-workshop');
+    if (!card) return;
+
+    const loading = state.driverLoading;
+    const available = isDriverAvailable();
+    const disabled = !available || loading || state.cursorBusy;
+    const cfg = state.cursorConfig || normalizeCursorConfig({});
+
+    const banner = $('cursor-workshop-banner');
+    if (banner) {
+      if (loading) {
+        banner.textContent = t('settings.cursor_workshop.loading');
+        banner.classList.remove('hidden', 'driver-banner-warn');
+      } else if (!available) {
+        banner.textContent = t('settings.cursor_workshop.offline');
+        banner.classList.remove('hidden');
+        banner.classList.add('driver-banner-warn');
+      } else {
+        banner.classList.add('hidden');
+      }
+    }
+
+    const statusPill = $('cursor-workshop-status');
+    if (statusPill) {
+      if (!loading && !available) {
+        statusPill.textContent = t('settings.driver.status_offline');
+        statusPill.className = 'status-pill warn';
+      } else if (available) {
+        statusPill.textContent = cfg.style;
+        statusPill.className = 'status-pill ok';
+      } else {
+        statusPill.className = 'status-pill hidden';
+      }
+    }
+
+    card.classList.toggle('is-offline', !loading && !available);
+
+    const resetBtn = $('btn-cursor-reset');
+    if (resetBtn) {
+      resetBtn.disabled = disabled;
+      resetBtn.textContent = state.cursorBusy
+        ? t('settings.cursor_workshop.resetting')
+        : t('settings.cursor_workshop.reset');
+    }
+
+    document.querySelectorAll('#cursor-style-grid [data-cursor-style]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.cursorStyle === cfg.style);
+      btn.disabled = disabled;
+    });
+
+    document.querySelectorAll('#cursor-timing-segmented [data-cursor-timing]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.cursorTiming === cfg.timing);
+      btn.disabled = disabled;
+    });
+
+    document.querySelectorAll('#cursor-effects-list [data-cursor-effect]').forEach((btn) => {
+      const eff = btn.dataset.cursorEffect;
+      const val = btn.dataset.effectVal;
+      const curVal = cfg.effects?.[eff] || 'default';
+      btn.classList.toggle('active', val === curVal);
+      btn.disabled = disabled;
+    });
+
+    document.querySelectorAll('#cursor-badges-segmented [data-cursor-badges]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.cursorBadges === cfg.badges);
+      btn.disabled = disabled;
+    });
+
+    document.querySelectorAll('#cursor-rotate-segmented [data-cursor-rotate]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.cursorRotate === cfg.rotate);
+      btn.disabled = disabled;
+    });
+
+    document.querySelectorAll('#cursor-float-segmented [data-cursor-float]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.cursorFloat === cfg.float);
+      btn.disabled = disabled;
+    });
+
+    document.querySelectorAll('#cursor-halo-segmented [data-cursor-halo]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.cursorHalo === cfg.halo);
+      btn.disabled = disabled;
+    });
+
+    const themesEl = $('cursor-themes-list');
+    if (themesEl) {
+      themesEl.innerHTML = '';
+      if (state.cursorThemes.length === 0) {
+        const emptyChip = document.createElement('span');
+        emptyChip.className = 'theme-chip theme-chip-muted';
+        emptyChip.textContent = t('settings.cursor_workshop.themes_empty');
+        themesEl.append(emptyChip);
+      } else {
+        for (const themeName of state.cursorThemes) {
+          const chip = document.createElement('span');
+          chip.className = 'theme-chip';
+          chip.textContent = themeName;
+          themesEl.append(chip);
+        }
+      }
+    }
+  }
+
+  async function loadDriverStatus({ force = false, silent = true } = {}) {
+    const gen = ++driverLoadGen;
+    state.driverLoading = true;
+    state.driverError = '';
+    renderDriverCockpit();
+    renderCursorWorkshop();
+    try {
+      const url = force ? '/api/driver/status?force=1' : '/api/driver/status';
+      const res = await apiFetch(url);
+      const data = await res.json();
+      if (gen !== driverLoadGen) return;
+      if (!res.ok || data?.ok === false) {
+        throw new Error(data?.error || `HTTP ${res.status}`);
+      }
+      const normalized = normalizeDriverStatus(data);
+      state.driverStatus = normalized;
+      if (normalized.cursor) {
+        state.cursorConfig = normalized.cursor;
+      }
+      state.cursorThemes = normalized.themes || [];
+      if (!silent) {
+        if (!normalized.available) {
+          showToast(t('settings.driver.offline_title'), { error: true });
+        } else if (normalized.update?.error) {
+          showToast(t('settings.driver.version_detail_err', { err: normalized.update.error }), { error: true });
+        } else if (normalized.update?.hasUpdate) {
+          showToast(t('settings.driver.status_update_avail', {
+            ver: String(normalized.update.latestVersion || '').replace(/^v/i, ''),
+          }));
+        } else {
+          showToast(t('settings.driver.status_latest'));
+        }
+      }
+    } catch (err) {
+      if (gen !== driverLoadGen) return;
+      state.driverError = err.message || 'unavailable';
+      state.driverStatus = normalizeDriverStatus({ available: false });
+      state.cursorThemes = [];
+      if (!silent) {
+        showToast(t('settings.driver.load_fail', { err: state.driverError }), { error: true });
+      }
+    } finally {
+      if (gen === driverLoadGen) {
+        state.driverLoading = false;
+        renderDriverCockpit();
+        renderCursorWorkshop();
+      }
+    }
+  }
+
+  async function switchDriverChannel(nextChannel) {
+    if (!isDriverAvailable() || state.driverChannelBusy || state.driverUpdateBusy) return;
+    if (nextChannel !== 'stable' && nextChannel !== 'nightly') return;
+    if (state.driverStatus?.channel?.selected === nextChannel) return;
+
+    state.driverChannelBusy = true;
+    renderDriverCockpit();
+    try {
+      const res = await apiFetch('/api/driver/channel', {
+        method: 'POST',
+        body: JSON.stringify({ channel: nextChannel }),
+      });
+      const data = await res.json();
+      if (!res.ok || data?.ok === false) {
+        throw new Error(data?.error || `HTTP ${res.status}`);
+      }
+      const chObj = data.channel && typeof data.channel === 'object' ? data.channel : {};
+      const selected = String(chObj.selected_channel || chObj.selectedChannel || (typeof data.channel === 'string' ? data.channel : nextChannel));
+      const current = String(chObj.current_channel || chObj.currentChannel || state.driverStatus.channel.current || 'stable');
+      state.driverStatus.channel = {
+        current: current === 'nightly' ? 'nightly' : 'stable',
+        selected: selected === 'nightly' ? 'nightly' : 'stable',
+      };
+      disarmDriverUpdate();
+      flashSaved();
+      showToast(t('settings.driver.channel_switched', { channel: state.driverStatus.channel.selected }));
+    } catch (err) {
+      showToast(t('settings.driver.channel_fail', { err: err.message || 'failed' }), { error: true });
+    } finally {
+      state.driverChannelBusy = false;
+      renderDriverCockpit();
+    }
+  }
+
+  async function triggerDriverApplyUpdate() {
+    if (!isDriverAvailable() || state.driverUpdateBusy) return;
+    if (!state.driverUpdateArmed) {
+      state.driverUpdateArmed = true;
+      renderDriverCockpit();
+      clearTimeout(state.driverUpdateArmTimer);
+      state.driverUpdateArmTimer = setTimeout(() => {
+        state.driverUpdateArmed = false;
+        state.driverUpdateArmTimer = null;
+        renderDriverCockpit();
+      }, 4500);
+      return;
+    }
+
+    disarmDriverUpdate();
+    state.driverUpdateBusy = true;
+    renderDriverCockpit();
+    try {
+      const res = await apiFetch('/api/driver/update', {
+        method: 'POST',
+        body: JSON.stringify({ apply: true }),
+      });
+      const data = await res.json();
+      if (!res.ok || data?.ok === false) {
+        throw new Error(data?.error || `HTTP ${res.status}`);
+      }
+      const newVer =
+        data.newVersion ||
+        data.version ||
+        data.latestVersion ||
+        data.result?.new_version ||
+        data.result?.latest_version ||
+        data.result?.version ||
+        data.result?.current_version ||
+        state.driverStatus?.update?.latestVersion ||
+        '';
+      if (data.alreadyLatest || data.updated === false || data.result?.updated === false) {
+        showToast(t('settings.driver.update_latest'));
+      } else {
+        showToast(t('settings.driver.update_ok', { ver: formatVersionLabel(newVer) }));
+      }
+      await loadDriverStatus({ force: true, silent: true });
+    } catch (err) {
+      showToast(t('settings.driver.update_fail', { err: err.message || 'failed' }), { error: true });
+    } finally {
+      state.driverUpdateBusy = false;
+      renderDriverCockpit();
+    }
+  }
+
+  async function runDriverSelfTest() {
+    if (!isDriverAvailable() || state.driverTestBusy) return;
+    state.driverTestBusy = true;
+    renderDriverCockpit();
+    try {
+      const res = await apiFetch('/api/driver/test', {
+        method: 'POST',
+        body: '{}',
+      });
+      const data = await res.json();
+      if (!res.ok || data?.ok === false) {
+        throw new Error(data?.error || `HTTP ${res.status}`);
+      }
+      state.driverTestResult = normalizeSelfTestResult(data);
+      if (state.driverTestResult.passed) {
+        showToast(t('settings.driver.selftest_pass'));
+      } else {
+        showToast(t('settings.driver.selftest_fail'), { error: true });
+      }
+    } catch (err) {
+      state.driverTestResult = {
+        passed: false,
+        checks: { permissions: 'fail', screen: 'fail', pointer: 'fail', typing: 'fail' },
+        rawText: t('settings.driver.selftest_err', { err: err.message || 'failed' }),
+      };
+      showToast(t('settings.driver.selftest_err', { err: err.message || 'failed' }), { error: true });
+    } finally {
+      state.driverTestBusy = false;
+      renderDriverCockpit();
+    }
+  }
+
+  async function runDriverDiagnose() {
+    if (!isDriverAvailable() || state.driverDiagnoseBusy) return;
+    state.driverDiagnoseBusy = true;
+    renderDriverCockpit();
+    try {
+      const res = await apiFetch('/api/driver/diagnose', {
+        method: 'POST',
+        body: '{}',
+      });
+      const data = await res.json();
+      if (!res.ok || data?.ok === false) {
+        throw new Error(data?.error || `HTTP ${res.status}`);
+      }
+      const text =
+        (typeof data.report === 'string' && data.report.trim()) ||
+        (typeof data.output === 'string' && data.output.trim()) ||
+        (typeof data.text === 'string' && data.text.trim()) ||
+        [data.stdout, data.stderr].filter((s) => typeof s === 'string' && s.trim()).join('\n').trim() ||
+        'OK';
+      state.driverDiagnoseText = text;
+      renderDriverCockpit();
+      const detailsEl = $('driver-diagnose-details');
+      if (detailsEl) detailsEl.open = true;
+    } catch (err) {
+      showToast(t('settings.driver.diagnose_fail', { err: err.message || 'failed' }), { error: true });
+    } finally {
+      state.driverDiagnoseBusy = false;
+      renderDriverCockpit();
+    }
+  }
+
+  async function mutateCursorConfig(patch, { isReset = false } = {}) {
+    if (!isDriverAvailable() || state.cursorBusy) return;
+    const prevConfig = cloneCursorConfig(state.cursorConfig || normalizeCursorConfig({}));
+    state.cursorBusy = true;
+    renderCursorWorkshop();
+    try {
+      const res = await apiFetch('/api/driver/cursor-config', {
+        method: 'POST',
+        body: JSON.stringify(patch),
+      });
+      const data = await res.json();
+      if (!res.ok || data?.ok === false) {
+        throw new Error(data?.error || `HTTP ${res.status}`);
+      }
+      if (data.config || data.cursor) {
+        state.cursorConfig = normalizeCursorConfig(data);
+      } else if (isReset) {
+        state.cursorConfig = normalizeCursorConfig({});
+      } else {
+        const merged = cloneCursorConfig(prevConfig);
+        if (patch.style) merged.style = patch.style;
+        if (patch.timing) merged.timing = patch.timing;
+        if (patch.effects) merged.effects = { ...merged.effects, ...patch.effects };
+        if (patch.badges) merged.badges = patch.badges;
+        if (patch.rotate) merged.rotate = patch.rotate;
+        if (patch.float) merged.float = patch.float;
+        if (patch.halo) merged.halo = patch.halo;
+        state.cursorConfig = normalizeCursorConfig(merged);
+      }
+      flashSaved();
+      showToast(isReset ? t('settings.cursor_workshop.reset_ok') : t('settings.cursor_workshop.saved'));
+    } catch (err) {
+      // Fail-closed rollback to previous confirmed cursor config
+      state.cursorConfig = prevConfig;
+      showToast(t('settings.cursor_workshop.save_fail', { err: err.message || 'failed' }), { error: true });
+    } finally {
+      state.cursorBusy = false;
+      renderCursorWorkshop();
+    }
+  }
+
   async function loadAll({ force = false } = {}) {
+    const driverPromise = loadDriverStatus({ force, silent: true });
     try {
       const diagUrl = force ? '/api/diagnostics?force=1' : '/api/diagnostics';
       const [setRes, diagRes] = await Promise.all([apiFetch('/api/settings'), apiFetch(diagUrl)]);
@@ -923,8 +1704,9 @@
         renderDiagnostics();
       }
     } catch (err) {
-      showToast(t('toast.load_failed', { err: err.message }));
+      showToast(t('toast.load_failed', { err: err.message }), { error: true });
     }
+    await driverPromise;
   }
 
   async function savePatch(patch, toastMsg = '') {
@@ -949,6 +1731,9 @@
         if (diagData.ok) {
           state.diagnostics = diagData;
           renderDiagnostics();
+        }
+        if ('customDriverPath' in patch) {
+          await loadDriverStatus({ force: true, silent: true });
         }
       }
     } catch (err) {
@@ -1081,6 +1866,92 @@
           handleKpiJump(card.dataset.kpiJump);
         }
       });
+    });
+
+    // Section III #11: cua-driver Runtime Cockpit events
+    $('btn-driver-refresh')?.addEventListener('click', () => {
+      void loadDriverStatus({ force: true, silent: false });
+    });
+    $('btn-driver-check-update')?.addEventListener('click', () => {
+      void loadDriverStatus({ force: true, silent: false });
+    });
+    $('btn-driver-apply-update')?.addEventListener('click', () => {
+      void triggerDriverApplyUpdate();
+    });
+    document.querySelectorAll('#driver-channel-segmented [data-channel]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        void switchDriverChannel(btn.dataset.channel);
+      });
+    });
+    $('btn-driver-selftest')?.addEventListener('click', () => {
+      void runDriverSelfTest();
+    });
+    $('btn-driver-diagnose')?.addEventListener('click', () => {
+      void runDriverDiagnose();
+    });
+    $('btn-driver-diagnose-copy')?.addEventListener('click', async () => {
+      if (!state.driverDiagnoseText) return;
+      try {
+        await navigator.clipboard.writeText(state.driverDiagnoseText);
+        showToast(t('settings.driver.diagnose_copied'));
+      } catch {
+        showToast(t('toast.copy_failed'), { error: true });
+      }
+    });
+
+    // Section III #11: Virtual Cursor Workshop events
+    document.querySelectorAll('#cursor-style-grid [data-cursor-style]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const val = btn.dataset.cursorStyle;
+        if (!val || state.cursorConfig?.style === val) return;
+        void mutateCursorConfig({ style: val });
+      });
+    });
+    document.querySelectorAll('#cursor-timing-segmented [data-cursor-timing]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const val = btn.dataset.cursorTiming;
+        if (!val || state.cursorConfig?.timing === val) return;
+        void mutateCursorConfig({ timing: val });
+      });
+    });
+    document.querySelectorAll('#cursor-effects-list [data-cursor-effect]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const eff = btn.dataset.cursorEffect;
+        const val = btn.dataset.effectVal;
+        if (!eff || !val || state.cursorConfig?.effects?.[eff] === val) return;
+        void mutateCursorConfig({ effects: { [eff]: val } });
+      });
+    });
+    document.querySelectorAll('#cursor-badges-segmented [data-cursor-badges]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const val = btn.dataset.cursorBadges;
+        if (!val || state.cursorConfig?.badges === val) return;
+        void mutateCursorConfig({ badges: val });
+      });
+    });
+    document.querySelectorAll('#cursor-rotate-segmented [data-cursor-rotate]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const val = btn.dataset.cursorRotate;
+        if (!val || state.cursorConfig?.rotate === val) return;
+        void mutateCursorConfig({ rotate: val });
+      });
+    });
+    document.querySelectorAll('#cursor-float-segmented [data-cursor-float]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const val = btn.dataset.cursorFloat;
+        if (!val || state.cursorConfig?.float === val) return;
+        void mutateCursorConfig({ float: val });
+      });
+    });
+    document.querySelectorAll('#cursor-halo-segmented [data-cursor-halo]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const val = btn.dataset.cursorHalo;
+        if (!val || state.cursorConfig?.halo === val) return;
+        void mutateCursorConfig({ halo: val });
+      });
+    });
+    $('btn-cursor-reset')?.addEventListener('click', () => {
+      void mutateCursorConfig({ reset: true }, { isReset: true });
     });
 
     // On-demand `cua-driver doctor` health check
@@ -1398,7 +2269,7 @@
       const blobUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = blobUrl;
-      a.download = `agy-computer-use-settings-v${BOOT.version || '0.3.19'}.json`;
+      a.download = `agy-computer-use-settings-v${BOOT.version || '0.3.20'}.json`;
       document.body.append(a);
       a.click();
       a.remove();
@@ -1486,6 +2357,8 @@
       }
       if (state.diagnostics) renderDiagnostics();
       renderUpdateState();
+      renderDriverCockpit();
+      renderCursorWorkshop();
     } finally {
       renderingLang = false;
     }
