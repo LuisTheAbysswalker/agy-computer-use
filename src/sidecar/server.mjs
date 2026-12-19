@@ -7,10 +7,22 @@ import { createHostSidebarInjector } from '../cdp/injector.mjs';
 import { CuaError, CuaMcpBridge, extractStructuredContent } from '../cua/bridge.mjs';
 import { FrameCaptureService } from '../cua/capture.mjs';
 import { DiscoveryService } from '../cua/discovery.mjs';
-import { DESKTOP_BROWSER_TOOLS, DESKTOP_CORE_TOOLS, MINIMAL_TOOLS, createToolPolicy } from '../mcp/profiles.mjs';
+import {
+  DESKTOP_BROWSER_TOOLS,
+  DESKTOP_CORE_TOOLS,
+  MINIMAL_TOOLS,
+  PACKED_BROWSER_TOOLS,
+  PACKED_CORE_TOOLS,
+  createToolPolicy,
+  isPackedProfile,
+} from '../mcp/profiles.mjs';
 import { ANNOTATE_SCREEN_TOOL, WAIT_FOR_USER_STEP_TOOL } from '../mcp/proxy.mjs';
 import { createPipManager, resolveDefaultRecordingDir } from '../pip/manager.mjs';
-import { clearRuntimeEndpoint, writeRuntimeEndpoint } from '../pip/runtime-bridge.mjs';
+import {
+  clearRuntimeEndpoint,
+  extractCursorHintFromToolArgs,
+  writeRuntimeEndpoint,
+} from '../pip/runtime-bridge.mjs';
 import { resolveCallerConversationFromTranscripts } from '../pip/transcript-attribution.mjs';
 import {
   DEFAULT_COMPACT_DIMENSION,
@@ -70,6 +82,39 @@ const STATIC_ALLOWLIST = new Map([
   ['/assets/pip.js', { path: join(UI_DIR, 'pip.js'), contentType: 'application/javascript; charset=utf-8' }],
   ['/assets/logo.svg', { path: join(ASSETS_DIR, 'logo.svg'), contentType: 'image/svg+xml' }],
   ['/assets/logo.png', { path: join(ASSETS_DIR, 'logo.png'), contentType: 'image/png' }],
+]);
+
+const PACKED_TOOL_UNIVERSE = Object.freeze([
+  'apps',
+  'computer',
+  'browser',
+  'recording',
+  'annotate_screen',
+  'wait_for_user_step',
+]);
+
+// Measured from live `cua-driver 0.77.1` packed `tools/list` schemas (approximate across versions).
+const PACKED_TOOLS_CATALOG = Object.freeze([
+  Object.freeze({
+    name: 'apps',
+    bytes: 487,
+    summary: 'List apps with visible windows ({}), select one by PID ({select}), or launch and select ({launch}).',
+  }),
+  Object.freeze({
+    name: 'computer',
+    bytes: 4847,
+    summary: 'Live observe/act loop on the app selected with apps: screenshot + numbered controls, up to 12 batched actions, or stop.',
+  }),
+  Object.freeze({
+    name: 'browser',
+    bytes: 1204,
+    summary: 'Unified browser protocol dispatcher for cua-driver browser actions (page, navigate, click, type, select, dialog, pointer).',
+  }),
+  Object.freeze({
+    name: 'recording',
+    bytes: 706,
+    summary: 'Unified session trajectory recording dispatcher (start_recording, stop_recording, get_recording_state, replay_trajectory).',
+  }),
 ]);
 
 function summarizeToolDescription(rawDesc) {
@@ -650,8 +695,10 @@ export async function createLivePaneServer(options = {}) {
         if (closingPromise) return;
         const space = await resolveWindowCoordinateSpace({ pid, windowId });
         const { windowBounds, screenshotSize, displayId } = space;
-        const rawX = Number(args?.x ?? args?.to_x);
-        const rawY = Number(args?.y ?? args?.to_y);
+        const cursorHint =
+          args?.x === undefined && args?.to_x === undefined ? extractCursorHintFromToolArgs(tool, args) : null;
+        const rawX = Number(args?.x ?? args?.to_x ?? cursorHint?.x);
+        const rawY = Number(args?.y ?? args?.to_y ?? cursorHint?.y);
         const hasCoords = Number.isFinite(rawX) && Number.isFinite(rawY);
         if (!hasCoords && !windowBounds) return;
         const srcW = screenshotSize?.width || windowBounds?.width || 0;
@@ -1336,10 +1383,13 @@ export async function createLivePaneServer(options = {}) {
             hostLanguage: detectHostLang(),
             defaults: DEFAULT_SETTINGS,
             profileSets: {
+              packed: [...PACKED_CORE_TOOLS],
+              'packed+browser': [...PACKED_BROWSER_TOOLS],
               desktop: [...DESKTOP_CORE_TOOLS],
               'desktop+browser': [...DESKTOP_BROWSER_TOOLS],
               minimal: [...MINIMAL_TOOLS],
             },
+            packedCatalog: PACKED_TOOLS_CATALOG,
             toolsCatalog,
           });
           return;
@@ -1395,7 +1445,9 @@ export async function createLivePaneServer(options = {}) {
             disableTools: current.disableTools,
             env,
           });
-          const enabledCount = catalog.filter((t) => policy.isAllowed(t.name)).length;
+          const enabledCount = isPackedProfile(policy.profile)
+            ? PACKED_TOOL_UNIVERSE.filter((name) => policy.isAllowed(name)).length
+            : catalog.filter((t) => policy.isAllowed(t.name)).length;
           const teleOut = String(telemetryRes?.stdout || '').toLowerCase();
           const telemetryEnabled = telemetryRes
             ? /\benabled\b/.test(teleOut) && !/\bdisabled\b/.test(teleOut)

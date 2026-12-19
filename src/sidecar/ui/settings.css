@@ -464,6 +464,7 @@ body {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 .card-title {
@@ -950,10 +951,10 @@ body {
   background: var(--s-danger-soft);
 }
 
-/* Segmented Profile Selector */
+/* Segmented Profile Selector (3x2 grid for 6 profiles) */
 .segmented {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
   padding: 15px 18px 10px;
 }
@@ -962,7 +963,8 @@ body {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 3px;
+  justify-content: space-between;
+  gap: 4px;
   padding: 11px 13px;
   border-radius: 11px;
   border: 1px solid var(--s-border);
@@ -970,6 +972,7 @@ body {
   color: var(--s-text);
   cursor: pointer;
   text-align: left;
+  min-width: 0;
   transition: border-color 0.15s ease, background 0.15s ease;
 }
 
@@ -983,15 +986,75 @@ body {
   background: var(--s-accent-soft);
 }
 
+.seg-btn .seg-btn-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  flex-wrap: wrap;
+  font-family: inherit;
+  color: inherit;
+}
+
 .seg-btn strong {
-  font-size: 15px;
+  font-size: 14.5px;
   font-weight: 600;
+  min-width: 0;
 }
 
 .seg-btn span {
   font-size: 13px;
   color: var(--s-muted);
   font-family: var(--s-mono);
+}
+
+.seg-btn .seg-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 9999px;
+  font-size: 10.5px;
+  font-weight: 650;
+  font-family: var(--s-mono);
+  line-height: 1.45;
+  color: var(--s-live);
+  background: var(--s-live-soft);
+  border: 1px solid var(--s-live-border);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.seg-btn .seg-badge.seg-badge-accent {
+  color: var(--s-accent);
+  background: var(--s-accent-soft);
+  border-color: var(--s-accent-border);
+}
+
+.mcp-packed-banner {
+  margin: 4px 18px 8px;
+  border-color: var(--s-accent-border);
+  background: var(--s-accent-soft);
+  color: var(--s-text);
+}
+
+.mcp-packed-banner strong {
+  color: var(--s-accent);
+  font-size: 13.5px;
+}
+
+.mcp-packed-banner span {
+  color: var(--s-muted);
+  font-size: 12.5px;
+}
+
+.mcp-packed-banner.driver-banner-warn {
+  border-color: var(--s-warn-border);
+  background: var(--s-warn-subtle);
+}
+
+.mcp-packed-banner.driver-banner-warn strong {
+  color: var(--s-warn);
 }
 
 .budget-bar-wrap {
@@ -1700,6 +1763,38 @@ body {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.driver-ext-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.driver-ext-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 9999px;
+  border: 1px solid var(--s-well-border);
+  background: var(--s-well);
+  color: var(--s-muted);
+  font-family: var(--s-mono);
+  font-size: 11.5px;
+}
+
+.driver-ext-chip.is-installed {
+  border-color: var(--s-live-border);
+  background: var(--s-live-subtle);
+  color: var(--s-live);
+}
+
+.driver-ext-chip.is-warn {
+  border-color: var(--s-warn-border);
+  background: var(--s-warn-subtle);
+  color: var(--s-warn);
 }
 
 .driver-details {

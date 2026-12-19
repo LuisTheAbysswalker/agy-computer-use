@@ -8,11 +8,13 @@ description: Operate native desktop applications in the background (or inside a 
 `agy-computer-use` is built on the open-source [`cua-driver` (`trycua/cua`)](https://github.com/trycua/cua) runtime and bundles two tightly integrated capabilities:
 
 1. **Flagship Auto-Popup 60fps Floating PiP & Host-Themed Companion Pane**: On macOS, a native non-activating Codex-style `NSPanel` floating PiP automatically pops up when GUI tools run (`autoPip: true` by default), never steals focus, and auto-hides when idle — featuring 60fps zero-copy ScreenCaptureKit streaming, 1080p single-window H.264 MP4 recording, Smart Rescue (`#pip-focus`), native `NSMenu` window switcher, Resting Ghost Opacity, magnetic corner snap & rubber-band bounce-back, unified virtual cursor, and per-chat isolation. Users can also open the right Aux Pane (Active Sessions, SSE audit timeline, `run_steps`/`cua_script` exporter, Lightbox X-Ray AX Picker) or the left-sidebar **Computer Use** Settings canvas (`cua-driver` Runtime Cockpit & Virtual Cursor Workshop).
-2. **Lean Desktop MCP (`agy-computer-use_desktop`)**: Curated tool profiles (`AGY_CU_TOOL_PROFILE`, hot-synced via `notifications/tools/list_changed` from `~/.gemini/antigravity/plugin_data/agy-computer-use/settings.json` with per-tool overrides via `AGY_CU_EXTRA_TOOLS` / `AGY_CU_DISABLE_TOOLS`):
-   - `desktop` *(default, 35 tools)* — 33 core desktop tools + local synthetic `annotate_screen` & `wait_for_user_step` (-38% schema; strips browser-conflicting, deprecated, and cursor-knob tools).
-   - `desktop+browser` *(47 tools)* — `desktop` core + 12 real `cua-driver` browser tools (`page`, `get_browser_state`, `browser_*`) with full `target_id` attribution.
-   - `minimal` *(18 tools)* — ultra-lean core + `annotate_screen` & `wait_for_user_step` (-71% schema).
-   - `full` *(65 tools)* — all 63 upstream `cua-driver` tools + local `annotate_screen` & `wait_for_user_step`.
+2. **Lean Desktop MCP (`agy-computer-use_desktop`)**: Manifest-aware `cua-driver 0.77.1+` compatibility (auto-passing `--legacy-mcp` for classic profiles and `mcp` for packed profiles, with seamless `<= 0.76` fallback) and 6 curated tool profiles (`AGY_CU_TOOL_PROFILE`, hot-synced via `notifications/tools/list_changed` + automatic upstream mode restart from `~/.gemini/antigravity/plugin_data/agy-computer-use/settings.json` with per-tool overrides via `AGY_CU_EXTRA_TOOLS` / `AGY_CU_DISABLE_TOOLS`):
+   - `packed` *(0.77.1+ ultra-lean, 4 tools, ~9 KB, -96% schema)* — `apps`, `computer`, plus local synthetic `annotate_screen` & `wait_for_user_step`, with full Floating PiP, Virtual Cursor, Pause/Resume, Watchdog & Protected-App Guardrail parity (gracefully downgrades to `desktop` on `cua-driver <= 0.76`).
+   - `packed+browser` *(0.77.1+ ultra-lean + browser, 5 tools, ~10.2 KB)* — `packed` + unified `browser` dispatcher (gracefully downgrades to `desktop+browser` on `<= 0.76`).
+   - `desktop` *(default, 36 tools)* — 34 core desktop tools (including `parse_visual_regions` for optional `cua-perception` extension) + local synthetic `annotate_screen` & `wait_for_user_step` (-36% schema; preserves `agent_display` virtual display across all driver versions).
+   - `desktop+browser` *(48 tools)* — `desktop` core + 12 real `cua-driver` browser tools (`page`, `get_browser_state`, `browser_*`) with full `target_id` attribution.
+   - `minimal` *(18 tools)* — ultra-lean classic core + `annotate_screen` & `wait_for_user_step` (-70% schema).
+   - `full` *(65 tools)* — all 63 upstream legacy `cua-driver` tools + local `annotate_screen` & `wait_for_user_step`.
 
 ## Opening the Live Preview Panel
 
@@ -50,3 +52,7 @@ Call these directly on server `agy-computer-use_desktop` without extra schema-lo
 - `annotate_screen`: `{ action?: "show" | "clear", annotations?: [{ type: "box"|"arrow"|"dot"|"label", x, y, width?, height?, toX?, toY?, label?, color?, step? }], pid?, window_id?, display_id?, duration_ms?, conversation_id }`
 - `wait_for_user_step`: `{ instruction, pid?, window_id?, step?, total_steps?, timeout_sec?: 45, detect_window_change?: true, conversation_id }`
 - `end_session`: `{ session, conversation_id }`
+- *(When `packed` / `packed+browser` profile is active on `cua-driver 0.77.1+`)*:
+  - `apps`: `{}` (list visible apps), `{ select: PID, conversation_id }`, or `{ launch: "Calculator", conversation_id }`
+  - `computer`: `{ conversation_id }` (observe view), `{ view, actions: [{ click: { row | name | point: [x, y] } }, { type: { row, value } }, { drag: [x1, y1, x2, y2] }, { scroll: { x, y, direction, amount } }], conversation_id }`, or `{ stop: true, conversation_id }`
+  - `browser` *(`packed+browser`)*: `{ action: "get_browser_state" | "browser_navigate" | "browser_click" | ..., arguments: { ... }, conversation_id }`

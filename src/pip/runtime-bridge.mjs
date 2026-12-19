@@ -44,6 +44,11 @@ export const GUI_ACTIVITY_TOOLS = new Set([
   'browser_set_input_files',
   'browser_download',
   'browser_pointer',
+  // Packed cua-driver 0.77.1+ ultra-lean tools
+  'apps',
+  'computer',
+  'browser',
+  'recording',
 ]);
 
 const STRUCTURAL_NUMERIC_KEYS = Object.freeze([
@@ -223,6 +228,55 @@ export function sanitizeStepSpec(toolName, args = {}, optionsOrDepth = {}) {
     return { tool: cleanTool, args: cleanArgs };
   }
 
+  if (cleanTool === 'apps') {
+    const packedArgs = { ...cleanArgs };
+    const selPid = Number(args?.select);
+    if (Number.isInteger(selPid) && selPid > 0) packedArgs.select = selPid;
+    if (typeof args?.launch === 'string' && args.launch.trim()) {
+      packedArgs.launch = args.launch.trim().slice(0, 96);
+    }
+    return { tool: 'apps', args: packedArgs };
+  }
+
+  if (cleanTool === 'browser' && depth === 0) {
+    const innerAction = typeof args?.action === 'string' ? args.action.trim().slice(0, 64) : '';
+    const innerArgs =
+      args?.arguments && typeof args.arguments === 'object' && !Array.isArray(args.arguments)
+        ? args.arguments
+        : {};
+    const innerSpec = innerAction
+      ? sanitizeStepSpec(innerAction, innerArgs, { depth: depth + 1, resolveElement })
+      : null;
+    return {
+      tool: 'browser',
+      args: innerAction ? { action: innerAction, ...(innerSpec?.args ? { arguments: innerSpec.args } : {}) } : {},
+    };
+  }
+
+  if (cleanTool === 'recording' && depth === 0) {
+    const innerAction = typeof args?.action === 'string' ? args.action.trim().slice(0, 64) : '';
+    return { tool: 'recording', args: innerAction ? { action: innerAction } : {} };
+  }
+
+  if (cleanTool === 'computer' && depth === 0) {
+    const compArgs = { ...cleanArgs };
+    const winId = Number(args?.window);
+    if (Number.isInteger(winId) && winId > 0) compArgs.window = winId;
+    if (args?.stop === true) compArgs.stop = true;
+    const cleanActions = [];
+    if (Array.isArray(args?.actions)) {
+      for (const act of args.actions) {
+        if (cleanActions.length >= MAX_CURSOR_STEPS) break;
+        if (!act || typeof act !== 'object' || Array.isArray(act)) continue;
+        const sanitizedAct = sanitizePackedComputerAction(act);
+        if (sanitizedAct) cleanActions.push(sanitizedAct);
+      }
+    }
+    return cleanActions.length > 0
+      ? { tool: 'computer', args: compArgs, actions: cleanActions }
+      : { tool: 'computer', args: compArgs };
+  }
+
   if (cleanTool === 'run_steps' && depth === 0 && Array.isArray(args?.steps)) {
     const cleanSteps = [];
     for (const step of args.steps) {
@@ -258,6 +312,7 @@ export function isForegroundToolCall(toolName, args = {}) {
 export const BROWSER_VIEWPORT_CURSOR_TOOLS = new Set([
   'browser_click',
   'browser_pointer',
+  'browser',
 ]);
 
 export const CURSOR_ACTION_TOOLS = new Set([
@@ -272,7 +327,189 @@ export const CURSOR_ACTION_TOOLS = new Set([
   'run_steps',
   'browser_click',
   'browser_pointer',
+  'computer',
+  'browser',
 ]);
+
+function sanitizePackedTargetSpec(target) {
+  if (!target || typeof target !== 'object' || Array.isArray(target)) return {};
+  const out = {};
+  if (typeof target.name === 'string' && target.name.trim()) {
+    out.name = target.name.trim().slice(0, 96);
+  }
+  const row = Number(target.row);
+  if (Number.isInteger(row) && row >= 0) out.row = row;
+  if (Array.isArray(target.point) && target.point.length === 2) {
+    const px = parseFiniteCoord(target.point[0]);
+    const py = parseFiniteCoord(target.point[1]);
+    if (px !== null && py !== null) {
+      out.point = [Math.round(px * 100) / 100, Math.round(py * 100) / 100];
+    }
+  }
+  return out;
+}
+
+function sanitizePackedComputerAction(act) {
+  if (!act || typeof act !== 'object' || Array.isArray(act)) return null;
+  if (act.click && typeof act.click === 'object') {
+    return { click: sanitizePackedTargetSpec(act.click) };
+  }
+  if (act.double_click && typeof act.double_click === 'object') {
+    return { double_click: sanitizePackedTargetSpec(act.double_click) };
+  }
+  if (act.right_click && typeof act.right_click === 'object') {
+    return { right_click: sanitizePackedTargetSpec(act.right_click) };
+  }
+  if (Array.isArray(act.drag) && act.drag.length === 4) {
+    const coords = act.drag.map((v) => parseFiniteCoord(v));
+    if (coords.every((c) => c !== null)) {
+      return { drag: coords.map((c) => Math.round(c * 100) / 100) };
+    }
+  }
+  if (act.scroll && typeof act.scroll === 'object') {
+    const sx = parseFiniteCoord(act.scroll.x);
+    const sy = parseFiniteCoord(act.scroll.y);
+    const out = {};
+    if (sx !== null) out.x = Math.round(sx * 100) / 100;
+    if (sy !== null) out.y = Math.round(sy * 100) / 100;
+    if (typeof act.scroll.direction === 'string' && act.scroll.direction.trim()) {
+      out.direction = act.scroll.direction.trim().slice(0, 16);
+    }
+    const amt = Number(act.scroll.amount);
+    if (Number.isFinite(amt)) out.amount = Math.round(amt);
+    return { scroll: out };
+  }
+  // Privacy invariant: NEVER store typed/set/inserted text in activity logs.
+  if (act.type && typeof act.type === 'object') {
+    return { type: { ...sanitizePackedTargetSpec(act.type), value: INPUT_TEXT_PLACEHOLDER } };
+  }
+  if (act.set && typeof act.set === 'object') {
+    return { set: { ...sanitizePackedTargetSpec(act.set), value: INPUT_TEXT_PLACEHOLDER } };
+  }
+  if (typeof act.insert === 'string') {
+    return { insert: INPUT_TEXT_PLACEHOLDER };
+  }
+  if (typeof act.key === 'string' && act.key.trim()) {
+    return { key: act.key.trim().slice(0, 32) };
+  }
+  if (typeof act.shortcut === 'string' && act.shortcut.trim()) {
+    return { shortcut: act.shortcut.trim().slice(0, 32) };
+  }
+  if (typeof act.expect === 'string' && act.expect.trim()) {
+    return { expect: act.expect.trim().slice(0, 64) };
+  }
+  return null;
+}
+
+function extractPackedComputerActionCursorStep(act) {
+  if (!act || typeof act !== 'object' || Array.isArray(act)) return null;
+
+  const extractTargetAction = (actionName, target, button = 'left') => {
+    if (!target || typeof target !== 'object' || Array.isArray(target)) return null;
+    if (Array.isArray(target.point) && target.point.length === 2) {
+      const px = parseFiniteCoord(target.point[0]);
+      const py = parseFiniteCoord(target.point[1]);
+      if (px !== null && py !== null) {
+        return {
+          coordSpace: 'window',
+          x: px,
+          y: py,
+          fromX: null,
+          fromY: null,
+          action: actionName,
+          button,
+          postActionWait: 'default',
+          delayMs: 0,
+        };
+      }
+    }
+    const rawRow = target.row !== undefined && target.row !== null ? Number(target.row) : null;
+    const elementIndex = Number.isInteger(rawRow) && rawRow >= 0 ? rawRow : null;
+    const name = typeof target.name === 'string' ? target.name.trim().slice(0, 64) : '';
+    if (elementIndex !== null || name) {
+      return {
+        coordSpace: 'screen',
+        x: null,
+        y: null,
+        fromX: null,
+        fromY: null,
+        action: actionName,
+        button,
+        elementIndex,
+        role: '',
+        name,
+        nth: null,
+        postActionWait: 'default',
+        delayMs: 0,
+      };
+    }
+    return null;
+  };
+
+  if (act.click) return extractTargetAction('click', act.click, 'left');
+  if (act.double_click) return extractTargetAction('double_click', act.double_click, 'left');
+  if (act.right_click) return extractTargetAction('right_click', act.right_click, 'right');
+  if (act.type) return extractTargetAction('type_text', act.type, 'left');
+  if (act.set) return extractTargetAction('set_value', act.set, 'left');
+
+  if (Array.isArray(act.drag) && act.drag.length === 4) {
+    const x1 = parseFiniteCoord(act.drag[0]);
+    const y1 = parseFiniteCoord(act.drag[1]);
+    const x2 = parseFiniteCoord(act.drag[2]);
+    const y2 = parseFiniteCoord(act.drag[3]);
+    if (x2 !== null && y2 !== null) {
+      return {
+        coordSpace: 'window',
+        x: x2,
+        y: y2,
+        fromX: x1,
+        fromY: y1,
+        action: 'drag',
+        button: 'left',
+        postActionWait: 'default',
+        delayMs: 0,
+      };
+    }
+  } else if (act.drag && typeof act.drag === 'object' && !Array.isArray(act.drag)) {
+    const x1 = parseFiniteCoord(act.drag.from_x ?? act.drag.x1);
+    const y1 = parseFiniteCoord(act.drag.from_y ?? act.drag.y1);
+    const x2 = parseFiniteCoord(act.drag.to_x ?? act.drag.x2);
+    const y2 = parseFiniteCoord(act.drag.to_y ?? act.drag.y2);
+    if (x2 !== null && y2 !== null) {
+      return {
+        coordSpace: 'window',
+        x: x2,
+        y: y2,
+        fromX: x1,
+        fromY: y1,
+        action: 'drag',
+        button: 'left',
+        postActionWait: 'default',
+        delayMs: 0,
+      };
+    }
+  }
+
+  if (act.scroll && typeof act.scroll === 'object' && !Array.isArray(act.scroll)) {
+    const sx = parseFiniteCoord(act.scroll.x);
+    const sy = parseFiniteCoord(act.scroll.y);
+    if (sx !== null && sy !== null) {
+      return {
+        coordSpace: 'window',
+        x: sx,
+        y: sy,
+        fromX: null,
+        fromY: null,
+        action: 'scroll',
+        button: 'left',
+        postActionWait: 'default',
+        delayMs: 0,
+      };
+    }
+  }
+
+  return null;
+}
 
 const MAX_CURSOR_STEPS = 32;
 
@@ -386,6 +623,15 @@ function extractSingleCursorStep(toolName, args = {}, { resolveElement = null, d
 
 export function extractCursorStepsFromToolArgs(toolName, args = {}, { resolveElement = null } = {}) {
   if (!args || typeof args !== 'object') return [];
+  if (toolName === 'computer' && Array.isArray(args.actions)) {
+    const steps = [];
+    for (const act of args.actions) {
+      if (steps.length >= MAX_CURSOR_STEPS) break;
+      const extracted = extractPackedComputerActionCursorStep(act);
+      if (extracted) steps.push(extracted);
+    }
+    return steps;
+  }
   if (toolName === 'run_steps' && Array.isArray(args.steps)) {
     const rawBatchDelay = Number(args.delay_ms);
     const batchDelayMs =
@@ -415,6 +661,23 @@ export function extractCursorStepsFromToolArgs(toolName, args = {}, { resolveEle
 
 export function extractCursorHintFromToolArgs(toolName, args = {}) {
   if (!args || typeof args !== 'object') return null;
+  if (toolName === 'computer' && Array.isArray(args.actions)) {
+    for (let i = args.actions.length - 1; i >= 0; i -= 1) {
+      const step = extractPackedComputerActionCursorStep(args.actions[i]);
+      if (step && step.x !== null && step.y !== null) {
+        return {
+          coordSpace: step.coordSpace,
+          x: step.x,
+          y: step.y,
+          fromX: step.fromX,
+          fromY: step.fromY,
+          action: step.action,
+          button: step.button,
+        };
+      }
+    }
+    return null;
+  }
   if (toolName === 'run_steps' && Array.isArray(args.steps)) {
     for (let i = args.steps.length - 1; i >= 0; i -= 1) {
       const step = args.steps[i];
@@ -552,13 +815,16 @@ function readTargetFields(obj, toolName = '') {
   if (!obj || typeof obj !== 'object') {
     return { pid: null, windowId: null, app: '', elementToken: '' };
   }
-  const rawPid = Number(obj.pid);
-  const rawWid = Number(obj.window_id ?? obj.windowId);
+  const rawPid = Number(toolName === 'apps' ? obj.select ?? obj.pid : obj.pid);
+  const rawWid = Number(
+    toolName === 'computer' ? obj.window ?? obj.window_id ?? obj.windowId : obj.window_id ?? obj.windowId,
+  );
   const app = String(
     obj.app ||
       obj.app_name ||
       obj.bundle_id ||
       (toolName === 'launch_app' ? obj.name : '') ||
+      (toolName === 'apps' ? obj.launch : '') ||
       '',
   ).trim();
   const elementToken = typeof obj.element_token === 'string' ? obj.element_token.trim() : '';
@@ -598,13 +864,33 @@ export function parseElementsFromTreeMarkdown(markdown) {
 export function extractActivityFromToolCall(
   toolName,
   args = {},
-  { resolveSnapshot = null, resolveElement = null, resolveBrowserTarget = null, conversationId = '' } = {},
+  {
+    resolveSnapshot = null,
+    resolveElement = null,
+    resolveBrowserTarget = null,
+    resolvePackedTarget = null,
+    conversationId = '',
+  } = {},
 ) {
-  const session = typeof args?.session === 'string' ? args.session : '';
+  const nestedPackedArgs =
+    (toolName === 'browser' || toolName === 'recording') &&
+    args?.arguments &&
+    typeof args.arguments === 'object' &&
+    !Array.isArray(args.arguments)
+      ? args.arguments
+      : null;
+  const session =
+    typeof args?.session === 'string'
+      ? args.session
+      : typeof nestedPackedArgs?.session === 'string'
+        ? nestedPackedArgs.session
+        : '';
   let cleanConvId = String(
     conversationId ||
       args?.conversation_id ||
       args?._conversation_id ||
+      nestedPackedArgs?.conversation_id ||
+      nestedPackedArgs?._conversation_id ||
       extractConversationIdFromSession(session) ||
       '',
   ).trim();
@@ -622,6 +908,15 @@ export function extractActivityFromToolCall(
 
   const top = readTargetFields(args, toolName);
   let { pid, windowId, app, elementToken } = top;
+
+  if (nestedPackedArgs) {
+    const innerAction = typeof args?.action === 'string' ? args.action.trim() : '';
+    const innerFields = readTargetFields(nestedPackedArgs, innerAction);
+    if (!pid && innerFields.pid) pid = innerFields.pid;
+    if (!windowId && innerFields.windowId) windowId = innerFields.windowId;
+    if (!app && innerFields.app) app = innerFields.app;
+    if (!elementToken && innerFields.elementToken) elementToken = innerFields.elementToken;
+  }
 
   // For batched `run_steps`, also inspect nested steps and observe target if top-level omitted them.
   if (toolName === 'run_steps' && args && typeof args === 'object') {
@@ -651,8 +946,10 @@ export function extractActivityFromToolCall(
     }
   }
 
-  // Browser target_id carries bound window & conversation identity for desktop+browser tools.
-  const targetId = String(args?.target_id ?? args?.targetId ?? '').trim();
+  // Browser target_id carries bound window & conversation identity for desktop+browser & packed browser tools.
+  const targetId = String(
+    args?.target_id ?? args?.targetId ?? nestedPackedArgs?.target_id ?? nestedPackedArgs?.targetId ?? '',
+  ).trim();
   if (targetId && typeof resolveBrowserTarget === 'function') {
     const cachedTarget = resolveBrowserTarget(targetId);
     if (cachedTarget && typeof cachedTarget === 'object') {
@@ -675,6 +972,35 @@ export function extractActivityFromToolCall(
         if (!cleanConvId && cached.conversationId) cleanConvId = cached.conversationId;
       }
     }
+  }
+
+  // Packed target state (`apps` select/launch -> `computer` / `recording` / `browser`) fills omitted target identity.
+  if (
+    typeof resolvePackedTarget === 'function' &&
+    (toolName === 'computer' || toolName === 'recording' || toolName === 'browser')
+  ) {
+    const packed = resolvePackedTarget({ toolName, args, pid, windowId, app });
+    if (packed && typeof packed === 'object') {
+      if (!pid && packed.pid) pid = packed.pid;
+      if (!windowId && packed.windowId) windowId = packed.windowId;
+      if (!app && packed.app) app = packed.app;
+      if (!cleanConvId && packed.conversationId) cleanConvId = packed.conversationId;
+    }
+  }
+
+  if (toolName === 'computer' && args?.stop === true) {
+    return {
+      tool: 'computer',
+      pid,
+      windowId,
+      app,
+      session,
+      conversationId: cleanConvId,
+      phase: 'end',
+      ended: true,
+      foreground: false,
+      stepSpec: sanitizeStepSpec(toolName, args, { resolveElement }),
+    };
   }
 
   const cursorHint = extractCursorHintFromToolArgs(toolName, args);

@@ -18,6 +18,110 @@
   const CURSOR_BADGES = ['minimal', 'verbose', 'off'];
   const CURSOR_ROTATES = ['heading', 'lean', 'off'];
   const DRIVER_CHECK_KEYS = ['permissions', 'screen', 'pointer', 'typing'];
+  const DEFAULT_PACKED_CORE_TOOLS = ['apps', 'computer', 'annotate_screen', 'wait_for_user_step'];
+  const DEFAULT_PACKED_BROWSER_TOOLS = ['apps', 'computer', 'browser', 'annotate_screen', 'wait_for_user_step'];
+  const PACKED_SURFACE_ORDER = ['apps', 'computer', 'browser', 'recording', 'annotate_screen', 'wait_for_user_step'];
+  const PACKED_TOOL_FALLBACKS = {
+    apps: {
+      name: 'apps',
+      bytes: 487,
+      summary: 'List apps with visible windows ({}), select one by PID ({"select":PID}), or launch and select ({"launch":"name"}).',
+      description: 'List the apps with visible windows ({}), or select one for computer ({"select":PID}). Launch and select one with {"launch":"name"}. Selecting an app ends the current view.',
+      params: [
+        { name: 'select', type: 'integer', required: false, description: 'Process ID (minimum 1) from the list; computer then acts on this app.' },
+        { name: 'launch', type: 'string', required: false, description: 'App name to launch and select.' },
+        { name: 'conversation_id', type: 'string', required: false, description: 'Antigravity conversation ID for PiP scoping (stripped before upstream).' },
+      ],
+    },
+    computer: {
+      name: 'computer',
+      bytes: 4847,
+      summary: 'Live observe/act loop on the selected app: screenshot + numbered controls, up to 12 ordered actions, or stop.',
+      description: 'Live control of the app selected with apps. Observe with {} for a screenshot and numbered controls, submit up to 12 ordered actions (click, double_click, right_click, drag, scroll, type, insert, set, key, shortcut, expect) with a single-use view, or pass stop: true to end the session.',
+      params: [
+        { name: 'view', type: 'integer', required: false, description: 'Single-use view number required when submitting actions.' },
+        { name: 'actions', type: 'array', required: false, description: 'Up to 12 ordered actions (click, double_click, right_click, drag, scroll, type, insert, set, key, shortcut, expect).' },
+        { name: 'window', type: 'integer', required: false, description: 'Window ID to select in a separate observation.' },
+        { name: 'query', type: 'string', required: false, description: 'Case-insensitive substring filter (supports a|b) for returned controls and text.' },
+        { name: 'image_only', type: 'boolean', required: false, description: 'Return a screenshot without accessibility rows.' },
+        { name: 'replay', type: 'boolean', required: false, description: 'Include recent distinct preview frames before the current view.' },
+        { name: 'wait_for', type: 'string', required: false, enumValues: ['change', 'window'], description: 'Wait for a visual change or a window change (defaults to 1500ms).' },
+        { name: 'wait_ms', type: 'integer', required: false, description: 'Wait up to 0–3000ms before returning the new view after actions.' },
+        { name: 'stop', type: 'boolean', required: false, description: 'End this session and discard previews.' },
+        { name: 'conversation_id', type: 'string', required: false, description: 'Antigravity conversation ID for PiP scoping (stripped before upstream).' },
+      ],
+    },
+    browser: {
+      name: 'browser',
+      bytes: 1204,
+      summary: 'Inspect and act on web pages via action + arguments (12 cua-driver browser tools).',
+      description: 'Inspect and act on web pages through the browser protocol. Pass action (one of 12 browser tools) and arguments holding its input object. Filtered off in the default packed profile to avoid overlapping with Antigravity built-in browser tools.',
+      params: [
+        {
+          name: 'action',
+          type: 'string',
+          required: true,
+          enumValues: [
+            'page',
+            'get_browser_state',
+            'browser_prepare',
+            'browser_navigate',
+            'browser_motion_policy',
+            'browser_click',
+            'browser_type',
+            'browser_select',
+            'browser_dialog',
+            'browser_set_input_files',
+            'browser_download',
+            'browser_pointer',
+          ],
+          description: 'Name of the browser tool to invoke.',
+        },
+        { name: 'arguments', type: 'object', required: false, description: 'Input object for the selected browser tool.' },
+        { name: 'conversation_id', type: 'string', required: false, description: 'Antigravity conversation ID for PiP scoping (stripped before upstream).' },
+      ],
+    },
+    recording: {
+      name: 'recording',
+      bytes: 706,
+      summary: 'Record session actions and screenshots via action + arguments (filtered by default).',
+      description: 'Record this session actions and screenshots. Pass action (start_recording, stop_recording, get_recording_state, replay_trajectory, or install_ffmpeg) and arguments holding its input object. Filtered off by default.',
+      params: [
+        {
+          name: 'action',
+          type: 'string',
+          required: true,
+          enumValues: ['start_recording', 'stop_recording', 'get_recording_state', 'replay_trajectory', 'install_ffmpeg'],
+          description: 'Name of the recording tool to invoke.',
+        },
+        { name: 'arguments', type: 'object', required: false, description: 'Input object for the selected recording tool.' },
+        { name: 'conversation_id', type: 'string', required: false, description: 'Antigravity conversation ID for PiP scoping (stripped before upstream).' },
+      ],
+    },
+    annotate_screen: {
+      name: 'annotate_screen',
+      bytes: 1126,
+      summary: 'Draw non-blocking highlight boxes, arrows, dots, and step labels on screen without clicking.',
+      description: 'Local AGY Sidecar synthetic tool for human-in-the-loop guidance overlays.',
+      params: [
+        { name: 'annotations', type: 'array', required: true, description: 'List of 1-12 screen annotations (box, arrow, dot, label).' },
+        { name: 'duration_ms', type: 'number', required: false, description: 'Auto-fade duration in milliseconds (1000-60000).' },
+      ],
+    },
+    wait_for_user_step: {
+      name: 'wait_for_user_step',
+      bytes: 1024,
+      summary: 'Pause for interactive user guidance step with manual Next/Skip/Cancel or automatic window-change detection.',
+      description: 'Local AGY Sidecar synthetic coaching tool for interactive walkthroughs.',
+      params: [
+        { name: 'instruction', type: 'string', required: true, description: 'Short instruction displayed to the user.' },
+        { name: 'step', type: 'number', required: false, description: 'Current step number (1-20).' },
+        { name: 'total_steps', type: 'number', required: false, description: 'Total steps in walkthrough (1-20).' },
+        { name: 'timeout_sec', type: 'number', required: false, description: 'Timeout in seconds (5-120).' },
+        { name: 'detect_window_change', type: 'boolean', required: false, description: 'Auto-advance when target window tree or title changes.' },
+      ],
+    },
+  };
 
   const TAB_STORAGE_KEY = 'agy-cu-settings-tab';
 
@@ -26,7 +130,14 @@
     settings: null,
     defaults: null,
     toolsCatalog: [],
-    profileSets: { desktop: [], 'desktop+browser': [], minimal: [] },
+    packedCatalog: [],
+    profileSets: {
+      desktop: [],
+      'desktop+browser': [],
+      packed: [...DEFAULT_PACKED_CORE_TOOLS],
+      'packed+browser': [...DEFAULT_PACKED_BROWSER_TOOLS],
+      minimal: [],
+    },
     diagnostics: null,
     updateInfo: null,
     updateBusy: false,
@@ -156,23 +267,67 @@
     syncCollapsibleCard('card-coop-guardrails', 'btn-coop-toggle', 'btn-coop-toggle-label', state.coopCollapsed);
   }
 
+  function isPackedProfile(profile) {
+    return profile === 'packed' || profile === 'packed+browser';
+  }
+
+  function getActiveToolsCatalog(settings) {
+    const legacy = Array.isArray(state.toolsCatalog) ? state.toolsCatalog : [];
+    if (!isPackedProfile(settings?.toolProfile)) {
+      return legacy;
+    }
+    const byName = new Map();
+    for (const item of legacy) {
+      if (item && typeof item.name === 'string') byName.set(item.name, item);
+    }
+    for (const item of Array.isArray(state.packedCatalog) ? state.packedCatalog : []) {
+      if (item && typeof item.name === 'string') byName.set(item.name, item);
+    }
+    const orderedNames = new Set(PACKED_SURFACE_ORDER);
+    for (const n of state.profileSets?.packed || []) orderedNames.add(n);
+    for (const n of state.profileSets?.['packed+browser'] || []) orderedNames.add(n);
+    for (const item of Array.isArray(state.packedCatalog) ? state.packedCatalog : []) {
+      if (item?.name) orderedNames.add(item.name);
+    }
+    const result = [];
+    for (const name of orderedNames) {
+      const existing = byName.get(name);
+      const fallback = PACKED_TOOL_FALLBACKS[name];
+      if (existing && fallback) {
+        result.push({
+          ...fallback,
+          ...existing,
+          description: existing.description || fallback.description,
+          params: Array.isArray(existing.params) && existing.params.length > 0 ? existing.params : fallback.params,
+        });
+      } else if (existing) {
+        result.push(existing);
+      } else if (fallback) {
+        result.push(fallback);
+      } else {
+        result.push({ name, bytes: 1024, summary: '', description: '', params: [] });
+      }
+    }
+    return result;
+  }
+
   function classifyToolCategory(name) {
-    if (/^(list_apps|list_windows|launch_app|kill_app|bring_to_front|set_window_frame|agent_display)$/.test(name)) {
+    if (/^(apps|list_apps|list_windows|launch_app|kill_app|bring_to_front|set_window_frame|agent_display)$/.test(name)) {
       return t('mcp.cat.windows');
     }
     if (/^(get_window_state|get_desktop_state|verify_state|zoom|get_screen_size|get_accessibility_tree|parse_visual_regions|annotate_screen|wait_for_user_step)$/.test(name)) {
       return t('mcp.cat.observe');
     }
-    if (/^(run_steps|run_script|click|double_click|right_click|drag|type_text|press_key|hotkey|set_value|scroll|invoke_menu|move_cursor|get_cursor_position)$/.test(name)) {
+    if (/^(computer|run_steps|run_script|click|double_click|right_click|drag|type_text|press_key|hotkey|set_value|scroll|invoke_menu|move_cursor|get_cursor_position)$/.test(name)) {
       return t('mcp.cat.input');
     }
     if (/^(clipboard_|start_session|end_session|get_session|list_sessions|check_permissions|health_report|get_guide)/.test(name)) {
       return t('mcp.cat.session');
     }
-    if (/^(page|get_browser_state|browser_)/.test(name)) {
+    if (/^(browser|page|get_browser_state|browser_)/.test(name)) {
       return t('mcp.cat.browser');
     }
-    if (/^(start_recording|stop_recording|get_recording_state|replay_trajectory|install_ffmpeg)/.test(name)) {
+    if (/^(recording|start_recording|stop_recording|get_recording_state|replay_trajectory|install_ffmpeg)/.test(name)) {
       return t('mcp.cat.recording');
     }
     return t('mcp.cat.misc');
@@ -181,12 +336,24 @@
   function computeEffectiveToolSet(settings) {
     const desktopSet = new Set(state.profileSets.desktop || []);
     const desktopBrowserSet = new Set(state.profileSets['desktop+browser'] || []);
+    const packedSet = new Set(
+      Array.isArray(state.profileSets.packed) && state.profileSets.packed.length > 0
+        ? state.profileSets.packed
+        : DEFAULT_PACKED_CORE_TOOLS,
+    );
+    const packedBrowserSet = new Set(
+      Array.isArray(state.profileSets['packed+browser']) && state.profileSets['packed+browser'].length > 0
+        ? state.profileSets['packed+browser']
+        : DEFAULT_PACKED_BROWSER_TOOLS,
+    );
     const minimalSet = new Set(state.profileSets.minimal || []);
     const extraSet = new Set(settings.extraTools || []);
     const disableSet = new Set(settings.disableTools || []);
 
     const isBaseAllowed = (name) => {
       if (settings.toolProfile === 'full') return true;
+      if (settings.toolProfile === 'packed') return packedSet.has(name);
+      if (settings.toolProfile === 'packed+browser') return packedBrowserSet.has(name);
       if (settings.toolProfile === 'minimal') return minimalSet.has(name);
       if (settings.toolProfile === 'desktop+browser') return desktopBrowserSet.has(name);
       return desktopSet.has(name);
@@ -208,28 +375,67 @@
   function renderToolsSection() {
     if (!state.settings) return;
     const s = state.settings;
+    const packedMode = isPackedProfile(s.toolProfile);
     document.querySelectorAll('#profile-segmented .seg-btn').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.profile === s.toolProfile);
     });
 
     const policy = computeEffectiveToolSet(s);
-    const catalog = state.toolsCatalog || [];
+    const catalog = getActiveToolsCatalog(s);
     let totalBytes = 0;
     let enabledBytes = 0;
     let enabledCount = 0;
     let overriddenCount = 0;
+    const enabledNames = [];
 
     for (const item of catalog) {
       totalBytes += item.bytes || 0;
       if (policy.isEnabled(item.name)) {
         enabledCount += 1;
         enabledBytes += item.bytes || 0;
+        enabledNames.push(item.name);
       }
       if (policy.isOverridden(item.name)) {
         overriddenCount += 1;
       }
     }
     const disabledCount = Math.max(0, catalog.length - enabledCount);
+
+    // Packed MCP status & < 0.77 graceful fallback banner
+    const packedBanner = $('mcp-packed-banner');
+    const packedBannerTitle = $('mcp-packed-banner-title');
+    const packedBannerDesc = $('mcp-packed-banner-desc');
+    const surfaceBadge = $('mcp-surface-badge');
+    if (surfaceBadge) {
+      surfaceBadge.classList.toggle('hidden', !packedMode);
+    }
+    if (packedBanner) {
+      packedBanner.classList.toggle('hidden', !packedMode);
+      if (packedMode) {
+        const driverCaps = state.driverStatus?.capabilities;
+        const driverIncompatible = Boolean(
+          state.driverStatus?.available && driverCaps && driverCaps.packedMcp === false,
+        );
+        const fallbackProfile = s.toolProfile === 'packed+browser' ? 'desktop+browser' : 'desktop';
+        packedBanner.classList.toggle('driver-banner-warn', driverIncompatible);
+        if (packedBannerTitle) {
+          packedBannerTitle.textContent = driverIncompatible
+            ? t('mcp.packed.compat_warn_title')
+            : t('mcp.packed.banner_title', {
+                count: enabledCount,
+                kb: (enabledBytes / 1024).toFixed(1),
+              });
+        }
+        if (packedBannerDesc) {
+          packedBannerDesc.textContent = driverIncompatible
+            ? t('mcp.packed.compat_warn_desc', { fallback: fallbackProfile })
+            : t('mcp.packed.banner_desc', {
+                tools: enabledNames.join(', '),
+                fallback: fallbackProfile,
+              });
+        }
+      }
+    }
 
     // Keep Tab 1 KPI profile count synchronized instantaneously when toggling tools
     if ($('kpi-profile-sub') && catalog.length > 0) {
@@ -256,8 +462,14 @@
       $('btn-clear-overrides').disabled = overriddenCount === 0;
     }
 
-    const ratio = totalBytes > 0 ? Math.round((enabledBytes / totalBytes) * 100) : 0;
-    const savedPct = totalBytes > 0 ? Math.max(0, 100 - ratio) : 0;
+    const legacyTotalBytes = (state.toolsCatalog || []).reduce((acc, it) => acc + (it?.bytes || 0), 0);
+    const baselineBytes = packedMode
+      ? legacyTotalBytes > 0
+        ? Math.max(legacyTotalBytes, totalBytes)
+        : totalBytes
+      : totalBytes;
+    const ratio = baselineBytes > 0 ? Math.round((enabledBytes / baselineBytes) * 100) : 0;
+    const savedPct = baselineBytes > 0 ? Math.max(0, 100 - ratio) : 0;
     $('budget-summary').textContent = catalog.length
       ? t('mcp.budget.summary', {
           enabled: enabledCount,
@@ -265,8 +477,8 @@
           kb: (enabledBytes / 1024).toFixed(1),
         })
       : t('mcp.budget.waiting', { profile: s.toolProfile });
-    $('budget-savings').textContent = totalBytes > 0 ? t('mcp.budget.savings', { pct: savedPct }) : '--';
-    $('budget-fill').style.width = `${Math.max(6, Math.min(100, ratio))}%`;
+    $('budget-savings').textContent = baselineBytes > 0 ? t('mcp.budget.savings', { pct: savedPct }) : '--';
+    $('budget-fill').style.width = `${Math.max(4, Math.min(100, ratio))}%`;
 
     const container = $('tool-groups');
     container.innerHTML = '';
@@ -424,7 +636,10 @@
   function renderToolModal() {
     const backdrop = $('tool-modal-backdrop');
     if (!backdrop || !state.selectedToolName || !state.settings) return;
-    const item = (state.toolsCatalog || []).find((x) => x.name === state.selectedToolName);
+    const activeCatalog = getActiveToolsCatalog(state.settings);
+    const item =
+      activeCatalog.find((x) => x.name === state.selectedToolName) ||
+      (state.toolsCatalog || []).find((x) => x.name === state.selectedToolName);
     if (!item) {
       closeToolModal();
       return;
@@ -685,7 +900,7 @@
     const d = state.diagnostics;
     if (!d) return;
 
-    const verText = `v${d.version || BOOT.version || '0.5.1'}`;
+    const verText = `v${d.version || BOOT.version || '0.6.0'}`;
     if ($('nav-version')) $('nav-version').textContent = verText;
     if ($('about-version')) $('about-version').textContent = verText;
 
@@ -778,10 +993,12 @@
       renderPermissionsCollapse();
     }
 
-    // Profile KPI
-    const enabledTools = d.policySummary?.enabledCount ?? '--';
-    const totalTools = d.policySummary?.totalCount ?? '--';
-    $('kpi-profile-sub').textContent = t('kpi.profile_sub', { enabled: enabledTools, total: totalTools });
+    // Profile KPI (preserve packed surface counts once settings are loaded)
+    if (!isPackedProfile(state.settings?.toolProfile)) {
+      const enabledTools = d.policySummary?.enabledCount ?? '--';
+      const totalTools = d.policySummary?.totalCount ?? '--';
+      $('kpi-profile-sub').textContent = t('kpi.profile_sub', { enabled: enabledTools, total: totalTools });
+    }
 
     // Perf KPI
     const cs = d.captureStats || {};
@@ -1114,9 +1331,39 @@
     return out;
   }
 
+  function normalizeExtensions(raw) {
+    if (!Array.isArray(raw)) return [];
+    const out = [];
+    for (const item of raw) {
+      if (!item || typeof item !== 'object') continue;
+      const id = String(item.id || item.name || '').trim();
+      if (!id) continue;
+      out.push({
+        id,
+        displayName: String(item.displayName || item.display_name || id).trim(),
+        description: String(item.description || '').trim(),
+        installed: Boolean(item.installed),
+        activeVersion: String(item.activeVersion || item.active_version || item.version || '').trim(),
+        healthy: typeof item.healthy === 'boolean' ? item.healthy : null,
+        detail: String(item.detail || '').trim(),
+      });
+    }
+    return out;
+  }
+
   function normalizeDriverStatus(data) {
     if (!data || typeof data !== 'object') {
-      return { available: false, version: '', update: {}, channel: {}, permissions: null, config: null, themes: [] };
+      return {
+        available: false,
+        version: '',
+        update: {},
+        channel: {},
+        permissions: null,
+        config: null,
+        themes: [],
+        extensions: [],
+        capabilities: null,
+      };
     }
     const upd = data.update && typeof data.update === 'object' ? data.update : {};
     const ch = data.channel && typeof data.channel === 'object' ? data.channel : {};
@@ -1164,6 +1411,14 @@
         }
       : null;
 
+    const rawCap = data.capabilities && typeof data.capabilities === 'object' ? data.capabilities : null;
+    const capabilities = rawCap
+      ? {
+          packedMcp: Boolean(rawCap.packedMcp ?? rawCap.packed_mcp),
+          legacyMcpFlag: Boolean(rawCap.legacyMcpFlag ?? rawCap.legacy_mcp_flag),
+        }
+      : null;
+
     return {
       available,
       version,
@@ -1180,6 +1435,8 @@
       permissions,
       cursor: available ? normalizeCursorConfig(data) : null,
       themes: normalizeThemes(data.themes),
+      extensions: normalizeExtensions(data.extensions),
+      capabilities,
     };
   }
 
@@ -1314,6 +1571,10 @@
     const available = isDriverAvailable();
     const versionEl = $('driver-cockpit-version');
     const pillEl = $('driver-update-pill');
+    const packedCapPill = $('driver-packed-cap-pill');
+    const extPillEl = $('driver-ext-status-pill');
+    const extDescEl = $('driver-ext-desc');
+    const extListEl = $('driver-ext-list');
     const loadBanner = $('driver-cockpit-loading');
     const offBanner = $('driver-cockpit-offline');
     const detailEl = $('driver-version-detail');
@@ -1335,6 +1596,14 @@
 
     if (versionEl) {
       versionEl.textContent = available ? formatVersionLabel(st.version) : '--';
+    }
+
+    if (packedCapPill) {
+      const showPackedCap = Boolean(available && !loading && st?.capabilities?.packedMcp === true);
+      packedCapPill.classList.toggle('hidden', !showPackedCap);
+      if (showPackedCap) {
+        packedCapPill.textContent = t('settings.driver.cap_packed');
+      }
     }
 
     if (pillEl) {
@@ -1415,6 +1684,86 @@
       btn.classList.toggle('active', available && chVal === activeChannel);
       btn.disabled = !available || loading || state.driverChannelBusy || state.driverUpdateBusy;
     });
+
+    // Optional Extensions (read-only cua-perception status)
+    if (extPillEl || extDescEl || extListEl) {
+      const extensions = Array.isArray(st?.extensions) ? st.extensions : [];
+      if (extListEl) {
+        extListEl.innerHTML = '';
+        extListEl.classList.add('hidden');
+      }
+      if (loading) {
+        if (extPillEl) {
+          extPillEl.textContent = t('settings.driver.status_loading');
+          extPillEl.className = 'status-pill';
+        }
+        if (extDescEl) extDescEl.textContent = t('settings.driver.ext_desc_default');
+      } else if (!available) {
+        if (extPillEl) {
+          extPillEl.textContent = t('settings.driver.status_offline');
+          extPillEl.className = 'status-pill warn';
+        }
+        if (extDescEl) extDescEl.textContent = t('settings.driver.ext_desc_default');
+      } else if (extensions.length === 0) {
+        const supportsExtensions = st?.capabilities?.packedMcp === true;
+        if (extPillEl) {
+          extPillEl.textContent = supportsExtensions
+            ? t('settings.driver.ext_not_installed')
+            : t('settings.driver.ext_unsupported');
+          extPillEl.className = 'status-pill';
+        }
+        if (extDescEl) {
+          extDescEl.textContent = supportsExtensions
+            ? t('settings.driver.ext_desc_default')
+            : t('settings.driver.ext_desc_unsupported');
+        }
+      } else {
+        const primary = extensions.find((e) => e.id === 'cua-perception') || extensions[0];
+        if (primary.installed) {
+          if (primary.healthy === false) {
+            if (extPillEl) {
+              extPillEl.textContent = t('settings.driver.ext_installed_warn');
+              extPillEl.className = 'status-pill warn';
+            }
+          } else {
+            if (extPillEl) {
+              extPillEl.textContent = primary.activeVersion
+                ? t('settings.driver.ext_installed_ver', { ver: formatVersionLabel(primary.activeVersion) })
+                : t('settings.driver.ext_installed');
+              extPillEl.className = 'status-pill ok';
+            }
+          }
+          if (extDescEl) {
+            const baseDesc = t('settings.driver.ext_desc_installed');
+            extDescEl.textContent = primary.detail ? `${baseDesc} (${primary.detail})` : baseDesc;
+          }
+        } else {
+          if (extPillEl) {
+            extPillEl.textContent = t('settings.driver.ext_not_installed');
+            extPillEl.className = 'status-pill';
+          }
+          if (extDescEl) {
+            extDescEl.textContent = t('settings.driver.ext_desc_default');
+          }
+        }
+        if (extListEl && extensions.length > 1) {
+          extListEl.classList.remove('hidden');
+          for (const ext of extensions) {
+            const chip = document.createElement('span');
+            chip.className = `driver-ext-chip${
+              ext.installed ? (ext.healthy === false ? ' is-warn' : ' is-installed') : ''
+            }`;
+            const statusTxt = ext.installed
+              ? ext.activeVersion
+                ? formatVersionLabel(ext.activeVersion)
+                : t('settings.driver.ext_installed')
+              : t('settings.driver.ext_not_installed');
+            chip.textContent = `${ext.displayName || ext.id} · ${statusTxt}`;
+            extListEl.append(chip);
+          }
+        }
+      }
+    }
 
     if (testBtn) {
       testBtn.disabled = !available || loading || state.driverTestBusy;
@@ -1648,6 +1997,7 @@
         state.driverLoading = false;
         renderDriverCockpit();
         renderCursorWorkshop();
+        if (state.settings) renderToolsSection();
       }
     }
   }
@@ -1872,7 +2222,18 @@
         state.settings = setData.settings;
         state.defaults = setData.defaults;
         state.toolsCatalog = setData.toolsCatalog || [];
-        state.profileSets = setData.profileSets || { desktop: [], 'desktop+browser': [], minimal: [] };
+        state.packedCatalog = Array.isArray(setData.packedCatalog) ? setData.packedCatalog : [];
+        const ps = setData.profileSets || {};
+        state.profileSets = {
+          desktop: ps.desktop || [],
+          'desktop+browser': ps['desktop+browser'] || [],
+          packed: Array.isArray(ps.packed) && ps.packed.length > 0 ? ps.packed : [...DEFAULT_PACKED_CORE_TOOLS],
+          'packed+browser':
+            Array.isArray(ps['packed+browser']) && ps['packed+browser'].length > 0
+              ? ps['packed+browser']
+              : [...DEFAULT_PACKED_BROWSER_TOOLS],
+          minimal: ps.minimal || [],
+        };
         renderSettingsControls();
       }
       if (diagRes.ok && diagData?.ok) {
@@ -2601,7 +2962,7 @@
       const blobUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = blobUrl;
-      a.download = `agy-computer-use-settings-v${BOOT.version || '0.5.1'}.json`;
+      a.download = `agy-computer-use-settings-v${BOOT.version || '0.6.0'}.json`;
       document.body.append(a);
       a.click();
       a.remove();

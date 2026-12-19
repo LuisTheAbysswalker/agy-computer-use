@@ -70,15 +70,28 @@ export const WRITE_OR_INTERACTIVE_TOOLS = new Set([
 ]);
 
 const PROTECTED_APP_ALIASES = Object.freeze({
-  'system settings': ['system preferences', 'systempreferences', 'com.apple.systempreferences'],
-  'system preferences': ['system settings', 'systemsettings', 'com.apple.systempreferences'],
-  'keychain access': ['keychainaccess', 'com.apple.keychainaccess'],
+  'system settings': ['system preferences', 'systempreferences', 'com.apple.systempreferences', '系统设置', '系统偏好设置'],
+  'system preferences': ['system settings', 'systemsettings', 'com.apple.systempreferences', '系统设置', '系统偏好设置'],
+  'keychain access': ['keychainaccess', 'com.apple.keychainaccess', '钥匙串访问'],
   '1password': ['onepassword', 'com.agilebits.onepassword', 'com.1password.1password'],
   bitwarden: ['com.bitwarden.desktop'],
 });
 
-export function isWriteOrInteractiveTool(toolName) {
-  return typeof toolName === 'string' && WRITE_OR_INTERACTIVE_TOOLS.has(toolName.trim());
+export function isWriteOrInteractiveTool(toolName, args = null) {
+  if (typeof toolName !== 'string') return false;
+  const cleanTool = toolName.trim();
+  if (!cleanTool) return false;
+  if (cleanTool === 'apps') {
+    return Boolean(args && typeof args === 'object' && typeof args.launch === 'string' && args.launch.trim());
+  }
+  if (cleanTool === 'computer') {
+    return Boolean(args && typeof args === 'object' && Array.isArray(args.actions) && args.actions.length > 0);
+  }
+  if (cleanTool === 'browser') {
+    if (!args || typeof args !== 'object' || typeof args.action !== 'string') return false;
+    return isWriteOrInteractiveTool(args.action, args.arguments || null);
+  }
+  return WRITE_OR_INTERACTIVE_TOOLS.has(cleanTool);
 }
 
 function cleanText(raw, maxLen = 160) {
@@ -183,6 +196,14 @@ function extractCandidateApps(toolName, args = {}, explicitApp = '') {
     push(args.bundle_id);
     if (toolName === 'launch_app') {
       push(args.name);
+    }
+    if (toolName === 'apps') {
+      push(args.launch);
+    }
+    if (toolName === 'browser' && args.arguments && typeof args.arguments === 'object') {
+      push(args.arguments.app);
+      push(args.arguments.app_name);
+      push(args.arguments.bundle_id);
     }
   }
   return candidates;
@@ -300,7 +321,65 @@ export function classifyGuardrailAction({
     }
   }
 
-  if (isWriteOrInteractiveTool(cleanTool)) {
+  // Defensive guard: cua-driver 0.77.1 `computer.actions` only allows single nav keys and
+  // find/select_all/save/undo shortcuts, but guard chorded key/shortcut combos if future versions add them.
+  if (cleanTool === 'computer' && Array.isArray(safeArgs.actions)) {
+    for (const act of safeArgs.actions) {
+      if (!act || typeof act !== 'object' || Array.isArray(act)) continue;
+      if (typeof act.shortcut === 'string' && act.shortcut.trim()) {
+        const hk = detectDestructiveHotkey('hotkey', { keys: act.shortcut });
+        if (hk) {
+          return {
+            highRisk: true,
+            category: 'destructive_hotkey',
+            signature: `hotkey:${hk.comboKey}`,
+            summary: displayApp
+              ? `computer -> shortcut ${hk.label} (${displayApp})`
+              : `computer -> shortcut ${hk.label}`,
+            matchedCombo: hk.label,
+            matchedApp: displayApp || null,
+          };
+        }
+      }
+      if (act.key !== undefined) {
+        const keyArgs =
+          act.key && typeof act.key === 'object' && !Array.isArray(act.key)
+            ? act.key
+            : { key: String(act.key) };
+        const hk = detectDestructiveHotkey('press_key', keyArgs);
+        if (hk) {
+          return {
+            highRisk: true,
+            category: 'destructive_hotkey',
+            signature: `hotkey:${hk.comboKey}`,
+            summary: displayApp
+              ? `computer -> key ${hk.label} (${displayApp})`
+              : `computer -> key ${hk.label}`,
+            matchedCombo: hk.label,
+            matchedApp: displayApp || null,
+          };
+        }
+      }
+    }
+  }
+
+  if (cleanTool === 'browser' && depth < 4 && typeof safeArgs.action === 'string' && safeArgs.action.trim()) {
+    const nested = classifyGuardrailAction({
+      tool: safeArgs.action.trim(),
+      args: safeArgs.arguments && typeof safeArgs.arguments === 'object' ? safeArgs.arguments : {},
+      app: displayApp,
+      protectedApps,
+      depth: depth + 1,
+    });
+    if (nested.highRisk) {
+      return {
+        ...nested,
+        summary: `browser -> ${nested.summary}`,
+      };
+    }
+  }
+
+  if (isWriteOrInteractiveTool(cleanTool, safeArgs)) {
     const matched = matchProtectedApp(candidateApps, protectedApps);
     if (matched) {
       return {
@@ -501,6 +580,44 @@ export function formatActionBubbleLabel(toolName, args = {}) {
     return dir ? `Scroll ${dir}` : 'Scroll';
   }
   if (cleanTool === 'drag') return 'Drag';
+  if (cleanTool === 'apps') {
+    if (typeof args?.launch === 'string' && args.launch.trim()) {
+      return `Launch: ${cleanText(args.launch, 32)}`;
+    }
+    if (Number.isInteger(Number(args?.select)) && Number(args.select) > 0) {
+      return `Select app #${Number(args.select)}`;
+    }
+    return 'Apps';
+  }
+  if (cleanTool === 'computer') {
+    if (args?.stop === true) return 'Stop session';
+    const actions = Array.isArray(args?.actions) ? args.actions : [];
+    if (actions.length === 1 && actions[0] && typeof actions[0] === 'object') {
+      const act = actions[0];
+      if (act.click) {
+        const target = cleanText(act.click.name || '', 32);
+        return target ? `Click: ${target}` : 'Click';
+      }
+      if (act.double_click) return 'Double click';
+      if (act.right_click) return 'Right click';
+      if (act.drag) return 'Drag';
+      if (act.scroll) {
+        const dir = cleanText(act.scroll.direction, 12);
+        return dir ? `Scroll ${dir}` : 'Scroll';
+      }
+      if (act.type || act.insert) return 'Typing text…';
+      if (act.set) return 'Set value';
+      if (typeof act.key === 'string' && act.key.trim()) return `Key: ${cleanText(act.key, 20)}`;
+      if (typeof act.shortcut === 'string' && act.shortcut.trim()) {
+        return `Shortcut: ${cleanText(act.shortcut, 20)}`;
+      }
+    }
+    if (actions.length > 0) return `Run ${actions.length} actions`;
+    return 'Observe window';
+  }
+  if (cleanTool === 'browser' && typeof args?.action === 'string' && args.action.trim()) {
+    return formatActionBubbleLabel(args.action, args.arguments || {});
+  }
   if (cleanTool === 'run_steps') {
     const n = Array.isArray(args?.steps) ? args.steps.length : 0;
     return n > 0 ? `Run ${n} steps` : 'Run steps';
@@ -1251,7 +1368,7 @@ export function createCoopCoordinator({
     }
 
     // 3. Allowed post-hooks: main-display human override window + optional single-bubble action annotation.
-    if (isWriteOrInteractiveTool(cleanTool)) {
+    if (isWriteOrInteractiveTool(cleanTool, args)) {
       if (!inVirtualDisplay) {
         setMainDisplayActionActive(true);
       }

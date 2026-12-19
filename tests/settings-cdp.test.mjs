@@ -539,9 +539,11 @@ test('settings language sanitization and clean UI without trycua/cua noise', asy
       const toolDocsSrc = await toolDocsRes.text();
       const fakeWin = {};
       new Function('window', toolDocsSrc)(fakeWin);
-      assert.equal(Object.keys(fakeWin.AgyCuToolDocsZh.tools).length, 65);
+      assert.equal(Object.keys(fakeWin.AgyCuToolDocsZh.tools).length, 69);
       assert.ok(fakeWin.AgyCuToolDocsZh.tools.annotate_screen);
       assert.ok(fakeWin.AgyCuToolDocsZh.tools.wait_for_user_step);
+      assert.ok(fakeWin.AgyCuToolDocsZh.tools.apps);
+      assert.ok(fakeWin.AgyCuToolDocsZh.tools.computer);
       assert.ok(fakeWin.AgyCuToolDocsZh.tools.get_window_state.description.length > 40);
       assert.ok(fakeWin.AgyCuToolDocsZh.params.element_token.length > 10);
 

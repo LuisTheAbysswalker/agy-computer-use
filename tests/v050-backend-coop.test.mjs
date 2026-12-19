@@ -142,7 +142,7 @@ function createMockServerDeps({
     [
       ...DESKTOP_CORE_TOOLS.filter((n) => n !== 'annotate_screen' && n !== 'wait_for_user_step'),
       ...DESKTOP_BROWSER_TOOLS.filter((n) => !DESKTOP_CORE_TOOLS.includes(n)),
-      ...Array.from({ length: 18 }, (_, i) => `extra_upstream_tool_${i + 1}`),
+      ...Array.from({ length: 17 }, (_, i) => `extra_upstream_tool_${i + 1}`),
     ].map((name) => ({
       name,
       description: `Upstream tool ${name}`,
@@ -206,9 +206,9 @@ function createMockServerDeps({
   };
 }
 
-test('1. v0.5.0 profiles (35/47/18/65), Watchdog settings bounds, version lockstep & strict Viewer isolation', async () => {
-  assert.equal(DESKTOP_CORE_TOOLS.length, 35);
-  assert.equal(DESKTOP_BROWSER_TOOLS.length, 47);
+test('1. v0.5.0+ profiles (36/48/18/65), Watchdog settings bounds, version lockstep & strict Viewer isolation', async () => {
+  assert.equal(DESKTOP_CORE_TOOLS.length, 36);
+  assert.equal(DESKTOP_BROWSER_TOOLS.length, 48);
   assert.equal(MINIMAL_TOOLS.length, 18);
   assert.ok(DESKTOP_CORE_TOOLS.includes('wait_for_user_step'));
   assert.ok(DESKTOP_BROWSER_TOOLS.includes('wait_for_user_step'));
@@ -219,7 +219,7 @@ test('1. v0.5.0 profiles (35/47/18/65), Watchdog settings bounds, version lockst
   // Backend/manifest version lockstep matches package.json
   const pkg = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8'));
   const manifest = JSON.parse(readFileSync(join(REPO_ROOT, 'plugin.json'), 'utf8'));
-  assert.match(pkg.version, /^0\.5\.\d+$/);
+  assert.match(pkg.version, /^0\.6\.\d+$/);
   assert.equal(manifest.version, pkg.version);
   assert.equal(PLUGIN_VERSION, pkg.version);
 
@@ -268,7 +268,7 @@ test('1. v0.5.0 profiles (35/47/18/65), Watchdog settings bounds, version lockst
       headers: { 'X-Sidecar-Token': 'adm-v050' },
     }).then((r) => r.json());
     assert.equal(diag.policySummary.totalCount, 65);
-    assert.equal(diag.policySummary.enabledCount, 35);
+    assert.equal(diag.policySummary.enabledCount, 36);
 
     // Viewer isolation: /api/settings strips watchdog fields, /api/state omits coop
     const viewerSet = await fetch(`${srv.origin}/api/settings`, {

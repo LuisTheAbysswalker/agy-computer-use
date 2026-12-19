@@ -3,7 +3,7 @@
 import { spawn } from 'node:child_process';
 import { watch } from 'node:fs';
 import { basename, dirname } from 'node:path';
-import { resolveCuaDriverBinary } from '../shared/binary.mjs';
+import { probeCuaDriverManifest, resolveCuaDriverBinary, resolveCuaMcpArgs } from '../shared/binary.mjs';
 import {
   MAX_RPC_LINE_BYTES,
   PLUGIN_VERSION,
@@ -26,10 +26,15 @@ import {
 } from '../pip/runtime-bridge.mjs';
 import { DEFAULT_SETTINGS } from '../shared/settings.mjs';
 import { classifyGuardrailAction, isWriteOrInteractiveTool } from '../sidecar/coop.mjs';
-import { createToolPolicy } from './profiles.mjs';
+import { createToolPolicy, isPackedProfile } from './profiles.mjs';
 
 const PREVIEW_HINT =
   `\nLive Preview & Fast Execution: an always-on-top floating PiP window opens automatically when auto-PiP is enabled (or falls back to [${SIDECAR_URI}](${SIDECAR_URI})). Always pass \`conversation_id\` (from <user_information>) and a short unique \`session\` label on Computer Use calls for strict multi-chat PiP isolation. For "show me / guide me" requests where the user wants visual pointers instead of clicks, call \`annotate_screen\` directly and pair with \`wait_for_user_step\` for interactive step-by-step coaching. For fastest execution: pass \`include_screenshot: false\` on \`get_window_state\`, batch multi-step clicks in one \`run_steps\` call with \`delay_ms: 0\` and \`post_action_wait: "none"\` on intermediate steps (keeping default wait only on the final step or \`observe: { include_screenshot: false }\`), and disambiguate button targets with \`role: "AXButton"\` when clicking by \`name\`.`;
+
+const PACKED_PREVIEW_HINT =
+  `\nLive Preview & Packed Surface: an always-on-top floating PiP window opens automatically when auto-PiP is enabled (or falls back to [${SIDECAR_URI}](${SIDECAR_URI})). Always pass \`conversation_id\` (from <user_information>) on \`apps\` and \`computer\` calls for strict multi-chat PiP isolation (stripped before forwarding to cua-driver; do not pass top-level \`session\`). Select an app with \`apps({ select: PID })\` or \`apps({ launch: "App" })\`, observe with \`computer({})\`, submit up to 12 batched actions with \`computer({ view, actions: [...] })\`, and end with \`computer({ stop: true })\`. For "show me / guide me" requests where the user wants visual pointers instead of clicks, call \`annotate_screen\` directly and pair with \`wait_for_user_step\` for interactive step-by-step coaching.`;
+
+const PACKED_STRICT_TOOLS = new Set(['apps', 'computer', 'browser', 'recording']);
 
 const CONVERSATION_ID_PROP_SCHEMA = Object.freeze({
   type: 'string',
@@ -162,10 +167,15 @@ function augmentToolSchemasWithConversationId(tools) {
 function stripProxyOnlyArgs(msg) {
   const args = msg?.params?.arguments;
   if (!args || typeof args !== 'object') return msg;
-  if (!('conversation_id' in args) && !('_conversation_id' in args)) return msg;
+  const toolName = msg?.params?.name;
+  const stripSession = PACKED_STRICT_TOOLS.has(toolName) && 'session' in args;
+  if (!('conversation_id' in args) && !('_conversation_id' in args) && !stripSession) return msg;
   const cleanedArgs = { ...args };
   delete cleanedArgs.conversation_id;
   delete cleanedArgs._conversation_id;
+  if (stripSession) {
+    delete cleanedArgs.session;
+  }
   return {
     ...msg,
     params: {
@@ -200,6 +210,7 @@ export function createMcpFilterProxy({
   env = process.env,
   binaryPath = null,
   resolveBinary = resolveCuaDriverBinary,
+  probeManifest = null,
   spawnFn = spawn,
   initTimeoutMs = RPC_INIT_TIMEOUT_MS,
   maxLineBytes = MAX_RPC_LINE_BYTES,
@@ -216,6 +227,12 @@ export function createMcpFilterProxy({
   preflightTimeoutMs = 185_000,
   onClose = null,
 } = {}) {
+  const effectiveProbeManifest =
+    typeof probeManifest === 'function'
+      ? probeManifest
+      : spawnFn === spawn
+        ? probeCuaDriverManifest
+        : null;
   const staticPolicy = createToolPolicy({ profile, extraTools, disableTools, env });
   const getActivePolicy = () => {
     if (!settingsStore) return staticPolicy;
@@ -228,6 +245,24 @@ export function createMcpFilterProxy({
       env,
     });
   };
+  let packedDowngradedToLegacy = false;
+  let loggedPackedDowngrade = false;
+  const getEffectivePolicy = () => {
+    const active = getActivePolicy();
+    if (packedDowngradedToLegacy && isPackedProfile(active.profile)) {
+      const fallbackProfile = active.profile === 'packed+browser' ? 'desktop+browser' : 'desktop';
+      return createToolPolicy({
+        profile: fallbackProfile,
+        extraTools: active.extraTools,
+        disableTools: active.disableTools,
+        env,
+      });
+    }
+    return active;
+  };
+  const getDesiredUpstreamMode = (policy = getActivePolicy()) =>
+    isPackedProfile(policy.profile) ? 'packed' : 'legacy';
+
   let resolvedBinary =
     binaryPath || resolveBinary({ customPath: settingsStore?.get().customDriverPath || '' });
 
@@ -244,6 +279,7 @@ export function createMcpFilterProxy({
 
   let lastPolicySig = getPolicySignature();
   let lastCustomDriverPath = getCustomDriverPath();
+  let activeUpstreamMode = getDesiredUpstreamMode();
   let settingsWatcher = null;
   let settingsPollTimer = null;
 
@@ -484,12 +520,55 @@ export function createMcpFilterProxy({
       signal,
     });
   }
-  // Bounded caches mapping `snapshot_id`, element role/name maps, `session`, and browser `target_id` -> target window identity.
+  // Bounded caches mapping `snapshot_id`, element role/name maps, `session`, browser `target_id`, and packed target state.
   const MAX_TRACKED_TARGETS = 64;
   const snapshotTargets = new Map();
   const snapshotElements = new Map();
   const sessionTargets = new Map();
   const browserTargetMap = new Map();
+  const packedAppsByPid = new Map();
+  let packedTargetState = { pid: null, app: '', windowId: null, conversationId: '' };
+
+  function resetPackedTargetState() {
+    packedTargetState = { pid: null, app: '', windowId: null, conversationId: '' };
+  }
+
+  function rememberPackedTarget({
+    pid = null,
+    app = '',
+    windowId = null,
+    conversationId = '',
+    clearWindowOnPidChange = false,
+    resetOnAppChange = false,
+  } = {}) {
+    const cleanPid = Number.isInteger(Number(pid)) && Number(pid) > 0 ? Number(pid) : null;
+    const cleanWid = Number.isInteger(Number(windowId)) && Number(windowId) > 0 ? Number(windowId) : null;
+    const cleanApp = typeof app === 'string' ? app.trim() : '';
+    const cleanConv = typeof conversationId === 'string' ? conversationId.trim() : '';
+    const appChanged =
+      resetOnAppChange &&
+      cleanApp &&
+      packedTargetState.app &&
+      packedTargetState.app.toLowerCase() !== cleanApp.toLowerCase();
+    const pidChanged = cleanPid !== null && packedTargetState.pid !== null && cleanPid !== packedTargetState.pid;
+    const nextPid = cleanPid ?? (appChanged ? null : packedTargetState.pid);
+    const nextApp =
+      cleanApp ||
+      (pidChanged ? packedAppsByPid.get(cleanPid) || '' : packedTargetState.app) ||
+      (nextPid ? packedAppsByPid.get(nextPid) || '' : '');
+    const nextWid =
+      cleanWid ?? (appChanged || (clearWindowOnPidChange && pidChanged) ? null : packedTargetState.windowId);
+    const nextConv = cleanConv || packedTargetState.conversationId;
+    packedTargetState = {
+      pid: nextPid,
+      app: nextApp,
+      windowId: nextWid,
+      conversationId: nextConv,
+    };
+    if (nextPid && nextApp) {
+      rememberBounded(packedAppsByPid, nextPid, nextApp);
+    }
+  }
 
   function rememberBounded(map, key, value) {
     if (!key || !value) return;
@@ -511,92 +590,160 @@ export function createMcpFilterProxy({
   }
 
   function extractResultTarget(result, toolName = '') {
+    const textBlocks = Array.isArray(result?.content)
+      ? result.content
+          .filter((item) => item?.type === 'text' && typeof item.text === 'string')
+          .map((item) => item.text)
+      : [];
+    const combinedText = textBlocks.join('\n');
+
     let sc = result?.structuredContent;
-    if (!sc && Array.isArray(result?.content)) {
-      for (const item of result.content) {
-        if (item?.type === 'text' && typeof item.text === 'string') {
-          try {
-            const parsed = JSON.parse(item.text);
-            if (parsed && typeof parsed === 'object') {
-              sc = parsed;
-              break;
-            }
-          } catch {
-            // Non-JSON text content.
+    if (!sc && textBlocks.length > 0) {
+      for (const text of textBlocks) {
+        try {
+          const parsed = JSON.parse(text);
+          if (parsed && typeof parsed === 'object') {
+            sc = parsed;
+            break;
           }
+        } catch {
+          // Non-JSON text content.
         }
       }
     }
-    if (!sc || typeof sc !== 'object') return null;
+
+    // Parse packed `apps` & `computer` text/meta outputs from cua-driver 0.77.1+
+    let packedPid = null;
+    let packedWid = null;
+    let packedApp = '';
+    if (toolName === 'apps' || toolName === 'computer' || toolName === 'browser' || toolName === 'recording') {
+      const liveMeta = result?._meta?.['ai.cua/live'];
+      const metaWid = Number(liveMeta?.window);
+      if (Number.isInteger(metaWid) && metaWid > 0) {
+        packedWid = metaWid;
+      }
+      if (toolName === 'apps' && combinedText) {
+        // Parse frontmost app list JSON array embedded in `apps({})` response text.
+        const listMatch = combinedText.match(/(\[\s*\{[\s\S]*?\}\s*\])/);
+        if (listMatch) {
+          try {
+            const arr = JSON.parse(listMatch[1]);
+            if (Array.isArray(arr)) {
+              for (const item of arr) {
+                const itemPid = Number(item?.pid);
+                const itemApp = typeof item?.app === 'string' ? item.app.trim() : '';
+                if (Number.isInteger(itemPid) && itemPid > 0 && itemApp) {
+                  rememberBounded(packedAppsByPid, itemPid, itemApp);
+                }
+              }
+            }
+          } catch {
+            // Ignore malformed embedded app array.
+          }
+        }
+      }
+      if (combinedText) {
+        const selectedMatch = combinedText.match(
+          /(?:Selected|Launched(?:\s+and\s+selected)?)\s+(.+?)\s*\(pid\s+(\d+)\)/i,
+        );
+        if (selectedMatch) {
+          const p = Number(selectedMatch[2]);
+          if (Number.isInteger(p) && p > 0) packedPid = p;
+          const a = String(selectedMatch[1] || '').trim();
+          if (a) packedApp = a;
+        }
+        const widEqMatch = combinedText.match(/\bwindow_id\s*=\s*(\d+)/i);
+        if (!packedWid && widEqMatch) {
+          const w = Number(widEqMatch[1]);
+          if (Number.isInteger(w) && w > 0) packedWid = w;
+        }
+        const viewWidMatch = combinedText.match(/\bCurrent\s+view\s+\d+\s*[·•\-]\s*window\s+(\d+)/i);
+        if (!packedWid && viewWidMatch) {
+          const w = Number(viewWidMatch[1]);
+          if (Number.isInteger(w) && w > 0) packedWid = w;
+        }
+        const pidEqMatch = combinedText.match(/\bpid\s*=\s*(\d+)/i);
+        if (!packedPid && pidEqMatch) {
+          const p = Number(pidEqMatch[1]);
+          if (Number.isInteger(p) && p > 0) packedPid = p;
+        }
+      }
+    }
+
+    const safeSc = sc && typeof sc === 'object' ? sc : {};
     const rawPid = Number(
-      sc.pid ??
-        sc.window?.pid ??
-        sc.browser?.pid ??
-        sc.target?.pid ??
-        sc.binding?.pid ??
-        sc.windows?.[0]?.pid ??
-        sc.observe?.pid,
+      safeSc.pid ??
+        safeSc.window?.pid ??
+        safeSc.browser?.pid ??
+        safeSc.target?.pid ??
+        safeSc.binding?.pid ??
+        safeSc.windows?.[0]?.pid ??
+        safeSc.observe?.pid ??
+        packedPid,
     );
     const rawWid = Number(
-      sc.window_id ??
-        sc.windowId ??
-        sc.window?.window_id ??
-        sc.window?.windowId ??
-        sc.browser?.window_id ??
-        sc.browser?.windowId ??
-        sc.target?.window_id ??
-        sc.target?.windowId ??
-        sc.binding?.window_id ??
-        sc.binding?.windowId ??
-        sc.windows?.[0]?.window_id ??
-        sc.windows?.[0]?.windowId ??
-        sc.observe?.window_id ??
-        sc.observe?.windowId,
+      safeSc.window_id ??
+        safeSc.windowId ??
+        safeSc.window?.window_id ??
+        safeSc.window?.windowId ??
+        (typeof safeSc.window === 'number' ? safeSc.window : undefined) ??
+        safeSc.browser?.window_id ??
+        safeSc.browser?.windowId ??
+        safeSc.target?.window_id ??
+        safeSc.target?.windowId ??
+        safeSc.binding?.window_id ??
+        safeSc.binding?.windowId ??
+        safeSc.windows?.[0]?.window_id ??
+        safeSc.windows?.[0]?.windowId ??
+        safeSc.observe?.window_id ??
+        safeSc.observe?.windowId ??
+        packedWid,
     );
     const pid = Number.isInteger(rawPid) && rawPid > 0 ? rawPid : null;
     const windowId = Number.isInteger(rawWid) && rawWid > 0 ? rawWid : null;
     const app = String(
-      sc.windows?.[0]?.app_name ||
-        sc.window?.app_name ||
-        sc.browser?.app_name ||
-        sc.browser?.app ||
-        sc.target?.app_name ||
-        sc.target?.app ||
-        sc.app_name ||
-        sc.app ||
-        sc.bundle_id ||
-        (toolName === 'launch_app' ? sc.name : '') ||
+      safeSc.windows?.[0]?.app_name ||
+        safeSc.window?.app_name ||
+        safeSc.browser?.app_name ||
+        safeSc.browser?.app ||
+        safeSc.target?.app_name ||
+        safeSc.target?.app ||
+        safeSc.app_name ||
+        safeSc.app ||
+        safeSc.bundle_id ||
+        packedApp ||
+        (toolName === 'launch_app' ? safeSc.name : '') ||
         '',
     ).trim();
     const targetId = String(
-      sc.target_id ??
-        sc.targetId ??
-        sc.target?.target_id ??
-        sc.target?.targetId ??
-        sc.browser?.target_id ??
-        sc.browser?.targetId ??
-        sc.binding?.target_id ??
-        sc.binding?.targetId ??
+      safeSc.target_id ??
+        safeSc.targetId ??
+        safeSc.target?.target_id ??
+        safeSc.target?.targetId ??
+        safeSc.browser?.target_id ??
+        safeSc.browser?.targetId ??
+        safeSc.binding?.target_id ??
+        safeSc.binding?.targetId ??
         '',
     ).trim();
     const snapshotId = String(
-      sc.snapshot_id ??
-        sc.snapshotId ??
-        sc.observe?.snapshot_id ??
-        sc.observe?.snapshotId ??
-        sc.observation?.snapshot_id ??
-        sc.observation?.snapshotId ??
+      safeSc.snapshot_id ??
+        safeSc.snapshotId ??
+        safeSc.observe?.snapshot_id ??
+        safeSc.observe?.snapshotId ??
+        safeSc.observation?.snapshot_id ??
+        safeSc.observation?.snapshotId ??
         '',
     ).trim();
     const treeMd =
-      (typeof sc.tree_markdown === 'string' && sc.tree_markdown) ||
-      (typeof sc.observation?.tree_markdown === 'string' && sc.observation.tree_markdown) ||
-      (typeof sc.observe?.tree_markdown === 'string' && sc.observe.tree_markdown) ||
+      (typeof safeSc.tree_markdown === 'string' && safeSc.tree_markdown) ||
+      (typeof safeSc.observation?.tree_markdown === 'string' && safeSc.observation.tree_markdown) ||
+      (typeof safeSc.observe?.tree_markdown === 'string' && safeSc.observe.tree_markdown) ||
       (Array.isArray(result?.content)
         ? result.content.find((c) => c?.type === 'text' && typeof c.text === 'string' && c.text.includes('element_token for row'))?.text || ''
         : '');
     const elementsMap = snapshotId && treeMd ? parseElementsFromTreeMarkdown(treeMd) : null;
-    if (!pid && !windowId && !snapshotId && !targetId) {
+    if (!pid && !windowId && !app && !snapshotId && !targetId) {
       return null;
     }
     return { pid, windowId, app, targetId, snapshotId, elementsMap };
@@ -706,11 +853,52 @@ export function createMcpFilterProxy({
     }
   }
 
-  function startUpstream() {
+  function emitToolsListChanged() {
+    if (lastInitializeParams !== null) {
+      writeClient({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' });
+    }
+  }
+
+  function logPackedDowngradeOnce(profileName) {
+    if (loggedPackedDowngrade) return;
+    loggedPackedDowngrade = true;
+    const fallbackName = profileName === 'packed+browser' ? 'desktop+browser' : 'desktop';
+    logErr(
+      `[agy-computer-use/mcp] [FALLBACK-FIRED] severity=warn profile "${profileName}" requested on legacy cua-driver without packed tools; downgrading to "${fallbackName}"\n`,
+    );
+  }
+
+  function startUpstream({ emitOnDowngradeFlip = true } = {}) {
     const bin = ensureBinary();
     if (!bin || upstream || closed) return false;
 
-    const child = spawnFn(bin, ['mcp'], {
+    const activePolicy = getActivePolicy();
+    const desiredMode = getDesiredUpstreamMode(activePolicy);
+    activeUpstreamMode = desiredMode;
+    const manifest = effectiveProbeManifest ? effectiveProbeManifest(bin) : null;
+    const prevDowngraded = packedDowngradedToLegacy;
+
+    // Derive downgrade from manifest when available, and preserve an already-detected
+    // runtime downgrade across crash/exit respawns of the same binary.
+    if (desiredMode !== 'packed') {
+      packedDowngradedToLegacy = false;
+      loggedPackedDowngrade = false;
+    } else if (manifest) {
+      packedDowngradedToLegacy = manifest.supportsPackedMcp === false;
+      if (packedDowngradedToLegacy) {
+        logPackedDowngradeOnce(activePolicy.profile);
+      } else {
+        loggedPackedDowngrade = false;
+      }
+    }
+
+    if (emitOnDowngradeFlip && packedDowngradedToLegacy !== prevDowngraded) {
+      emitToolsListChanged();
+    }
+
+    const mcpArgs = resolveCuaMcpArgs(bin, { mode: desiredMode, manifest });
+
+    const child = spawnFn(bin, mcpArgs, {
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     });
@@ -765,18 +953,31 @@ export function createMcpFilterProxy({
     return true;
   }
 
-  function restartUpstreamForPathChange() {
+  function restartUpstream(
+    reason = 'cua-driver upstream restarting',
+    { resetDowngrade = false, suppressListChanged = false } = {},
+  ) {
     clearInternalCursorProbes();
-    failReinit(-32000, 'cua-driver binary path changed');
-    failAllInflight(-32000, 'cua-driver binary path changed');
+    resetPackedTargetState();
+    const prevDowngraded = packedDowngradedToLegacy;
+    if (resetDowngrade) {
+      packedDowngradedToLegacy = false;
+      loggedPackedDowngrade = false;
+    }
+    failReinit(-32000, reason);
+    failAllInflight(-32000, reason);
     if (upstream) {
       const oldChild = upstream;
       upstream = null;
       upstreamHandshaked = false;
       terminateChildProcess(oldChild);
     }
+    activeUpstreamMode = getDesiredUpstreamMode();
     if (lastInitializeParams !== null && resolvedBinary) {
-      startAutomaticReinit(null);
+      startAutomaticReinit(null, { emitOnDowngradeFlip: false });
+    }
+    if (!suppressListChanged && packedDowngradedToLegacy !== prevDowngraded) {
+      emitToolsListChanged();
     }
   }
 
@@ -784,29 +985,51 @@ export function createMcpFilterProxy({
     if (closed || !settingsStore) return;
     let nextPolicySig;
     let nextCustomPath;
+    let nextMode;
     try {
       nextPolicySig = getPolicySignature();
       nextCustomPath = getCustomDriverPath();
+      nextMode = getDesiredUpstreamMode();
     } catch {
       return;
     }
 
+    let restarted = false;
+    let notifiedListChanged = false;
+    const policyChanged = nextPolicySig !== lastPolicySig;
     if (!binaryPath && nextCustomPath !== lastCustomDriverPath) {
       lastCustomDriverPath = nextCustomPath;
       resolvedBinary = resolveBinary({ customPath: nextCustomPath });
-      restartUpstreamForPathChange();
+      const beforeDowngrade = packedDowngradedToLegacy;
+      restartUpstream('cua-driver binary path changed', {
+        resetDowngrade: true,
+        suppressListChanged: policyChanged,
+      });
+      restarted = true;
+      if (!policyChanged && packedDowngradedToLegacy !== beforeDowngrade) {
+        notifiedListChanged = true;
+      }
     }
 
-    if (nextPolicySig !== lastPolicySig) {
+    if (policyChanged) {
       lastPolicySig = nextPolicySig;
-      if (lastInitializeParams !== null) {
-        writeClient({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' });
+      if (!restarted && nextMode !== activeUpstreamMode) {
+        restartUpstream('cua-driver MCP mode changed', {
+          resetDowngrade: true,
+          suppressListChanged: true,
+        });
+      } else if (nextMode !== 'packed') {
+        packedDowngradedToLegacy = false;
+        loggedPackedDowngrade = false;
+      }
+      if (!notifiedListChanged) {
+        emitToolsListChanged();
       }
     }
   }
 
-  function startAutomaticReinit(initialMsg = null) {
-    if (!startUpstream()) {
+  function startAutomaticReinit(initialMsg = null, { emitOnDowngradeFlip = true } = {}) {
+    if (!startUpstream({ emitOnDowngradeFlip })) {
       if (initialMsg) {
         const reqActivity = reqActivityMap.get(initialMsg);
         if (reqActivity && !reqActivity.ended) {
@@ -933,10 +1156,25 @@ export function createMcpFilterProxy({
       if (!msg.error && msg.result) {
         if (meta.method === 'tools/list' && Array.isArray(msg.result.tools)) {
           const activePolicy = getActivePolicy();
-          const filtered = augmentToolSchemasWithConversationId(activePolicy.filterTools(msg.result.tools));
+          const upstreamTools = msg.result.tools;
+          const hasPackedTools = upstreamTools.some((t) => t && (t.name === 'apps' || t.name === 'computer'));
+          const hasLegacyFlatTools = upstreamTools.some(
+            (t) => t && (t.name === 'get_window_state' || t.name === 'list_windows' || t.name === 'click'),
+          );
+
+          if (isPackedProfile(activePolicy.profile) && !hasPackedTools && hasLegacyFlatTools) {
+            packedDowngradedToLegacy = true;
+            logPackedDowngradeOnce(activePolicy.profile);
+          } else if (isPackedProfile(activePolicy.profile) && hasPackedTools) {
+            packedDowngradedToLegacy = false;
+            loggedPackedDowngrade = false;
+          }
+
+          const effectivePolicy = getEffectivePolicy();
+          const filtered = augmentToolSchemasWithConversationId(effectivePolicy.filterTools(upstreamTools));
           for (const localTool of [ANNOTATE_SCREEN_TOOL, WAIT_FOR_USER_STEP_TOOL]) {
             if (
-              activePolicy.isAllowed(localTool.name) &&
+              effectivePolicy.isAllowed(localTool.name) &&
               !filtered.some((t) => t && t.name === localTool.name)
             ) {
               filtered.push(localTool);
@@ -957,6 +1195,10 @@ export function createMcpFilterProxy({
             existingCaps.tools && typeof existingCaps.tools === 'object'
               ? existingCaps.tools
               : {};
+          const hint =
+            activeUpstreamMode === 'packed' && !packedDowngradedToLegacy
+              ? PACKED_PREVIEW_HINT
+              : PREVIEW_HINT;
           msg.result = {
             ...msg.result,
             capabilities: {
@@ -966,7 +1208,7 @@ export function createMcpFilterProxy({
                 listChanged: true,
               },
             },
-            instructions: baseInstr + PREVIEW_HINT,
+            instructions: baseInstr + hint,
             serverInfo: {
               name: 'agy-computer-use',
               version: PLUGIN_VERSION,
@@ -974,29 +1216,74 @@ export function createMcpFilterProxy({
           };
         } else if (
           meta.method === 'tools/call' &&
-          GUI_ACTIVITY_TOOLS.has(meta.toolName)
+          GUI_ACTIVITY_TOOLS.has(meta.toolName) &&
+          !meta.reqActivity?.ended
         ) {
-          const session = typeof meta.toolArgs?.session === 'string' ? meta.toolArgs.session : '';
+          const nestedArgs =
+            (meta.toolName === 'browser' || meta.toolName === 'recording') &&
+            meta.toolArgs?.arguments &&
+            typeof meta.toolArgs.arguments === 'object'
+              ? meta.toolArgs.arguments
+              : null;
+          const session =
+            typeof meta.toolArgs?.session === 'string'
+              ? meta.toolArgs.session
+              : typeof nestedArgs?.session === 'string'
+                ? nestedArgs.session
+                : '';
           let convId = meta.reqActivity?.conversationId || '';
           const hit = !msg.result.isError ? extractResultTarget(msg.result, meta.toolName) : null;
           const effectiveTargetId =
-            hit?.targetId || String(meta.toolArgs?.target_id ?? meta.toolArgs?.targetId ?? '').trim();
+            hit?.targetId ||
+            String(
+              meta.toolArgs?.target_id ??
+                meta.toolArgs?.targetId ??
+                nestedArgs?.target_id ??
+                nestedArgs?.targetId ??
+                '',
+            ).trim();
           const prevBrowserTarget = effectiveTargetId ? browserTargetMap.get(effectiveTargetId) || null : null;
-          const mergedPid = hit?.pid || meta.reqActivity?.pid || prevBrowserTarget?.pid || null;
-          const mergedWid = hit?.windowId || meta.reqActivity?.windowId || prevBrowserTarget?.windowId || null;
+          const isPackedTargetTool = meta.toolName === 'apps' || meta.toolName === 'computer';
+          const mergedPid =
+            hit?.pid ||
+            meta.reqActivity?.pid ||
+            prevBrowserTarget?.pid ||
+            (meta.toolName === 'computer' ? packedTargetState.pid : null) ||
+            null;
+          const mergedWid =
+            hit?.windowId ||
+            meta.reqActivity?.windowId ||
+            prevBrowserTarget?.windowId ||
+            (meta.toolName === 'computer' ? packedTargetState.windowId : null) ||
+            null;
           const mergedApp =
             hit?.app ||
             meta.reqActivity?.app ||
             prevBrowserTarget?.app ||
+            (mergedPid && packedAppsByPid.get(mergedPid)) ||
+            (meta.toolName === 'computer' ? packedTargetState.app : '') ||
             String(
               meta.toolArgs?.app ||
                 meta.toolArgs?.app_name ||
                 meta.toolArgs?.bundle_id ||
                 (meta.toolName === 'launch_app' ? meta.toolArgs?.name : '') ||
+                (meta.toolName === 'apps' ? meta.toolArgs?.launch : '') ||
                 '',
             ).trim();
           if (!convId && prevBrowserTarget?.conversationId) {
             convId = prevBrowserTarget.conversationId;
+          }
+          if (!convId && isPackedTargetTool && packedTargetState.conversationId) {
+            convId = packedTargetState.conversationId;
+          }
+          if (!msg.result.isError && isPackedTargetTool && (mergedPid || mergedWid || mergedApp || convId)) {
+            rememberPackedTarget({
+              pid: mergedPid,
+              app: mergedApp,
+              windowId: mergedWid,
+              conversationId: convId,
+              clearWindowOnPidChange: meta.toolName === 'apps',
+            });
           }
           if (effectiveTargetId && (mergedPid || mergedWid || mergedApp || convId)) {
             rememberBounded(browserTargetMap, effectiveTargetId, {
@@ -1056,7 +1343,7 @@ export function createMcpFilterProxy({
               ],
             };
           }
-          if (!isError && CURSOR_ACTION_TOOLS.has(meta.toolName)) {
+          if (!isError && CURSOR_ACTION_TOOLS.has(meta.toolName) && activeUpstreamMode !== 'packed') {
             writeClient(msg);
             probeAgentCursorState({
               toolName: meta.toolName,
@@ -1193,9 +1480,13 @@ export function createMcpFilterProxy({
       resolveSnapshot: (sid) => snapshotTargets.get(sid),
       resolveElement: (sid, rowIdx) => snapshotElements.get(sid)?.get(rowIdx) || null,
       resolveBrowserTarget: (tid) => browserTargetMap.get(tid),
+      resolvePackedTarget: () => packedTargetState,
       conversationId: metaConvId,
     });
     if (!activity) return null;
+    if (toolName === 'apps' && activity.pid && !activity.app && packedAppsByPid.has(activity.pid)) {
+      activity.app = packedAppsByPid.get(activity.pid) || '';
+    }
     if (!activity.ended && activity.session && sessionTargets.has(activity.session)) {
       const cached = sessionTargets.get(activity.session);
       if (!activity.conversationId && cached.conversationId) {
@@ -1203,7 +1494,7 @@ export function createMcpFilterProxy({
       }
       if (!activity.pid && !activity.windowId) {
         const launchingDifferentApp =
-          activity.tool === 'launch_app' &&
+          (activity.tool === 'launch_app' || (activity.tool === 'apps' && typeof rawArgs?.launch === 'string' && rawArgs.launch.trim())) &&
           activity.app &&
           cached.app &&
           !cached.app.toLowerCase().includes(activity.app.toLowerCase());
@@ -1220,6 +1511,9 @@ export function createMcpFilterProxy({
   function commitAndEmitActivity(activity, reqTargetId) {
     if (!activity) return;
     if (activity.ended) {
+      if (activity.tool === 'computer') {
+        resetPackedTargetState();
+      }
       if (activity.session) {
         const prevSess = sessionTargets.get(activity.session);
         if (!activity.conversationId && prevSess?.conversationId) {
@@ -1233,6 +1527,18 @@ export function createMcpFilterProxy({
         }
       }
     } else {
+      if (activity.tool === 'apps' || activity.tool === 'computer') {
+        if (activity.pid || activity.windowId || activity.app || activity.conversationId) {
+          rememberPackedTarget({
+            pid: activity.pid,
+            app: activity.app,
+            windowId: activity.windowId,
+            conversationId: activity.conversationId,
+            clearWindowOnPidChange: activity.tool === 'apps',
+            resetOnAppChange: activity.tool === 'apps' && Boolean(activity.app) && !activity.pid,
+          });
+        }
+      }
       if (reqTargetId && (activity.pid || activity.windowId || activity.app || activity.conversationId)) {
         const prevTarget = browserTargetMap.get(reqTargetId) || {};
         rememberBounded(browserTargetMap, reqTargetId, {
@@ -1440,7 +1746,7 @@ export function createMcpFilterProxy({
 
     // Fail closed on calls to tools outside the active profile (including malformed/missing names)
     if (msg.method === 'tools/call') {
-      const activePolicy = getActivePolicy();
+      const activePolicy = getEffectivePolicy();
       const toolName = msg.params?.name;
       if (!activePolicy.isAllowed(toolName)) {
         if (hasRequestId(msg)) {
@@ -1467,10 +1773,12 @@ export function createMcpFilterProxy({
       const metaConvId = String(
         msg.params?._meta?.conversationId || msg.params?._meta?.conversation_id || '',
       ).trim();
-      const reqTargetId = String(rawArgs.target_id ?? rawArgs.targetId ?? '').trim();
+      const reqTargetId = String(
+        rawArgs.target_id ?? rawArgs.targetId ?? rawArgs.arguments?.target_id ?? rawArgs.arguments?.targetId ?? '',
+      ).trim();
       const activity = resolveAndHydrateActivity(toolName, rawArgs, metaConvId, reqTargetId);
 
-      if (isWriteOrInteractiveTool(toolName)) {
+      if (isWriteOrInteractiveTool(toolName, rawArgs)) {
         const currentSettings = settingsStore?.get?.() || null;
         const guardrailsEnabled = currentSettings ? currentSettings.guardrailsEnabled !== false : true;
         const protectedApps = currentSettings?.guardrailsProtectedApps || DEFAULT_SETTINGS.guardrailsProtectedApps;
@@ -1647,14 +1955,18 @@ export function createMcpFilterProxy({
     }
 
     const toolName = msg.method === 'tools/call' ? msg.params?.name : '';
-    const isAllowedToolCall = msg.method === 'tools/call' && getActivePolicy().isAllowed(toolName);
+    const rawToolArgs =
+      msg.method === 'tools/call' && msg.params?.arguments && typeof msg.params.arguments === 'object'
+        ? msg.params.arguments
+        : null;
+    const isAllowedToolCall = msg.method === 'tools/call' && getEffectivePolicy().isAllowed(toolName);
     const isSyntheticWaitStep = isAllowedToolCall && toolName === 'wait_for_user_step';
     const isSyntheticAnnotate = isAllowedToolCall && toolName === 'annotate_screen';
     const isAsyncWriteCall =
       isAllowedToolCall &&
       !isSyntheticAnnotate &&
       !isSyntheticWaitStep &&
-      isWriteOrInteractiveTool(toolName) &&
+      isWriteOrInteractiveTool(toolName, rawToolArgs) &&
       (typeof onPreflight === 'function' || hasSidecarRuntime);
     const isQueuedAsyncTool = isAsyncWriteCall || isSyntheticAnnotate || isSyntheticWaitStep;
 

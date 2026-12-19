@@ -1,8 +1,8 @@
 {
   "name": "agy-computer-use",
   "displayName": "AGY Computer Use",
-  "description": "Native 60fps floating PiP (auto-pop, zero focus hijack, Smart Rescue, ghost opacity, H.264 recording, virtual cursor), virtual displays, X-Ray AX picker & lean desktop MCP (-38% to -71% tokens) on cua-driver.",
-  "version": "0.5.1",
+  "description": "Native 60fps floating PiP (auto-pop, zero focus hijack, Smart Rescue, ghost opacity, H.264 recording, virtual cursor), virtual displays, X-Ray AX picker & ultra-lean desktop MCP (-38% to -96% tokens) on cua-driver.",
+  "version": "0.6.0",
   "logo": "assets/logo.png",
   "author": {
     "name": "LuisTheAbysswalker",

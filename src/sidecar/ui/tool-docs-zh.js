@@ -1,4 +1,4 @@
-// Complete Simplified Chinese documentation for all 63 upstream cua-driver MCP tools and parameters (`src/sidecar/ui/tool-docs-zh.js`).
+// Complete Simplified Chinese documentation for upstream cua-driver MCP tools (legacy + 0.77+ packed) and parameters (`src/sidecar/ui/tool-docs-zh.js`).
 // Loaded alongside i18n.js in Settings so both 2-column summary cards and the Tool Detail Modal are 100% localized.
 (function () {
   const TOOL_DOCS_ZH = {
@@ -322,10 +322,30 @@
       description:
         '按 name 预览或确认安装（confirm: true）由 cua-driver 管理的可选系统扩展组件。属于一次性安装运维命令，默认档位已裁剪以避免 Agent 误触发系统安装。',
     },
-    parse_visual_regions: {
-      summary: '对已注册的窗口截图进行视觉区域解析，提取文字与图标区块（默认已裁剪）。',
+    apps: {
+      summary: '【极速聚合】列出可见窗口应用（{}）、按 PID 选中目标应用（select）或启动并选中应用（launch）（0.77+ Packed）。',
       description:
-        '基于指定 capture_id 对应的不可变截图帧，运行本地视觉解析提取模型无关的文字区域与图标热区坐标。适合无障碍树完全缺失的纯图形界面，日常默认已裁剪，按需开启即可。',
+        'cua-driver 0.77+ 极速聚合模式的应用入口：空参调用 {} 列出带有可见窗口的应用与 PID；传入 {"select": PID}（正整数）切换后续 computer 操控的目标应用并结束旧视图；传入 {"launch": "应用名"} 启动并选中该应用。配合 computer 即可覆盖绝大多数桌面任务并显著节省上下文 Token。',
+    },
+    computer: {
+      summary: '【极速聚合】对已选应用执行读屏观察、最多 12 步有序批量操控（click/drag/scroll/type/insert/set/key/shortcut/expect）或 stop 结束会话（0.77+）。',
+      description:
+        'cua-driver 0.77+ 极速聚合模式的核心操控工具：空参 {} 返回窗口截图与带编号控件列表；传入单次视图号 view 与 actions（最多 12 条，支持 click / double_click / right_click / drag / scroll / type / insert / set / key / shortcut / expect）按序执行操作；还支持 window、query、image_only、replay、wait_for、wait_ms 参数，任务结束传 stop: true 结束会话并清理预览。',
+    },
+    browser: {
+      summary: '【极速聚合】统一浏览器协议分发入口，通过 action 与 arguments 调度 12 项浏览器工具（0.77+）。',
+      description:
+        'cua-driver 0.77+ 极速聚合模式的浏览器分发入口：顶层仅接收必填 action（page / get_browser_state / browser_prepare / browser_navigate / browser_motion_policy / browser_click / browser_type / browser_select / browser_dialog / browser_set_input_files / browser_download / browser_pointer）与可选 arguments 对象。packed 档位默认关闭以避免与 Antigravity 内置浏览器重叠，可在 packed+browser 中启用。',
+    },
+    recording: {
+      summary: '【极速聚合】统一录制分发入口，通过 action 与 arguments 调度录制与回放工具（0.77+，默认裁剪）。',
+      description:
+        'cua-driver 0.77+ 极速聚合模式的录制分发入口：顶层接收必填 action（start_recording / stop_recording / get_recording_state / replay_trajectory / install_ffmpeg）与可选 arguments 对象。日常交互无需持续录制，packed / packed+browser 档位默认关闭，可按需单独开启。',
+    },
+    parse_visual_regions: {
+      summary: '对已注册的窗口截图运行本地视觉区域解析，提取文字与图标热区坐标（需 cua-perception 扩展）。',
+      description:
+        '基于指定 capture_id 对应的不可变截图帧，通过可选扩展 cua-perception 运行本地视觉解析，提取模型无关的文字区域与图标热区坐标。适合无障碍树缺失的纯图形或 Canvas 界面，已在 desktop（36 工具）档位默认启用。',
     },
   };
 
@@ -492,6 +512,16 @@
     'cursor.motion.effects.ripple': '全局默认的点击水波纹开关。',
     'cursor.motion.effects.squish': '全局默认的点击按压缩放开关。',
     'cursor.motion.effects.trail': '全局默认的光标拖尾开关。',
+    select: '要选中供 computer 操控的应用进程 ID（正整数 PID，来自 apps 列表，最小值 1）。',
+    launch: '要启动并选中的应用名称（非空字符串，Packed 模式）。',
+    view: '配合 actions 使用的单次有效视图编号（integer，由上一次 computer 观察返回）。',
+    actions: '按序执行的动作数组（最多 12 项，支持 click / double_click / right_click / drag / scroll / type / insert / set / key / shortcut / expect）。',
+    image_only: '为 true 时仅返回窗口截图，不附带无障碍控件编号列表。',
+    replay: '为 true 时在当前视图前附带最近有变化的预览帧。',
+    wait_for: '等待画面变化（"change"）或窗口变化（"window"），默认等待 1500ms。',
+    wait_ms: '动作执行后返回新视图前的最长等待毫秒数（0–3000）。',
+    stop: '为 true 时结束当前会话并丢弃预览缓存（同时触发悬浮 PiP 收尾状态）。',
+    arguments: '传给所选 action 子工具的参数对象（Packed browser / recording 分发器使用）。',
     'cursor.rotate': '全局默认是否随移动方向微旋光标。',
   };
 

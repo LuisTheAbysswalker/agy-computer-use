@@ -161,6 +161,11 @@ export function createDriverRouteHandler({
           permissions: null,
           config: normalizeDriverConfig(null),
           themes: [],
+          extensions: [],
+          capabilities: {
+            packedMcp: false,
+            legacyMcpFlag: false,
+          },
         };
       }
       if (gen === driverStatusGen) {

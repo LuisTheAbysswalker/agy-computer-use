@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Google Antigravity 桌面操控与仿 Codex 60fps 悬浮 PiP 旗舰插件 —— 基于开源 <a href="https://github.com/trycua/cua"><code>cua-driver</code></a> 构建。</strong><br/>
-  零第三方 npm 依赖 · 60fps 原生悬浮 PiP（自动弹出 / 智能捞回 / 静息半透明 / 1080p MP4 录屏 / 虚拟光标）· 虚拟屏 &amp; X-Ray 控件拾取 · 精简 MCP 代理（省 38%–71% Token）
+  零第三方 npm 依赖 · 60fps 原生悬浮 PiP（自动弹出 / 智能捞回 / 静息半透明 / 1080p MP4 录屏 / 虚拟光标）· 虚拟屏 &amp; X-Ray 控件拾取 · 兼容 `cua-driver 0.77.1+` 精简 MCP 代理（省 36%–96% Token）
 </p>
 
 <p align="center">
@@ -43,7 +43,7 @@
   </tr>
 </table>
 
-### 可视化 MCP 工具档位精简（省 38%–71% Schema）
+### 可视化 MCP 工具档位精简（省 36%–96% Schema）
 
 <p align="center">
   <img src="assets/screenshots/mcp-tools-zh.png" alt="AGY Computer Use MCP 工具精简页（简体中文）" width="100%" />
@@ -84,14 +84,16 @@
 - **默认 `Auto` 自适应帧率与主内容区动态锚定**：默认按引擎最高流畅度起跑（macOS GPU 60 fps），温控升温、低电量或静止画面自动平滑降档省电，画面一动立即满速回弹；默认锚定在 Antigravity 主对话区左上角（不遮挡侧栏与顶栏），随主窗移动缩放实时重新锚定并记住手动拖拽位置。
 - **多会话隔离、浏览器工具归因与跨平台兜底**：MCP 代理按保序队列成对上报 `start`/`finish` 活动，精准解析 `pid`、`window_id`、`element_token`、`desktop+browser` `target_id` 与中英文应用别名；Windows/Linux 或无 Swift 环境自动兜底展开右侧分屏控制台。
 
-### 2. 精简桌面 MCP 代理与实时热同步（`mcp_config.json` + `src/mcp/`）
-- **跨平台自动寻址与热重启**：自动定位本机 `cua-driver`（macOS / Windows / Linux），修改自定义驱动路径时自动热重启上游进程。
-- **4 档工具瘦身（支持 `notifications/tools/list_changed` 热同步）**：
-  - `desktop` *（默认）*：**35 个核心桌面工具（约 135 KB，裁剪 37% Schema）**——33 个核心 `cua-driver` 桌面工具 + 本地合成 `annotate_screen` 与 `wait_for_user_step`；裁掉浏览器冲突工具、已废弃接口与光效调参工具，完整保留后台窗口操控、无障碍树、批量执行（`run_steps` / `run_script`）、原生菜单（`invoke_menu`）与 macOS 虚拟屏（`agent_display`）。
-  - `desktop+browser`：**47 个工具**——在 `desktop` 核心基础上额外开放 **12 个真实 `cua-driver` 浏览器自动化工具**（`page`、`get_browser_state`、`browser_*`），完整支持窗口与会话归因。
-  - `minimal`：**18 个极简核心工具（约 65 KB，裁剪 70% Schema）**——16 个极简核心工具 + `annotate_screen` 与 `wait_for_user_step`，极致省 Token。
-  - `full`：**透传全部 63 个上游 `cua-driver` 工具 + `annotate_screen` + `wait_for_user_step`（共 65 个）**，并支持按工具粒度自定义覆写。
-- **高可靠与 Fail-Closed 安全过滤**：字节级 NDJSON 帧解析、档位外调用本地拦截、上游异常退出自动拉起并透明重做 MCP 握手。
+### 2. 兼容 `cua-driver 0.77.1+` 的精简桌面 MCP 代理与实时热同步（`mcp_config.json` + `src/mcp/`）
+- **Manifest 能力探测、跨平台寻址与热重启**：自动定位本机 `cua-driver`（macOS / Windows / Linux），通过缓存的 `cua-driver manifest` 探测自动在 `0.77.1+` 为经典档位追加 `--legacy-mcp`、为打包档位直启 `mcp`，同时 100% 向下兼容 `<= 0.76`；切换经典/打包档位或自定义驱动路径时自动无感热重启上游进程。
+- **6 档工具瘦身（支持 `notifications/tools/list_changed` 热同步）**：
+  - `packed` *（0.77.1+ 极致瘦身）*：**4 个工具（约 9 KB，裁剪 96% Schema）**——`apps`、`computer` + 本地合成 `annotate_screen` 与 `wait_for_user_step`，完整支持悬浮 PiP 自动弹出、虚拟光标（`point`/`drag`/`scroll`）、暂停恢复、看门狗与受保护应用高危守卫（在 `<= 0.76` 驱动上自动降级为 `desktop` 并打印日志）。
+  - `packed+browser` *（0.77.1+ 极致瘦身 + 浏览器）*：**5 个工具（约 10.2 KB）**——在 `packed` 基础上加入统一 `browser` 分发器（`<= 0.76` 自动降级为 `desktop+browser`）。
+  - `desktop` *（默认）*：**36 个核心桌面工具（约 138 KB，裁剪 36% Schema）**——34 个核心 `cua-driver` 桌面工具（新增支持 `cua-perception` 扩展的 `parse_visual_regions`）+ 本地合成 `annotate_screen` 与 `wait_for_user_step`；跨全版本驱动保留后台窗口操控、无障碍树、批量执行（`run_steps` / `run_script`）、原生菜单（`invoke_menu`）与 macOS 虚拟屏（`agent_display`）。
+  - `desktop+browser`：**48 个工具**——在 `desktop` 核心基础上额外开放 **12 个真实 `cua-driver` 浏览器自动化工具**（`page`、`get_browser_state`、`browser_*`），完整支持窗口与会话归因。
+  - `minimal`：**18 个极简核心工具（约 65 KB，裁剪 70% Schema）**——16 个极简经典核心工具 + `annotate_screen` 与 `wait_for_user_step`，极致省 Token。
+  - `full`：**透传全部 63 个上游经典 `cua-driver` 工具 + `annotate_screen` + `wait_for_user_step`（共 65 个）**，并支持按工具粒度自定义覆写。
+- **高可靠与 Fail-Closed 安全过滤**：字节级 NDJSON 帧解析、转发上游前严格剥离 `conversation_id`（全面兼容 `apps`/`computer`/`parse_visual_regions` 的 `additionalProperties: false`）、档位外调用本地拦截、上游异常退出自动拉起并透明重做 MCP 握手。
 
 ### 3. 跟随宿主主题的右侧分屏控制台、X-Ray 控件拾取与独立高清大窗（`sidecars/live_pane` + `src/sidecar/`）
 - **实时继承 Antigravity 主题、活跃会话管理与 SSE 审计时间线**：动态继承宿主 `--background` / `--primary` / `--card-border` / `--success` / `--warning` / `--error` 配色——提供待命卡片（一键弹 PiP / 独立大窗、虚拟屏开关、两段式急停）、Admin 专属**活跃会话管理**与两段式单会话撤销、**SSE 实时推送**与 `autoFollow` 秒切目标、16 帧**胶片带** + 按需 40 条时间线，并支持隐私脱敏导出 **`run_steps` 与原生 15 工具 `cua_script` 沙箱脚本**。
@@ -106,7 +108,7 @@
 
 ### 5. 极简宿主主题设置大屏、驱动驾驶舱与虚拟鼠标工坊（`src/cdp/` + `/settings`）
 - **无框极简吸顶与原生字号比例**：在 Antigravity 左侧栏挂载单色 **Computer Use** 入口，打开与宿主主题/字号一致的单栏设置大屏（极简下划线 Tab、可点击跳转 KPI、低频模块按需折叠、中英双语实时同步）。
-- **`cua-driver` 运行时驾驶舱与虚拟鼠标工坊**：查看本地驱动版本、切换 `stable` / `nightly` 通道、在线升级并自动重连 MCP 桥接、一键运行**四项端到端自检**与 **TCC 归属深度排错**，并可定制原生虚拟光标的**运动风格、节奏、特效、徽章与主题**。
+- **`cua-driver` 运行时驾驶舱、可选扩展状态与虚拟鼠标工坊**：查看本地驱动版本与能力（`packedMcp` / `legacyMcpFlag`）、实时呈现可选签名扩展状态（`cua-perception`）、切换 `stable` / `nightly` 通道、在线升级并自动重连 MCP 桥接、一键运行**四项端到端自检**与 **TCC 归属深度排错**，并可定制原生虚拟光标的**运动风格、节奏、特效、徽章与主题**。
 - **内置安全自更新、可视化 65 工具目录与无 CDP 回退**：支持重定向/符号链接/脏工作区 fail-closed 校验的异步热更新、录屏期自动延后热重载、JSON 配置备份导入导出、65 工具可视化筛选与独立开关，无 CDP 时点 **`⚙`** 自动回退独立窗口。
 
 ---

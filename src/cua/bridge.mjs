@@ -2,7 +2,12 @@
 
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { resolveCuaDriverBinary } from '../shared/binary.mjs';
+import {
+  parseCuaDriverManifestJson,
+  probeCuaDriverManifest,
+  resolveCuaDriverBinary,
+  resolveCuaMcpArgs,
+} from '../shared/binary.mjs';
 import {
   MAX_RPC_LINE_BYTES,
   PLUGIN_VERSION,
@@ -225,6 +230,37 @@ export function parseCursorThemes(stdout) {
     .filter((line) => Boolean(line) && !line.startsWith('#'));
 }
 
+export function normalizeDriverExtensions(raw) {
+  const list = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === 'object' && Array.isArray(raw.extensions)
+      ? raw.extensions
+      : [];
+  const out = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const id = String(item.id || item.name || '').trim();
+    if (!id) continue;
+    const displayName = String(item.display_name || item.displayName || id).trim();
+    const description = String(item.description || '').trim();
+    const installed = Boolean(item.installed);
+    const rawVer = item.active_version ?? item.activeVersion ?? item.version ?? null;
+    const activeVersion = typeof rawVer === 'string' && rawVer.trim() ? rawVer.trim() : null;
+    const healthy = typeof item.healthy === 'boolean' ? item.healthy : installed;
+    const detail = String(item.detail || '').trim();
+    out.push({
+      id,
+      displayName,
+      description,
+      installed,
+      activeVersion,
+      healthy,
+      detail,
+    });
+  }
+  return out;
+}
+
 export function validateSessionId(sessionId) {
   if (typeof sessionId !== 'string') {
     throw new CuaError('INVALID_ARGUMENT', 'session must be a non-empty string');
@@ -267,6 +303,7 @@ export class CuaMcpBridge {
   #resolveBinary;
   #spawnFn;
   #execFileFn;
+  #probeManifest;
   #initTimeoutMs;
   #callTimeoutMs;
   #maxLineBytes;
@@ -288,6 +325,7 @@ export class CuaMcpBridge {
     resolveBinary = resolveCuaDriverBinary,
     spawnFn = spawn,
     execFileFn = execFileAsync,
+    probeManifest = null,
     initTimeoutMs = RPC_INIT_TIMEOUT_MS,
     callTimeoutMs = RPC_CALL_TIMEOUT_MS,
     maxLineBytes = MAX_RPC_LINE_BYTES,
@@ -298,6 +336,12 @@ export class CuaMcpBridge {
     this.#resolveBinary = resolveBinary;
     this.#spawnFn = spawnFn;
     this.#execFileFn = execFileFn;
+    this.#probeManifest =
+      typeof probeManifest === 'function'
+        ? probeManifest
+        : spawnFn === spawn
+          ? probeCuaDriverManifest
+          : null;
     this.#initTimeoutMs = initTimeoutMs;
     this.#callTimeoutMs = callTimeoutMs;
     this.#maxLineBytes = maxLineBytes;
@@ -434,7 +478,9 @@ export class CuaMcpBridge {
     this.#cleanupProcess();
     this.#stderrTail = [];
 
-    const child = this.#spawnFn(binaryPath, ['mcp'], {
+    const manifest = this.#probeManifest ? this.#probeManifest(binaryPath) : null;
+    const mcpArgs = resolveCuaMcpArgs(binaryPath, { mode: 'legacy', manifest });
+    const child = this.#spawnFn(binaryPath, mcpArgs, {
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     });
@@ -693,16 +739,23 @@ export class CuaMcpBridge {
         permissions: null,
         config: normalizeDriverConfig(null),
         themes: [],
+        extensions: [],
+        capabilities: {
+          packedMcp: false,
+          legacyMcpFlag: false,
+        },
       };
     }
 
     const checkUpdateArgs = force ? ['check-update', '--json', '--no-cache'] : ['check-update', '--json'];
-    const [updateRes, channelRes, permsRes, configRes, themesRes] = await Promise.allSettled([
+    const [updateRes, channelRes, permsRes, configRes, themesRes, extRes, manifestRes] = await Promise.allSettled([
       this.runCli(checkUpdateArgs, { timeoutMs }),
       this.runCli(['channel', 'status', '--json'], { timeoutMs }),
       this.runCli(['permissions', 'status', '--json'], { timeoutMs }),
       this.runCli(['config', 'show'], { timeoutMs }),
       this.runCli(['cursor-theme', 'list'], { timeoutMs }),
+      this.runCli(['extension', 'list', '--json'], { timeoutMs }),
+      this.runCli(['manifest'], { timeoutMs }),
     ]);
 
     const update = updateRes.status === 'fulfilled' ? safeParseJson(updateRes.value.stdout) : null;
@@ -710,11 +763,20 @@ export class CuaMcpBridge {
     const permissions = permsRes.status === 'fulfilled' ? safeParseJson(permsRes.value.stdout) : null;
     const rawConfig = configRes.status === 'fulfilled' ? safeParseJson(configRes.value.stdout) : null;
     const themes = themesRes.status === 'fulfilled' ? parseCursorThemes(themesRes.value.stdout) : [];
+    const rawExtensions = extRes.status === 'fulfilled' ? safeParseJson(extRes.value.stdout) : null;
+    const extensions = normalizeDriverExtensions(rawExtensions);
+    const parsedManifest =
+      manifestRes.status === 'fulfilled'
+        ? parseCuaDriverManifestJson(manifestRes.value.stdout)
+        : this.#probeManifest
+          ? this.#probeManifest(binaryPath, { force })
+          : parseCuaDriverManifestJson(null);
 
     const version =
       channel?.current_version ||
       update?.current_version ||
       rawConfig?.version ||
+      parsedManifest?.binaryVersion ||
       this.#serverInfo?.version ||
       null;
 
@@ -726,6 +788,11 @@ export class CuaMcpBridge {
       permissions,
       config: normalizeDriverConfig(rawConfig),
       themes,
+      extensions,
+      capabilities: {
+        packedMcp: Boolean(parsedManifest?.supportsPackedMcp),
+        legacyMcpFlag: Boolean(parsedManifest?.supportsLegacyMcpFlag),
+      },
     };
   }
 

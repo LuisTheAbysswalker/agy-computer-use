@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Codex-style 60 fps Floating PiP, Virtual Displays, X-Ray AX Picker &amp; Lean Desktop MCP for Google Antigravity — built on <a href="https://github.com/trycua/cua"><code>cua-driver</code></a>.</strong><br/>
-  Zero npm dependencies · Auto-popup 60 fps macOS PiP (Smart Rescue, Ghost Opacity, 1080p MP4 Recording, Virtual Cursor) · Lean MCP Proxy (-38% to -71% tokens) · Host-Themed Settings &amp; Split Console
+  Zero npm dependencies · Auto-popup 60 fps macOS PiP (Smart Rescue, Ghost Opacity, 1080p MP4 Recording, Virtual Cursor) · Manifest-Aware `cua-driver 0.77.1+` &amp; Ultra-Lean MCP Proxy (-36% to -96% tokens) · Host-Themed Settings &amp; Split Console
 </p>
 
 <p align="center">
@@ -43,7 +43,7 @@
   </tr>
 </table>
 
-### Visual MCP Tool Filtering (`-38%` to `-71%` Schema Size)
+### Visual MCP Tool Filtering (`-36%` to `-96%` Schema Size)
 
 <p align="center">
   <img src="assets/screenshots/mcp-tools-en.png" alt="AGY Computer Use MCP Tool Profiles (English)" width="100%" />
@@ -84,15 +84,17 @@ Raw `cua-driver` exposes **63 MCP tools (~212 KB of JSON schemas)** — includin
 - **Smart `Auto` Adaptive FPS & Content-Area Anchoring**: Starts at maximum smooth frame rate (60 fps on macOS GPU stream) and smoothly steps down under thermal pressure, Low Power Mode, or static `304` screens, snapping right back on motion (manual `60 / 30 / 15 / 10 / 6 / 3 fps` gears selectable). Anchors cleanly inside Antigravity's main content area (`top-left` default), tracks host window moves/resizes, and remembers dragged positions.
 - **Per-Chat Isolation, Browser-Aware Tracking & Live Action Timeline**: The bundled MCP proxy pushes ordered in-flight (`start`/`finish`) activity signals to the Sidecar — resolving `pid`, `window_id`, `element_token` handles, `desktop+browser` `target_id` bindings, nested `run_steps`, localized app aliases (`Calculator` ↔ `计算器`), and deterministic per-conversation attribution — with automatic fallback to the Right Split Console on Windows/Linux.
 
-### 2. Lean Desktop MCP Proxy with Hot Sync (`mcp_config.json` + `src/mcp/`)
-- **Automatic cross-platform runtime discovery**: Dynamically locates `cua-driver` on macOS, Windows, and Linux (zero hardcoded paths; hot-restarts upstream when custom binary path changes).
-- **Curated tool profiles** (`AGY_CU_TOOL_PROFILE`, live `notifications/tools/list_changed` hot-sync):
-  - `desktop` *(default)*: **35 core desktop tools (~135 KB, -37% schema size)** — 33 core `cua-driver` desktop tools plus local synthetic `annotate_screen` & `wait_for_user_step`; removes browser-conflicting tools, deprecated endpoints, and vanity cursor controls while keeping full background automation (`run_steps`, `run_script`, `get_window_state`, `invoke_menu`, `agent_display`, `set_window_frame`, clipboard, sessions).
-  - `desktop+browser`: **47 tools** — `desktop` core plus **12 real `cua-driver` browser automation tools** (`page`, `get_browser_state`, `browser_prepare`, `browser_navigate`, `browser_motion_policy`, `browser_click`, `browser_type`, `browser_select`, `browser_dialog`, `browser_set_input_files`, `browser_download`, `browser_pointer`) with full target attribution.
-  - `minimal`: **18 essential tools (~65 KB, -70% schema size)** — 16 essential desktop tools plus `annotate_screen` & `wait_for_user_step` for ultra-low context overhead.
-  - `full`: **All 63 upstream `cua-driver` tools + `annotate_screen` + `wait_for_user_step` (65 total)** passed through unchanged.
+### 2. Manifest-Aware Lean Desktop MCP Proxy with Hot Sync (`mcp_config.json` + `src/mcp/`)
+- **Automatic `cua-driver 0.77.1+` manifest probing & cross-platform discovery**: Dynamically locates `cua-driver` on macOS, Windows, and Linux and probes `cua-driver manifest` (cached by binary `mtime`/`size`) to automatically pass `['mcp', '--legacy-mcp']` for classic profiles and `['mcp']` for packed profiles while remaining 100% backwards-compatible with `cua-driver <= 0.76`. Hot-restarts upstream automatically when switching between `packed` and classic profiles or changing custom binary path.
+- **6 curated tool profiles** (`AGY_CU_TOOL_PROFILE`, live `notifications/tools/list_changed` hot-sync):
+  - `packed` *(0.77.1+ ultra-lean)*: **4 tools (~9 KB, -96% schema size)** — `apps`, `computer`, plus local synthetic `annotate_screen` & `wait_for_user_step`, with full Floating PiP auto-pop, Virtual Cursor (`point`/`drag`/`scroll`), Pause/Resume, Watchdog, and Protected-App Guardrail parity (automatically downgrades to `desktop` with a warning log on `cua-driver <= 0.76`).
+  - `packed+browser` *(0.77.1+ ultra-lean + browser)*: **5 tools (~10.2 KB)** — `packed` plus the unified `browser` dispatcher (gracefully downgrades to `desktop+browser` on `<= 0.76`).
+  - `desktop` *(default)*: **36 core desktop tools (~138 KB, -36% schema size)** — 34 core `cua-driver` desktop tools (including `parse_visual_regions` for the optional `cua-perception` extension) plus local synthetic `annotate_screen` & `wait_for_user_step`; preserves `agent_display` virtual display across all driver versions while stripping browser-conflicting, deprecated, and cursor-knob tools.
+  - `desktop+browser`: **48 tools** — `desktop` core plus **12 real `cua-driver` browser automation tools** (`page`, `get_browser_state`, `browser_prepare`, `browser_navigate`, `browser_motion_policy`, `browser_click`, `browser_type`, `browser_select`, `browser_dialog`, `browser_set_input_files`, `browser_download`, `browser_pointer`) with full target attribution.
+  - `minimal`: **18 essential tools (~65 KB, -70% schema size)** — 16 essential classic desktop tools plus `annotate_screen` & `wait_for_user_step` for low context overhead.
+  - `full`: **All 63 upstream legacy `cua-driver` tools + `annotate_screen` + `wait_for_user_step` (65 total)** passed through unchanged.
   - Optional fine-grained overrides via `AGY_CU_EXTRA_TOOLS` and `AGY_CU_DISABLE_TOOLS` (comma-separated tool names).
-- **Resilient & Fail-Closed**: Byte-exact NDJSON framing (`src/shared/ndjson.mjs`), local rejection of stripped/malformed calls, automatic upstream crash recovery with transparent MCP `initialize` re-handshake, and graceful missing-runtime install guidance.
+- **Resilient & Fail-Closed**: Byte-exact NDJSON framing (`src/shared/ndjson.mjs`), strict `conversation_id` stripping before forwarding upstream (preserving `additionalProperties: false` on `apps`/`computer`/`parse_visual_regions`), local rejection of stripped/malformed calls, automatic upstream crash recovery with transparent MCP `initialize` re-handshake, and graceful missing-runtime install guidance.
 
 ### 3. Host-Themed Right Split Console, X-Ray AX Picker & Dual-Layer HD View (`sidecars/live_pane` + `src/sidecar/`)
 - **Live Antigravity Theme Sync, Active Sessions & SSE Audit Timeline**: Dynamically inherits Antigravity's live theme tokens (`--background`, `--primary`, `--card-border`, `--success`, `--warning`, `--error`) — shows a calm standby card (1-click **Floating PiP** / **Pop Out**, macOS virtual display toggle, 2-step Emergency Stop), an **Active Sessions Manager** with 2-step per-session revoke (Admin-only), **SSE real-time events** with instant `autoFollow`, a 16-frame **Recent Actions** filmstrip & 40-item on-demand timeline with privacy-redacted **`run_steps` / `cua_script` (15-tool `run_script` sandbox) export**, and a filterable window list.
@@ -107,7 +109,7 @@ Raw `cua-driver` exposes **63 MCP tools (~212 KB of JSON schemas)** — includin
 
 ### 5. Streamlined Host-Themed Settings, Driver Cockpit & Virtual Cursor Workshop (`src/cdp/` + `/settings`)
 - **Clean Borderless Settings Canvas**: Mounts a monochrome **Computer Use** entry in Antigravity's left sidebar (sharing local `DevToolsActivePort` cleanly), opening a streamlined single-column canvas with underline tabs, host-aligned typography & theme colors, clickable quick-jump KPIs, default-collapsed power panels, and real-time bilingual (`zh-CN` / `en`) sync.
-- **`cua-driver` Runtime Cockpit & Virtual Cursor Workshop**: Inspect live driver version, switch `stable` / `nightly` channels, apply inline driver updates with automatic MCP bridge reconnect, run the on-demand **4-check end-to-end self-test** & **TCC attribution diagnostics**, and customize native virtual cursor **style**, **timing**, **effects**, **badges**, and **themes**.
+- **`cua-driver` Runtime Cockpit, Optional Extensions & Virtual Cursor Workshop**: Inspect live driver version & capabilities (`packedMcp` / `legacyMcpFlag`), view truthful status of optional signed extensions (`cua-perception` via `cua-driver extension list --json`), switch `stable` / `nightly` channels, apply inline driver updates with automatic MCP bridge reconnect, run the on-demand **4-check end-to-end self-test** & **TCC attribution diagnostics**, and customize native virtual cursor **style**, **timing**, **effects**, **badges**, and **themes**.
 - **Built-In Update Checker, Interactive MCP Directory & Graceful Fallback**: Non-blocking GitHub update checks with redirect/symlink/dirty-worktree guards, recording-safe hot-reload, JSON backup export/import, visual 65-tool profile/override directory, and seamless standalone fallback via **`⚙`** when CDP is off.
 
 ---

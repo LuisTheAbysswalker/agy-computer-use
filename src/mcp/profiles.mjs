@@ -1,5 +1,20 @@
 // Curated MCP tool profiles to cut schema token overhead and avoid browser-tool conflicts (`src/mcp/profiles.mjs`).
 
+export const PACKED_CORE_TOOLS = Object.freeze([
+  'apps',
+  'computer',
+  'annotate_screen',
+  'wait_for_user_step',
+]);
+
+export const PACKED_BROWSER_TOOLS = Object.freeze([
+  'apps',
+  'computer',
+  'browser',
+  'annotate_screen',
+  'wait_for_user_step',
+]);
+
 export const DESKTOP_CORE_TOOLS = Object.freeze([
   // App & Window Management
   'list_apps',
@@ -16,6 +31,7 @@ export const DESKTOP_CORE_TOOLS = Object.freeze([
   'verify_state',
   'zoom',
   'get_screen_size',
+  'parse_visual_regions',
 
   // Batched & Direct Input + Native Menus
   'run_steps',
@@ -87,16 +103,30 @@ export const MINIMAL_TOOLS = Object.freeze([
   'wait_for_user_step',
 ]);
 
+const PACKED_CORE_SET = new Set(PACKED_CORE_TOOLS);
+const PACKED_BROWSER_SET = new Set(PACKED_BROWSER_TOOLS);
 const DESKTOP_SET = new Set(DESKTOP_CORE_TOOLS);
 const DESKTOP_BROWSER_SET = new Set(DESKTOP_BROWSER_TOOLS);
 const MINIMAL_SET = new Set(MINIMAL_TOOLS);
 
 export function normalizeProfile(raw = process.env.AGY_CU_TOOL_PROFILE) {
   const val = String(raw || 'desktop').trim().toLowerCase();
-  if (val === 'full' || val === 'minimal' || val === 'desktop' || val === 'desktop+browser') {
+  if (
+    val === 'packed' ||
+    val === 'packed+browser' ||
+    val === 'full' ||
+    val === 'minimal' ||
+    val === 'desktop' ||
+    val === 'desktop+browser'
+  ) {
     return val;
   }
   return 'desktop';
+}
+
+export function isPackedProfile(profile) {
+  const p = normalizeProfile(profile);
+  return p === 'packed' || p === 'packed+browser';
 }
 
 export function parseToolNameList(raw) {
@@ -106,7 +136,8 @@ export function parseToolNameList(raw) {
 }
 
 /**
- * Create a tool-filtering policy supporting base profiles (`desktop`, `desktop+browser`, `minimal`, `full`)
+ * Create a tool-filtering policy supporting base profiles
+ * (`packed`, `packed+browser`, `desktop`, `desktop+browser`, `minimal`, `full`)
  * plus optional `AGY_CU_EXTRA_TOOLS` / `AGY_CU_DISABLE_TOOLS` overrides.
  */
 export function createToolPolicy({
@@ -124,6 +155,8 @@ export function createToolPolicy({
     if (disabled.has(toolName)) return false;
     if (resolvedProfile === 'full') return true;
     if (extras.has(toolName)) return true;
+    if (resolvedProfile === 'packed') return PACKED_CORE_SET.has(toolName);
+    if (resolvedProfile === 'packed+browser') return PACKED_BROWSER_SET.has(toolName);
     if (resolvedProfile === 'minimal') return MINIMAL_SET.has(toolName);
     if (resolvedProfile === 'desktop+browser') return DESKTOP_BROWSER_SET.has(toolName);
     return DESKTOP_SET.has(toolName);
@@ -148,6 +181,8 @@ export function isToolAllowed(toolName, profile = 'desktop') {
   if (typeof toolName !== 'string' || !toolName) return false;
   const p = normalizeProfile(profile);
   if (p === 'full') return true;
+  if (p === 'packed') return PACKED_CORE_SET.has(toolName);
+  if (p === 'packed+browser') return PACKED_BROWSER_SET.has(toolName);
   if (p === 'minimal') return MINIMAL_SET.has(toolName);
   if (p === 'desktop+browser') return DESKTOP_BROWSER_SET.has(toolName);
   return DESKTOP_SET.has(toolName);

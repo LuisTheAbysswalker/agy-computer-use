@@ -15,7 +15,7 @@ import {
   PLUGIN_ID,
 } from './constants.mjs';
 
-const VALID_PROFILES = new Set(['desktop', 'desktop+browser', 'minimal', 'full']);
+const VALID_PROFILES = new Set(['packed', 'packed+browser', 'desktop', 'desktop+browser', 'minimal', 'full']);
 const VALID_FORMATS = new Set(['jpeg', 'png']);
 const VALID_PIP_CORNERS = new Set(['top-right', 'bottom-right', 'top-left', 'bottom-left']);
 const VALID_PIP_SIZES = new Set(['compact', 'medium', 'large']);

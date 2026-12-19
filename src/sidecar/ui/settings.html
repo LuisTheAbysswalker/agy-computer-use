@@ -17,7 +17,7 @@
             <div class="cu-brand">
               <img class="cu-brand-logo" src="/assets/logo.svg" alt="AGY Computer Use" />
               <h1 class="cu-brand-title">Computer Use</h1>
-              <span id="nav-version" class="cu-version-text">v0.5.1</span>
+              <span id="nav-version" class="cu-version-text">v0.6.0</span>
               <button type="button" id="nav-update-pill" class="cu-update-pill hidden"></button>
             </div>
 
@@ -228,6 +228,7 @@
                     <span class="card-title" data-i18n="settings.driver.title">cua-driver 运行时驾驶舱</span>
                     <span id="driver-cockpit-version" class="about-ver-pill">--</span>
                     <span id="driver-update-pill" class="status-pill" data-i18n="settings.driver.status_loading">检测中…</span>
+                    <span id="driver-packed-cap-pill" class="pill-badge hidden" data-i18n="settings.driver.cap_packed">0.77+ Packed MCP</span>
                   </div>
                   <div class="card-sub" data-i18n="settings.driver.sub">
                     管理本地 cua-driver 版本、发布通道、四项端到端自检与 TCC 归属深度排错。
@@ -297,6 +298,19 @@
                   <button type="button" class="compact-seg-btn" data-channel="nightly" data-i18n="settings.driver.channel_nightly">
                     nightly（预览版）
                   </button>
+                </div>
+              </div>
+
+              <div id="row-driver-extensions" class="row-item">
+                <div class="row-info">
+                  <div class="row-title-inline">
+                    <span class="row-title" data-i18n="settings.driver.ext_title">可选扩展（cua-perception）</span>
+                    <span id="driver-ext-status-pill" class="status-pill" data-i18n="settings.driver.status_loading">检测中…</span>
+                  </div>
+                  <div id="driver-ext-desc" class="row-desc" data-i18n="settings.driver.ext_desc_default">
+                    cua-perception 为 parse_visual_regions 提供本地视觉区域解析；如需安装，请在启动守护进程时配置 CUA_DRIVER_PERCEPTION_CATALOG 环境变量（只读状态）。
+                  </div>
+                  <div id="driver-ext-list" class="driver-ext-list hidden"></div>
                 </div>
               </div>
 
@@ -459,7 +473,7 @@
                           <path d="M9.5 2.5h4v4M13.5 2.5L7.5 8.5M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3" />
                         </svg>
                       </button>
-                      <span id="about-version" class="about-ver-pill">v0.5.1</span>
+                      <span id="about-version" class="about-ver-pill">v0.6.0</span>
                     </div>
                     <div id="update-detail" class="row-desc" data-i18n="ops.update.idle">
                       点击检查 GitHub 最新版本，更新完成后自动刷新 Antigravity。
@@ -1073,27 +1087,45 @@
                 <div>
                   <div class="card-title" data-i18n="mcp.profile.title">工具精简档位</div>
                   <div class="card-sub" data-i18n="mcp.profile.sub">
-                    默认剔除与 Antigravity 内置浏览器冲突的 12 个工具及废弃接口，显著节省上下文 Token。修改后刷新 MCP 列表即可同步。
+                    默认剔除与 Antigravity 内置浏览器冲突的 12 个工具及废弃接口，显著节省上下文 Token；cua-driver 0.77+ 更可选 4 工具极速聚合模式（-96% Schema）。
                   </div>
                 </div>
               </div>
               <div class="segmented" id="profile-segmented">
+                <button type="button" class="seg-btn" data-profile="packed">
+                  <span class="seg-btn-head">
+                    <strong data-i18n="mcp.profile.packed.name">极速聚合</strong>
+                    <span class="seg-badge" data-i18n="mcp.profile.packed.badge">0.77+ · -96%</span>
+                  </span>
+                  <span data-i18n="mcp.profile.packed.meta">4 工具 · ~9 KB</span>
+                </button>
+                <button type="button" class="seg-btn" data-profile="packed+browser">
+                  <span class="seg-btn-head">
+                    <strong data-i18n="mcp.profile.packed_browser.name">极速 + 浏览器</strong>
+                    <span class="seg-badge seg-badge-accent" data-i18n="mcp.profile.packed_browser.badge">0.77+</span>
+                  </span>
+                  <span data-i18n="mcp.profile.packed_browser.meta">5 工具 · ~10 KB</span>
+                </button>
                 <button type="button" class="seg-btn" data-profile="minimal">
                   <strong data-i18n="mcp.profile.minimal.name">极简省流</strong>
                   <span data-i18n="mcp.profile.minimal.meta">18 工具 · -70%</span>
                 </button>
                 <button type="button" class="seg-btn active" data-profile="desktop">
                   <strong data-i18n="mcp.profile.desktop.name">桌面精选 (推荐)</strong>
-                  <span data-i18n="mcp.profile.desktop.meta">35 工具 · -37%</span>
+                  <span data-i18n="mcp.profile.desktop.meta">36 工具 · -36%</span>
                 </button>
                 <button type="button" class="seg-btn" data-profile="desktop+browser">
                   <strong data-i18n="mcp.profile.desktop_browser.name">桌面 + 浏览器</strong>
-                  <span data-i18n="mcp.profile.desktop_browser.meta">47 工具 · 含浏览器</span>
+                  <span data-i18n="mcp.profile.desktop_browser.meta">48 工具 · 含浏览器</span>
                 </button>
                 <button type="button" class="seg-btn" data-profile="full">
                   <strong data-i18n="mcp.profile.full.name">上游全量</strong>
                   <span data-i18n="mcp.profile.full.meta">65 工具 · 0%</span>
                 </button>
+              </div>
+              <div id="mcp-packed-banner" class="driver-banner mcp-packed-banner hidden">
+                <strong id="mcp-packed-banner-title"></strong>
+                <span id="mcp-packed-banner-desc"></span>
               </div>
               <div class="budget-bar-wrap">
                 <div class="budget-meta">
@@ -1107,7 +1139,10 @@
             <div class="card">
               <div class="card-head">
                 <div>
-                  <div class="card-title" data-i18n="mcp.overrides.title">单工具明细与独立开关</div>
+                  <div class="card-title-row">
+                    <div class="card-title" data-i18n="mcp.overrides.title">单工具明细与独立开关</div>
+                    <span id="mcp-surface-badge" class="pill-badge hidden" data-i18n="mcp.packed.surface_note">0.77+ 极速聚合工具面</span>
+                  </div>
                   <div class="card-sub" data-i18n="mcp.overrides.sub">
                     每张卡片右侧可直接开关工具，点击卡片主体查看完整功能说明与参数定义（自动写入共享 settings.json）。
                   </div>
