@@ -34,6 +34,41 @@
             </svg>
           </div>
         </div>
+        <!-- Takeover direct-click ripple feedback -->
+        <div id="pip-takeover-ripple" class="pip-takeover-ripple" aria-hidden="true"></div>
+      </div>
+
+      <!-- Sensitive action guardrail 1-row confirmation capsule (Admin PiP only) -->
+      <div id="pip-guardrail-capsule" class="pip-guardrail-capsule hidden" role="alertdialog" aria-live="assertive">
+        <span id="pip-gr-icon" class="pip-gr-icon" aria-hidden="true"></span>
+        <span id="pip-gr-summary" class="pip-gr-summary"></span>
+        <span id="pip-gr-timer" class="pip-gr-timer">20s</span>
+        <div class="pip-gr-actions">
+          <button type="button" id="pip-gr-once" class="pip-gr-btn pip-gr-allow" data-i18n="coop.guardrail.allow_once">允许一次</button>
+          <button type="button" id="pip-gr-session" class="pip-gr-btn pip-gr-session" data-i18n="coop.guardrail.allow_session">本会话放行</button>
+          <button type="button" id="pip-gr-deny" class="pip-gr-btn pip-gr-deny" data-i18n="coop.guardrail.deny">拦截</button>
+        </div>
+      </div>
+
+      <!-- Agent paused floating bar (distinct from preview frame pause) -->
+      <div id="pip-paused-bar" class="pip-paused-bar hidden" role="region" aria-live="polite">
+        <div class="pip-paused-top">
+          <span class="pip-paused-dot" aria-hidden="true"></span>
+          <span id="pip-paused-reason" class="pip-paused-reason" data-i18n="coop.paused_reason_manual">手动暂停</span>
+        </div>
+        <div class="pip-paused-controls">
+          <input
+            type="text"
+            id="pip-paused-note"
+            class="pip-paused-note"
+            maxlength="240"
+            data-i18n-placeholder="coop.paused_note_placeholder"
+            placeholder="可选：输入简短纠偏备注后点继续…"
+            aria-label="Steering note"
+          />
+          <button type="button" id="pip-paused-resume" class="pip-paused-btn pip-paused-resume" data-i18n="coop.btn_resume">继续</button>
+          <button type="button" id="pip-paused-abort" class="pip-paused-btn pip-paused-abort" data-i18n="coop.btn_abort">中止任务</button>
+        </div>
       </div>
 
       <!-- Minimal resting top-left indicator: tiny breathing dot at rest, smoothly peeks action text for 2.6s on action switch -->
@@ -116,10 +151,16 @@
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M9.8 2.6h3.6v3.6M6.2 13.4H2.6V9.8M13.2 2.8L9.2 6.8M2.8 13.2l4-4" /></svg>
           </span>
         </button>
+        <button id="pip-takeover" type="button" class="pip-btn hidden" data-tip-key="coop.takeover.tip" data-tip="接管操控" aria-label="Toggle takeover control" aria-pressed="false">
+          <span id="pip-takeover-glyph" class="pip-btn-glyph" aria-hidden="true"></span>
+        </button>
         <button id="pip-pause" type="button" class="pip-btn" data-tip-key="pip.ui.tip_pause" data-tip="暂停" aria-label="Pause or resume">
           <span id="pip-pause-glyph" class="pip-btn-glyph" aria-hidden="true">
             <svg viewBox="0 0 16 16" fill="currentColor"><rect x="4" y="3.2" width="2.8" height="9.6" rx="0.9"/><rect x="9.2" y="3.2" width="2.8" height="9.6" rx="0.9"/></svg>
           </span>
+        </button>
+        <button id="pip-agent-pause" type="button" class="pip-btn pip-btn-agent" data-tip-key="coop.agent_pause_tip" data-tip="暂停 Agent" aria-label="Pause or resume Agent" aria-pressed="false">
+          <span id="pip-agent-pause-glyph" class="pip-btn-glyph" aria-hidden="true"></span>
         </button>
         <button id="pip-record" type="button" class="pip-btn pip-btn-record" data-tip-key="pip.ui.tip_record_start" data-tip="开始录屏" aria-label="Start or stop recording">
           <span id="pip-record-glyph" class="pip-btn-glyph" aria-hidden="true">

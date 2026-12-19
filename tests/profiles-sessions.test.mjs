@@ -219,7 +219,7 @@ test('MCP proxy with desktop+browser profile allows browser tools while failing 
     const list = await send('tools/list');
     assert.deepEqual(
       list.result.tools.map((t) => t.name),
-      ['list_windows', 'page', 'browser_navigate', 'browser_pointer'],
+      ['list_windows', 'page', 'browser_navigate', 'browser_pointer', 'annotate_screen'],
     );
 
     const okBrowser = await send('tools/call', { name: 'browser_navigate', arguments: { url: 'https://example.com' } });
@@ -586,8 +586,8 @@ test('Sidecar HTTP server exposes desktop+browser in /api/settings + /api/diagno
     }).then((r) => r.json());
     assert.equal(diagRes.ok, true);
     assert.equal(diagRes.policySummary.profile, 'desktop+browser');
-    assert.equal(diagRes.policySummary.enabledCount, 3);
-    assert.equal(diagRes.policySummary.totalCount, 4);
+    assert.equal(diagRes.policySummary.enabledCount, 4);
+    assert.equal(diagRes.policySummary.totalCount, 5);
 
     // 3. GET /api/state returns normalized sessions & warms both discovery and capture caches
     const state1 = await fetch(`${srv.origin}/api/state`, {

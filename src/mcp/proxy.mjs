@@ -15,19 +15,73 @@ import { terminateChildProcess } from '../shared/process.mjs';
 import {
   CURSOR_ACTION_TOOLS,
   GUI_ACTIVITY_TOOLS,
+  annotateSidecarScreen,
   extractActivityFromToolCall,
   extractCursorHintFromToolArgs,
+  notifySidecarActivity,
   parseElementsFromTreeMarkdown,
+  preflightSidecarAction,
+  resolveRuntimeFilePath,
 } from '../pip/runtime-bridge.mjs';
+import { DEFAULT_SETTINGS } from '../shared/settings.mjs';
+import { classifyGuardrailAction, isWriteOrInteractiveTool } from '../sidecar/coop.mjs';
 import { createToolPolicy } from './profiles.mjs';
 
 const PREVIEW_HINT =
-  `\nLive Preview & Fast Execution: an always-on-top floating PiP window opens automatically when auto-PiP is enabled (or falls back to [${SIDECAR_URI}](${SIDECAR_URI})). Always pass \`conversation_id\` (from <user_information>) and a short unique \`session\` label on Computer Use calls for strict multi-chat PiP isolation. For fastest execution: pass \`include_screenshot: false\` on \`get_window_state\`, batch multi-step clicks in one \`run_steps\` call with \`delay_ms: 0\` and \`post_action_wait: "none"\` on intermediate steps (keeping default wait only on the final step or \`observe: { include_screenshot: false }\`), and disambiguate button targets with \`role: "AXButton"\` when clicking by \`name\`.`;
+  `\nLive Preview & Fast Execution: an always-on-top floating PiP window opens automatically when auto-PiP is enabled (or falls back to [${SIDECAR_URI}](${SIDECAR_URI})). Always pass \`conversation_id\` (from <user_information>) and a short unique \`session\` label on Computer Use calls for strict multi-chat PiP isolation. For "show me / guide me" requests where the user wants visual pointers instead of clicks, call \`annotate_screen\` directly. For fastest execution: pass \`include_screenshot: false\` on \`get_window_state\`, batch multi-step clicks in one \`run_steps\` call with \`delay_ms: 0\` and \`post_action_wait: "none"\` on intermediate steps (keeping default wait only on the final step or \`observe: { include_screenshot: false }\`), and disambiguate button targets with \`role: "AXButton"\` when clicking by \`name\`.`;
 
 const CONVERSATION_ID_PROP_SCHEMA = Object.freeze({
   type: 'string',
   description:
     'Antigravity Conversation ID from <user_information> (scopes floating PiP strictly to this conversation so switching chats never cross-talks; stripped before forwarding to cua-driver).',
+});
+
+export const ANNOTATE_SCREEN_TOOL = Object.freeze({
+  name: 'annotate_screen',
+  description:
+    'Draw non-blocking visual guidance overlays (highlight boxes, pointing arrows, pulse dots, and step labels) on the screen or target window without clicking or taking control. Prefer this tool whenever the user asks to be shown where to click ("show me / guide me"). Use action="show" with up to 12 annotations (auto-fades in 1000..60000ms, default 8000ms) or action="clear" to dismiss immediately.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      action: {
+        type: 'string',
+        enum: ['show', 'clear'],
+        description: 'Overlay action: "show" to render annotations or "clear" to remove active overlays.',
+      },
+      annotations: {
+        type: 'array',
+        maxItems: 12,
+        description:
+          'Up to 12 overlay annotations. When pid/window_id is supplied, x/y/width/height/toX/toY are in the same window-local screenshot-pixel coordinate space as click and get_window_state (automatically mapped to screen points for the native overlay); otherwise global screen points.',
+        items: {
+          type: 'object',
+          properties: {
+            type: { type: 'string', enum: ['box', 'arrow', 'dot', 'label'] },
+            x: { type: 'number' },
+            y: { type: 'number' },
+            width: { type: 'number' },
+            height: { type: 'number' },
+            toX: { type: 'number' },
+            toY: { type: 'number' },
+            label: { type: 'string' },
+            color: { type: 'string' },
+            step: { type: 'integer' },
+          },
+          required: ['type', 'x', 'y'],
+        },
+      },
+      pid: { type: 'integer', description: 'Optional target process ID for window-relative coordinate mapping.' },
+      window_id: { type: 'integer', description: 'Optional target window ID for window-relative coordinate mapping.' },
+      display_id: { type: 'integer', description: 'Optional macOS CGDirectDisplayID for multi-monitor overlays.' },
+      duration_ms: {
+        type: 'integer',
+        minimum: 1000,
+        maximum: 60000,
+        description: 'Auto-fade duration in milliseconds (1000..60000, default 8000).',
+      },
+      conversation_id: CONVERSATION_ID_PROP_SCHEMA,
+    },
+  },
 });
 
 function augmentToolSchemasWithConversationId(tools) {
@@ -102,6 +156,11 @@ export function createMcpFilterProxy({
   outStream = process.stdout,
   errStream = process.stderr,
   onToolActivity = null,
+  onPreflight = null,
+  onAnnotate = null,
+  runtimeFilePath = null,
+  fetchFn = globalThis.fetch,
+  preflightTimeoutMs = 185_000,
   onClose = null,
 } = {}) {
   const staticPolicy = createToolPolicy({ profile, extraTools, disableTools, env });
@@ -239,8 +298,70 @@ export function createMcpFilterProxy({
 
   // Map upstream request id -> metadata so we know how to post-process its response.
   const inflightMeta = new Map();
-  // Associate parsed request activity with JSON-RPC message objects without mutating wire payloads.
+  // Associate parsed request activity and resume notes with JSON-RPC message objects without mutating wire payloads.
   const reqActivityMap = new WeakMap();
+  const reqResumeNoteMap = new WeakMap();
+  // Per-proxy FIFO dispatch queue & in-flight preflight cancellation registry.
+  const preflightEntries = new Map(); // requestId -> { abortController, cancelled }
+  const dispatchQueue = []; // [{ msg, preflightEntry }]
+  let drainingDispatch = false;
+  const hasSidecarRuntime = Boolean(runtimeFilePath || onToolActivity === notifySidecarActivity);
+  const getSidecarRuntimePath = () => runtimeFilePath || resolveRuntimeFilePath({ env });
+
+  async function invokeSidecarPreflight(payload, { signal = null } = {}) {
+    if (signal?.aborted) {
+      return { reachable: false, aborted: true, code: 'CANCELLED', error: 'Preflight aborted by caller' };
+    }
+    if (typeof onPreflight === 'function') {
+      try {
+        const res = await onPreflight(payload, { signal });
+        if (signal?.aborted) {
+          return { reachable: false, aborted: true, code: 'CANCELLED', error: 'Preflight aborted by caller' };
+        }
+        if (!res || typeof res !== 'object') {
+          return { reachable: false, code: 'SIDECAR_UNAVAILABLE', error: 'Invalid preflight response' };
+        }
+        return { reachable: res.reachable !== false, ...res };
+      } catch (err) {
+        if (signal?.aborted) {
+          return { reachable: false, aborted: true, code: 'CANCELLED', error: 'Preflight aborted by caller' };
+        }
+        return {
+          reachable: false,
+          code: 'SIDECAR_UNAVAILABLE',
+          error: err?.message || 'Preflight callback failed',
+        };
+      }
+    }
+    if (hasSidecarRuntime) {
+      return preflightSidecarAction(payload, {
+        filePath: getSidecarRuntimePath(),
+        fetchFn,
+        timeoutMs: preflightTimeoutMs,
+        signal,
+      });
+    }
+    return {
+      reachable: false,
+      code: 'SIDECAR_UNAVAILABLE',
+      error: 'Sidecar runtime endpoint not configured',
+    };
+  }
+
+  async function invokeSidecarAnnotate(payload) {
+    if (typeof onAnnotate === 'function') {
+      try {
+        const res = await onAnnotate(payload);
+        return res && typeof res === 'object' ? res : { ok: false, code: 'ANNOTATE_FAILED', error: 'Invalid response' };
+      } catch (err) {
+        return { ok: false, code: 'ANNOTATE_FAILED', error: err?.message || 'Annotate handler failed' };
+      }
+    }
+    return annotateSidecarScreen(payload, {
+      filePath: getSidecarRuntimePath(),
+      fetchFn,
+    });
+  }
   // Bounded caches mapping `snapshot_id`, element role/name maps, `session`, and browser `target_id` -> target window identity.
   const MAX_TRACKED_TARGETS = 64;
   const snapshotTargets = new Map();
@@ -690,9 +811,16 @@ export function createMcpFilterProxy({
       if (!msg.error && msg.result) {
         if (meta.method === 'tools/list' && Array.isArray(msg.result.tools)) {
           const activePolicy = getActivePolicy();
+          const filtered = augmentToolSchemasWithConversationId(activePolicy.filterTools(msg.result.tools));
+          if (
+            activePolicy.isAllowed('annotate_screen') &&
+            !filtered.some((t) => t && t.name === 'annotate_screen')
+          ) {
+            filtered.push(ANNOTATE_SCREEN_TOOL);
+          }
           msg.result = {
             ...msg.result,
-            tools: augmentToolSchemasWithConversationId(activePolicy.filterTools(msg.result.tools)),
+            tools: filtered,
           };
         } else if (meta.method === 'initialize') {
           upstreamHandshaked = true;
@@ -794,6 +922,16 @@ export function createMcpFilterProxy({
             foreground: Boolean(meta.reqActivity?.foreground),
             stepSpec: meta.reqActivity?.stepSpec || null,
           });
+          if (meta.resumeNote && !msg.result.isError) {
+            const existingContent = Array.isArray(msg.result.content) ? msg.result.content : [];
+            msg.result = {
+              ...msg.result,
+              content: [
+                ...existingContent,
+                { type: 'text', text: `[User note on resume]: ${meta.resumeNote}` },
+              ],
+            };
+          }
           if (!isError && CURSOR_ACTION_TOOLS.has(meta.toolName)) {
             writeClient(msg);
             probeAgentCursorState({
@@ -862,6 +1000,7 @@ export function createMcpFilterProxy({
 
   function forwardToUpstream(msg) {
     const reqActivity = reqActivityMap.get(msg) || null;
+    const resumeNote = reqResumeNoteMap.get(msg) || '';
     const startedAt = Date.now();
     if (hasRequestId(msg)) {
       inflightMeta.set(msg.id, {
@@ -869,6 +1008,7 @@ export function createMcpFilterProxy({
         toolName: msg.method === 'tools/call' ? msg.params?.name || '' : '',
         toolArgs: msg.method === 'tools/call' ? msg.params?.arguments || null : null,
         reqActivity,
+        resumeNote,
         startedAt,
       });
     }
@@ -892,6 +1032,334 @@ export function createMcpFilterProxy({
     }
   }
 
+  function writeToolCallError(id, code, message, extra = {}) {
+    if (id === undefined || id === null) return;
+    writeClient({
+      jsonrpc: '2.0',
+      id,
+      result: {
+        isError: true,
+        content: [{ type: 'text', text: message }],
+        structuredContent: {
+          code,
+          ...extra,
+        },
+      },
+    });
+  }
+
+  function dispatchToUpstream(msg) {
+    if (closed) return;
+    if (reinitState) {
+      reinitState.queue.push(msg);
+      return;
+    }
+    if (!upstream) {
+      if (lastInitializeParams !== null) {
+        startAutomaticReinit(msg);
+        return;
+      }
+      startUpstream();
+    }
+    forwardToUpstream(msg);
+  }
+
+  function resolveAndHydrateActivity(toolName, rawArgs, metaConvId, reqTargetId) {
+    const activity = extractActivityFromToolCall(toolName, rawArgs, {
+      resolveSnapshot: (sid) => snapshotTargets.get(sid),
+      resolveElement: (sid, rowIdx) => snapshotElements.get(sid)?.get(rowIdx) || null,
+      resolveBrowserTarget: (tid) => browserTargetMap.get(tid),
+      conversationId: metaConvId,
+    });
+    if (!activity) return null;
+    if (!activity.ended && activity.session && sessionTargets.has(activity.session)) {
+      const cached = sessionTargets.get(activity.session);
+      if (!activity.conversationId && cached.conversationId) {
+        activity.conversationId = cached.conversationId;
+      }
+      if (!activity.pid && !activity.windowId) {
+        const launchingDifferentApp =
+          activity.tool === 'launch_app' &&
+          activity.app &&
+          cached.app &&
+          !cached.app.toLowerCase().includes(activity.app.toLowerCase());
+        if (!launchingDifferentApp) {
+          activity.pid = cached.pid || null;
+          activity.windowId = cached.windowId || null;
+          if (!activity.app && cached.app) activity.app = cached.app;
+        }
+      }
+    }
+    return activity;
+  }
+
+  function commitAndEmitActivity(activity, reqTargetId) {
+    if (!activity) return;
+    if (activity.ended) {
+      if (activity.session) {
+        const prevSess = sessionTargets.get(activity.session);
+        if (!activity.conversationId && prevSess?.conversationId) {
+          activity.conversationId = prevSess.conversationId;
+        }
+        sessionTargets.delete(activity.session);
+        for (const [tid, entry] of [...browserTargetMap.entries()]) {
+          if (entry?.session === activity.session) {
+            browserTargetMap.delete(tid);
+          }
+        }
+      }
+    } else {
+      if (reqTargetId && (activity.pid || activity.windowId || activity.app || activity.conversationId)) {
+        const prevTarget = browserTargetMap.get(reqTargetId) || {};
+        rememberBounded(browserTargetMap, reqTargetId, {
+          pid: activity.pid || prevTarget.pid || null,
+          windowId: activity.windowId || prevTarget.windowId || null,
+          app: activity.app || prevTarget.app || '',
+          conversationId: activity.conversationId || prevTarget.conversationId || '',
+          session: activity.session || prevTarget.session || '',
+        });
+      }
+      if (activity.session && (activity.pid || activity.windowId || activity.conversationId)) {
+        const prevSess = sessionTargets.get(activity.session) || {};
+        rememberBounded(sessionTargets, activity.session, {
+          pid: activity.pid || prevSess.pid || null,
+          windowId: activity.windowId || prevSess.windowId || null,
+          app: activity.app || prevSess.app || '',
+          conversationId: activity.conversationId || prevSess.conversationId || '',
+        });
+      }
+    }
+    emitActivity(activity);
+  }
+
+  async function handleSyntheticAnnotateScreen(msg) {
+    const args = msg.params?.arguments && typeof msg.params.arguments === 'object' ? msg.params.arguments : {};
+    const payload = {
+      action:
+        typeof args.action === 'string' && args.action.trim()
+          ? args.action.trim()
+          : Array.isArray(args.annotations)
+            ? 'show'
+            : 'clear',
+    };
+    if (Array.isArray(args.annotations)) payload.annotations = args.annotations;
+    if (args.pid !== undefined) payload.pid = args.pid;
+    if (args.window_id !== undefined || args.windowId !== undefined) {
+      payload.windowId = args.window_id ?? args.windowId;
+    }
+    if (args.display_id !== undefined || args.displayId !== undefined) {
+      payload.displayId = args.display_id ?? args.displayId;
+    }
+    if (args.duration_ms !== undefined || args.durationMs !== undefined) {
+      payload.durationMs = args.duration_ms ?? args.durationMs;
+    }
+
+    const res = await invokeSidecarAnnotate(payload);
+    if (closed || !hasRequestId(msg)) return;
+    if (!res?.ok) {
+      writeToolCallError(
+        msg.id,
+        res?.code || 'ANNOTATE_FAILED',
+        res?.error || 'Failed to render screen annotations',
+        { tool: 'annotate_screen' },
+      );
+      return;
+    }
+    const summaryText =
+      payload.action === 'clear'
+        ? `Cleared screen annotations (mode=${res.mode || 'overlay'}).`
+        : `Displayed ${res.count ?? payload.annotations?.length ?? 0} screen annotation(s) for ${res.durationMs ?? 8000}ms (mode=${res.mode || 'overlay'}).`;
+    writeClient({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        content: [{ type: 'text', text: summaryText }],
+        structuredContent: res,
+      },
+    });
+  }
+
+  async function drainDispatchQueue() {
+    if (drainingDispatch) return;
+    drainingDispatch = true;
+    try {
+      while (dispatchQueue.length > 0 && !closed) {
+        const item = dispatchQueue.shift();
+        if (item.preflightEntry?.cancelled) {
+          if (hasRequestId(item.msg) && preflightEntries.get(item.msg.id) === item.preflightEntry) {
+            preflightEntries.delete(item.msg.id);
+          }
+          continue;
+        }
+        await processSingleClientMessage(item.msg, item.preflightEntry);
+      }
+    } finally {
+      drainingDispatch = false;
+      if (dispatchQueue.length > 0 && !closed) {
+        void drainDispatchQueue();
+      }
+    }
+  }
+
+  function processSingleClientMessage(msg, preflightEntry = null) {
+    if (closed) return;
+    if (preflightEntry?.cancelled) {
+      if (hasRequestId(msg) && preflightEntries.get(msg.id) === preflightEntry) {
+        preflightEntries.delete(msg.id);
+      }
+      return;
+    }
+
+    // Fail closed on calls to tools outside the active profile (including malformed/missing names)
+    if (msg.method === 'tools/call') {
+      const activePolicy = getActivePolicy();
+      const toolName = msg.params?.name;
+      if (!activePolicy.isAllowed(toolName)) {
+        if (hasRequestId(msg)) {
+          const displayTool = typeof toolName === 'string' && toolName ? toolName : '(invalid)';
+          writeToolCallError(
+            msg.id,
+            'tool_filtered_by_profile',
+            `Tool "${displayTool}" is disabled by AGY Computer Use profile "${activePolicy.profile}". Update it in AGY Computer Use Settings or set AGY_CU_TOOL_PROFILE=full.`,
+            { tool: displayTool, profile: activePolicy.profile },
+          );
+        }
+        return;
+      }
+
+      // Synthetic local tool `annotate_screen`: served directly by Sidecar `/api/annotate` without touching upstream.
+      if (toolName === 'annotate_screen') {
+        return handleSyntheticAnnotateScreen(msg);
+      }
+
+      const rawArgs = msg.params?.arguments && typeof msg.params.arguments === 'object' ? msg.params.arguments : {};
+      const metaConvId = String(
+        msg.params?._meta?.conversationId || msg.params?._meta?.conversation_id || '',
+      ).trim();
+      const reqTargetId = String(rawArgs.target_id ?? rawArgs.targetId ?? '').trim();
+      const activity = resolveAndHydrateActivity(toolName, rawArgs, metaConvId, reqTargetId);
+
+      if (isWriteOrInteractiveTool(toolName)) {
+        const currentSettings = settingsStore?.get?.() || null;
+        const guardrailsEnabled = currentSettings ? currentSettings.guardrailsEnabled !== false : true;
+        const protectedApps = currentSettings?.guardrailsProtectedApps || DEFAULT_SETTINGS.guardrailsProtectedApps;
+        const localClass = guardrailsEnabled
+          ? classifyGuardrailAction({
+              tool: toolName,
+              args: rawArgs,
+              app: activity?.app || '',
+              protectedApps,
+            })
+          : { highRisk: false, category: '', signature: '', summary: '' };
+
+        const needsAsyncPreflight = typeof onPreflight === 'function' || hasSidecarRuntime;
+        if (!needsAsyncPreflight) {
+          if (guardrailsEnabled && localClass.highRisk) {
+            if (hasRequestId(msg)) {
+              writeToolCallError(
+                msg.id,
+                'GUARDRAIL_SIDECAR_UNAVAILABLE',
+                `Blocked sensitive action (${localClass.summary}): AGY Computer Use Sidecar is unavailable for confirmation [GUARDRAIL_SIDECAR_UNAVAILABLE].`,
+                {
+                  tool: toolName,
+                  category: localClass.category,
+                  summary: localClass.summary,
+                },
+              );
+            }
+            return;
+          }
+          commitAndEmitActivity(activity, reqTargetId);
+          msg = stripProxyOnlyArgs(msg);
+          if (activity) reqActivityMap.set(msg, activity);
+          dispatchToUpstream(msg);
+          return;
+        }
+
+        const preflightPayload = {
+          tool: toolName,
+          args: rawArgs,
+          pid: activity?.pid || null,
+          windowId: activity?.windowId || null,
+          app: activity?.app || '',
+          conversationId: activity?.conversationId || metaConvId || '',
+          session: activity?.session || '',
+        };
+        const entry =
+          preflightEntry ||
+          (() => {
+            const created = { abortController: new AbortController(), cancelled: false };
+            if (hasRequestId(msg)) preflightEntries.set(msg.id, created);
+            return created;
+          })();
+        return (async () => {
+          let preRes;
+          try {
+            preRes = await invokeSidecarPreflight(preflightPayload, {
+              signal: entry.abortController.signal,
+            });
+          } finally {
+            if (hasRequestId(msg) && preflightEntries.get(msg.id) === entry) {
+              preflightEntries.delete(msg.id);
+            }
+          }
+          if (closed || entry.cancelled || preRes?.aborted) {
+            return;
+          }
+          if (!preRes || preRes.reachable === false) {
+            if (guardrailsEnabled && localClass.highRisk) {
+              if (hasRequestId(msg)) {
+                writeToolCallError(
+                  msg.id,
+                  'GUARDRAIL_SIDECAR_UNAVAILABLE',
+                  `Blocked sensitive action (${localClass.summary}): AGY Computer Use Sidecar is unavailable for confirmation [GUARDRAIL_SIDECAR_UNAVAILABLE].`,
+                  {
+                    tool: toolName,
+                    category: localClass.category,
+                    summary: localClass.summary,
+                  },
+                );
+              }
+              return;
+            }
+          } else if (preRes.allow === false) {
+            if (hasRequestId(msg)) {
+              const code = preRes.code || 'GUARDRAIL_DENIED';
+              const reasonText =
+                preRes.error || `Tool "${toolName}" was blocked by AGY Computer Use (${code}).`;
+              writeToolCallError(msg.id, code, reasonText, {
+                tool: toolName,
+                category: preRes.category || localClass.category || '',
+                summary: preRes.summary || localClass.summary || '',
+                note: preRes.note || '',
+              });
+            }
+            return;
+          }
+
+          commitAndEmitActivity(activity, reqTargetId);
+          const cleanMsg = stripProxyOnlyArgs(msg);
+          if (activity) reqActivityMap.set(cleanMsg, activity);
+          if (preRes?.note) reqResumeNoteMap.set(cleanMsg, String(preRes.note));
+          dispatchToUpstream(cleanMsg);
+        })();
+      }
+
+      commitAndEmitActivity(activity, reqTargetId);
+      msg = stripProxyOnlyArgs(msg);
+      if (activity) reqActivityMap.set(msg, activity);
+    }
+
+    if (msg.method === 'notifications/initialized') {
+      clientInitialized = true;
+      if (reinitState) return; // Will be sent right after re-init finishes
+      if (upstream) forwardToUpstream(msg);
+      return;
+    }
+
+    dispatchToUpstream(msg);
+  }
+
   function handleClientLine(line) {
     let msg;
     try {
@@ -908,108 +1376,9 @@ export function createMcpFilterProxy({
       return;
     }
 
-    // Fail closed on calls to tools outside the active profile (including malformed/missing names)
-    if (msg.method === 'tools/call') {
-      const activePolicy = getActivePolicy();
-      const toolName = msg.params?.name;
-      if (!activePolicy.isAllowed(toolName)) {
-        if (hasRequestId(msg)) {
-          const displayTool = typeof toolName === 'string' && toolName ? toolName : '(invalid)';
-          writeClient({
-            jsonrpc: '2.0',
-            id: msg.id,
-            result: {
-              isError: true,
-              content: [
-                {
-                  type: 'text',
-                  text: `Tool "${displayTool}" is disabled by AGY Computer Use profile "${activePolicy.profile}". Update it in AGY Computer Use Settings or set AGY_CU_TOOL_PROFILE=full.`,
-                },
-              ],
-              structuredContent: {
-                code: 'tool_filtered_by_profile',
-                tool: displayTool,
-                profile: activePolicy.profile,
-              },
-            },
-          });
-        }
-        return;
-      }
-      const metaConvId = String(
-        msg.params?._meta?.conversationId || msg.params?._meta?.conversation_id || '',
-      ).trim();
-      const reqTargetId = String(
-        msg.params?.arguments?.target_id ?? msg.params?.arguments?.targetId ?? '',
-      ).trim();
-      const activity = extractActivityFromToolCall(toolName, msg.params?.arguments, {
-        resolveSnapshot: (sid) => snapshotTargets.get(sid),
-        resolveElement: (sid, rowIdx) => snapshotElements.get(sid)?.get(rowIdx) || null,
-        resolveBrowserTarget: (tid) => browserTargetMap.get(tid),
-        conversationId: metaConvId,
-      });
-      if (activity) {
-        if (activity.ended) {
-          if (activity.session) {
-            const prevSess = sessionTargets.get(activity.session);
-            if (!activity.conversationId && prevSess?.conversationId) {
-              activity.conversationId = prevSess.conversationId;
-            }
-            sessionTargets.delete(activity.session);
-            for (const [tid, entry] of [...browserTargetMap.entries()]) {
-              if (entry?.session === activity.session) {
-                browserTargetMap.delete(tid);
-              }
-            }
-          }
-        } else {
-          if (activity.session && sessionTargets.has(activity.session)) {
-            const cached = sessionTargets.get(activity.session);
-            if (!activity.conversationId && cached.conversationId) {
-              activity.conversationId = cached.conversationId;
-            }
-            if (!activity.pid && !activity.windowId) {
-              const launchingDifferentApp =
-                activity.tool === 'launch_app' &&
-                activity.app &&
-                cached.app &&
-                !cached.app.toLowerCase().includes(activity.app.toLowerCase());
-              if (!launchingDifferentApp) {
-                activity.pid = cached.pid || null;
-                activity.windowId = cached.windowId || null;
-                if (!activity.app && cached.app) activity.app = cached.app;
-              }
-            }
-          }
-          if (reqTargetId && (activity.pid || activity.windowId || activity.app || activity.conversationId)) {
-            const prevTarget = browserTargetMap.get(reqTargetId) || {};
-            rememberBounded(browserTargetMap, reqTargetId, {
-              pid: activity.pid || prevTarget.pid || null,
-              windowId: activity.windowId || prevTarget.windowId || null,
-              app: activity.app || prevTarget.app || '',
-              conversationId: activity.conversationId || prevTarget.conversationId || '',
-              session: activity.session || prevTarget.session || '',
-            });
-          }
-          if (activity.session && (activity.pid || activity.windowId || activity.conversationId)) {
-            const prevSess = sessionTargets.get(activity.session) || {};
-            rememberBounded(sessionTargets, activity.session, {
-              pid: activity.pid || prevSess.pid || null,
-              windowId: activity.windowId || prevSess.windowId || null,
-              app: activity.app || prevSess.app || '',
-              conversationId: activity.conversationId || prevSess.conversationId || '',
-            });
-          }
-        }
-        emitActivity(activity);
-      }
-      msg = stripProxyOnlyArgs(msg);
-      if (activity) reqActivityMap.set(msg, activity);
-    }
-
+    // Explicit `initialize` supersedes any stalled re-init immediately.
     if (msg.method === 'initialize') {
       lastInitializeParams = msg.params || {};
-      // If an automatic re-handshake is mid-flight, tear it down cleanly so we never send duplicate `initialize` frames.
       if (reinitState) {
         const staleChild = upstream;
         upstream = null;
@@ -1022,27 +1391,54 @@ export function createMcpFilterProxy({
       return;
     }
 
-    if (msg.method === 'notifications/initialized') {
-      clientInitialized = true;
-      if (reinitState) return; // Will be sent right after re-init finishes
-      if (upstream) forwardToUpstream(msg);
-      return;
-    }
-
-    if (reinitState) {
-      reinitState.queue.push(msg);
-      return;
-    }
-
-    if (!upstream) {
-      if (lastInitializeParams !== null) {
-        startAutomaticReinit(msg);
+    // Out-of-band `notifications/cancelled`: if the request is currently awaiting or queued for preflight,
+    // abort the preflight immediately (tearing down any guardrail capsule on Sidecar) and drop without forwarding upstream.
+    if (msg.method === 'notifications/cancelled') {
+      const reqId = msg.params?.requestId;
+      if (reqId !== undefined && reqId !== null && preflightEntries.has(reqId)) {
+        const entry = preflightEntries.get(reqId);
+        entry.cancelled = true;
+        preflightEntries.delete(reqId);
+        try {
+          entry.abortController.abort();
+        } catch {
+          // Ignore abort errors.
+        }
         return;
       }
-      startUpstream();
+      if (drainingDispatch || dispatchQueue.length > 0) {
+        dispatchQueue.push({ msg, preflightEntry: null });
+        void drainDispatchQueue();
+      } else {
+        dispatchToUpstream(msg);
+      }
+      return;
     }
 
-    forwardToUpstream(msg);
+    const isAsyncWriteCall =
+      msg.method === 'tools/call' &&
+      getActivePolicy().isAllowed(msg.params?.name) &&
+      msg.params?.name !== 'annotate_screen' &&
+      isWriteOrInteractiveTool(msg.params?.name) &&
+      (typeof onPreflight === 'function' || hasSidecarRuntime);
+
+    if (!drainingDispatch && dispatchQueue.length === 0 && !isAsyncWriteCall) {
+      const maybePromise = processSingleClientMessage(msg, null);
+      if (maybePromise && typeof maybePromise.catch === 'function') {
+        void maybePromise.catch(() => {});
+      }
+      return;
+    }
+
+    let preflightEntry = null;
+    if (isAsyncWriteCall) {
+      preflightEntry = { abortController: new AbortController(), cancelled: false };
+      if (hasRequestId(msg)) {
+        preflightEntries.set(msg.id, preflightEntry);
+      }
+    }
+    dispatchQueue.push({ msg, preflightEntry });
+    void drainDispatchQueue();
   }
 
   const inFramer = new NdjsonLineFramer({
@@ -1117,6 +1513,16 @@ export function createMcpFilterProxy({
       reinitState = null;
     }
     clearInternalCursorProbes();
+    for (const entry of preflightEntries.values()) {
+      entry.cancelled = true;
+      try {
+        entry.abortController.abort();
+      } catch {
+        // Ignore abort errors on teardown.
+      }
+    }
+    preflightEntries.clear();
+    dispatchQueue.length = 0;
     inflightMeta.clear();
     if (upstream) {
       const child = upstream;

@@ -1,6 +1,6 @@
 ---
 name: agy-computer-use
-description: Operate native desktop applications in the background (or inside a macOS virtual display) via AGY Computer Use's lean desktop MCP server, featuring a Codex-style 60fps native macOS floating PiP (auto-pop, zero focus hijack, Smart Rescue, ghost opacity, 1080p MP4 recording, virtual cursor), right Aux Pane live preview with X-Ray AX Picker, and host-themed Settings. Use whenever the user asks to control a native GUI app, open the live computer-use preview, watch an agent automate desktop apps, or check Computer Use permissions.
+description: Operate native desktop applications in the background (or inside a macOS virtual display) via AGY Computer Use's lean desktop MCP server, featuring a Codex-style 60fps native macOS floating PiP (auto-pop, zero focus hijack, Smart Rescue, ghost opacity, 1080p MP4 recording, virtual cursor), human-in-the-loop coop (screen annotations via `annotate_screen`, double-Esc pause, physical mouse yield, live Takeover, fail-closed sensitive action guardrails), right Aux Pane live preview with X-Ray AX Picker, and host-themed Settings. Use whenever the user asks to control a native GUI app, point out/guide where to click on screen, open the live computer-use preview, watch an agent automate desktop apps, or check Computer Use permissions.
 ---
 
 # AGY Computer Use (`agy-computer-use`)
@@ -9,10 +9,10 @@ description: Operate native desktop applications in the background (or inside a 
 
 1. **Flagship Auto-Popup 60fps Floating PiP & Host-Themed Companion Pane**: On macOS, a native non-activating Codex-style `NSPanel` floating PiP automatically pops up when GUI tools run (`autoPip: true` by default), never steals focus, and auto-hides when idle — featuring 60fps zero-copy ScreenCaptureKit streaming, 1080p single-window H.264 MP4 recording, Smart Rescue (`#pip-focus`), native `NSMenu` window switcher, Resting Ghost Opacity, magnetic corner snap & rubber-band bounce-back, unified virtual cursor, and per-chat isolation. Users can also open the right Aux Pane (Active Sessions, SSE audit timeline, `run_steps`/`cua_script` exporter, Lightbox X-Ray AX Picker) or the left-sidebar **Computer Use** Settings canvas (`cua-driver` Runtime Cockpit & Virtual Cursor Workshop).
 2. **Lean Desktop MCP (`agy-computer-use_desktop`)**: Curated tool profiles (`AGY_CU_TOOL_PROFILE`, hot-synced via `notifications/tools/list_changed` from `~/.gemini/antigravity/plugin_data/agy-computer-use/settings.json` with per-tool overrides via `AGY_CU_EXTRA_TOOLS` / `AGY_CU_DISABLE_TOOLS`):
-   - `desktop` *(default, 33 tools)* — core desktop automation (-38% schema; strips browser-conflicting, deprecated, and cursor-knob tools).
-   - `desktop+browser` *(45 tools)* — `desktop` core + 12 real `cua-driver` browser tools (`page`, `get_browser_state`, `browser_*`) with full `target_id` attribution.
-   - `minimal` *(16 tools)* — ultra-lean core (-71% schema).
-   - `full` *(63 tools)* — all upstream `cua-driver` tools unchanged.
+   - `desktop` *(default, 34 tools)* — 33 core desktop tools + local synthetic `annotate_screen` (-38% schema; strips browser-conflicting, deprecated, and cursor-knob tools).
+   - `desktop+browser` *(46 tools)* — `desktop` core + 12 real `cua-driver` browser tools (`page`, `get_browser_state`, `browser_*`) with full `target_id` attribution.
+   - `minimal` *(17 tools)* — ultra-lean core + `annotate_screen` (-71% schema).
+   - `full` *(64 tools)* — all 63 upstream `cua-driver` tools + local `annotate_screen`.
 
 ## Opening the Live Preview Panel
 
@@ -33,6 +33,8 @@ To enable, disable, or inspect the plugin on Antigravity's Customizations page:
 5. **Virtual display isolation (macOS)**: When zero visual disruption is desired, create a virtual screen with `agent_display({action: "create", width: 1280, height: 800, session})` and move the target window into its bounds via `set_window_frame`. Always remove it and call `end_session` when done.
 6. **Zero-interference live preview**: The `live_pane` Sidecar captures frames using `display_only: true, include_accessibility_tree: false`, so watching live never invalidates active `element_token` snapshots.
 7. **Verify at checkpoints**: Confirm postconditions from fresh `get_window_state` / `verify_state` readback — `effect: "unverifiable"` is not proof of success. If macOS permissions are off, guide the user to run `~/.local/bin/cua-driver permissions grant`.
+8. **Guide without clicking (`annotate_screen`)**: Whenever the user asks "show me where to click / point it out / how do I click X" ("指给我看 / 教我怎么点"), **prefer calling `annotate_screen`** (`action: "show"`, up to 12 `box`/`arrow`/`dot`/`label` overlays). When `pid`/`window_id` is supplied, pass `x/y/width/height/toX/toY` in the **exact same window-local screenshot-pixel space as `click` / `get_window_state`** (automatically converted to macOS screen points for the native overlay). Users can dismiss overlays immediately with `Esc` or `annotate_screen({ action: "clear" })`.
+9. **Human-in-the-Loop Coop & Sensitive Guardrails**: Users can pause/resume execution (double-`Esc`, physical mouse movement on main display, or Pause button in PiP/Aux Pane) and directly take over target windows in PiP/Lightbox. High-risk calls (`kill_app`, destructive shortcuts like `Cmd+Q`/`Cmd+Backspace`/`Cmd+Shift+Backspace`/`Cmd+Option+Esc`/`Ctrl+Alt+Del`, or actions on protected apps like `1Password`, `Keychain Access`, `System Settings`, `Bitwarden`) pause for explicit user confirmation and fail closed (`GUARDRAIL_DENIED` / `GUARDRAIL_TIMEOUT` / `GUARDRAIL_SIDECAR_UNAVAILABLE`) if not approved — respect user rejections and resume notes (`[User note on resume]`).
 
 ## Fast Tool-Call Cheatsheet (Skip Redundant Schema Reads)
 
@@ -44,4 +46,5 @@ Call these directly on server `agy-computer-use_desktop` without extra schema-lo
 - `run_steps`: `{ pid?, window_id?, app?, delay_ms: 0, steps: [{ tool: "click", args: { element_token?: "s...:5", role?: "AXButton", name?: "7", nth?: 0, post_action_wait?: "none" } }], observe?: { include_screenshot: false }, session, conversation_id }` (tip: always specify `role: "AXButton"` when matching by `name` to avoid menu-item ambiguity; omit `post_action_wait: "none"` on the final step)
 - `click`: `{ element_token?: "s...:5", pid?, window_id?, x?, y?, post_action_wait?: "none", session, conversation_id }`
 - `type_text`: `{ text, element_token?, pid?, window_id?, post_action_wait?: "none", session, conversation_id }`
+- `annotate_screen`: `{ action?: "show" | "clear", annotations?: [{ type: "box"|"arrow"|"dot"|"label", x, y, width?, height?, toX?, toY?, label?, color?, step? }], pid?, window_id?, display_id?, duration_ms?, conversation_id }`
 - `end_session`: `{ session, conversation_id }`

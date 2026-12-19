@@ -17,7 +17,7 @@
             <div class="cu-brand">
               <img class="cu-brand-logo" src="/assets/logo.svg" alt="AGY Computer Use" />
               <h1 class="cu-brand-title">Computer Use</h1>
-              <span id="nav-version" class="cu-version-text">v0.3.27</span>
+              <span id="nav-version" class="cu-version-text">v0.4.0</span>
               <button type="button" id="nav-update-pill" class="cu-update-pill hidden"></button>
             </div>
 
@@ -459,7 +459,7 @@
                           <path d="M9.5 2.5h4v4M13.5 2.5L7.5 8.5M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3" />
                         </svg>
                       </button>
-                      <span id="about-version" class="about-ver-pill">v0.3.27</span>
+                      <span id="about-version" class="about-ver-pill">v0.4.0</span>
                     </div>
                     <div id="update-detail" class="row-desc" data-i18n="ops.update.idle">
                       点击检查 GitHub 最新版本，更新完成后自动刷新 Antigravity。
@@ -601,6 +601,128 @@
                   <option value="15" data-i18n="pip.autohide.15">15 秒后收起</option>
                   <option value="30" data-i18n="pip.autohide.30">30 秒后收起</option>
                 </select>
+              </div>
+            </div>
+
+            <!-- v0.4.0 Human-in-the-Loop & Safety Guardrails Collapsible Card (stays within existing 4-Tab layout) -->
+            <div id="card-coop-guardrails" class="card">
+              <div class="card-head card-head-collapsible">
+                <div>
+                  <div class="card-title-row">
+                    <span class="card-title" data-i18n="settings.coop.title">人机协同与安全守卫</span>
+                    <span id="coop-status-pill" class="status-pill ok">--</span>
+                  </div>
+                  <div class="card-sub" data-i18n="settings.coop.sub">
+                    配置双击 Esc 秒停、物理鼠标让权、执行步骤气泡与高危动作实时确认拦截。
+                  </div>
+                </div>
+                <div class="inline-form">
+                  <button type="button" id="btn-coop-toggle" class="btn-ghost collapse-toggle-btn" aria-expanded="true">
+                    <span id="btn-coop-toggle-label" data-i18n="common.collapse">收起</span>
+                    <svg class="collapse-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                      <path d="M4 6l4 4 4-4" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                  </button>
+                </div>
+              </div>
+
+              <div id="coop-guardrails-body" class="card-collapsible-body">
+                <div class="row-item">
+                  <div class="row-info">
+                    <div class="row-title" data-i18n="settings.coop.double_esc_title">双击 Esc 全局急停暂停 Agent</div>
+                    <div class="row-desc" data-i18n="settings.coop.double_esc_desc">
+                      400ms 内连按两次 Esc 立即暂停当前 Agent 操作并清除屏幕标注。
+                    </div>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="set-double-esc-pause" checked />
+                    <span class="slider"></span>
+                  </label>
+                </div>
+
+                <div class="row-item">
+                  <div class="row-info">
+                    <div class="row-title" data-i18n="settings.coop.mouse_override_title">主屏物理鼠标移动自动让权</div>
+                    <div class="row-desc" data-i18n="settings.coop.mouse_override_desc">
+                      仅在 Agent 操控主屏期间生效；后台虚拟屏并行操控时绝不误触。
+                    </div>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="set-human-override-mouse" checked />
+                    <span class="slider"></span>
+                  </label>
+                </div>
+
+                <div class="row-item">
+                  <div class="row-info">
+                    <div class="row-title" data-i18n="settings.coop.annotate_action_title">自动执行时浮出轻量动作气泡</div>
+                    <div class="row-desc" data-i18n="settings.coop.annotate_action_desc">
+                      开启后在点击、输入或快捷键位置短暂显示单条动作标签（1.8 秒自动消退）。
+                    </div>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="set-annotate-on-action" />
+                    <span class="slider"></span>
+                  </label>
+                </div>
+
+                <div class="row-item">
+                  <div class="row-info">
+                    <div class="row-title" data-i18n="settings.coop.guardrails_title">高危动作实时确认胶囊（Fail-Closed）</div>
+                    <div class="row-desc" data-i18n="settings.coop.guardrails_desc">
+                      拦截 kill_app、破坏性快捷键及受保护敏感应用写操作，超时或离线默认拒绝。
+                    </div>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="set-guardrails-enabled" checked />
+                    <span class="slider"></span>
+                  </label>
+                </div>
+
+                <div id="row-guardrails-timeout" class="row-item">
+                  <div class="row-info">
+                    <div class="row-title" data-i18n="settings.coop.timeout_title">高危确认超时秒数（5–60 秒）</div>
+                    <div class="row-desc" data-i18n="settings.coop.timeout_desc">
+                      倒计时结束未点击允许将自动拦截，绝不静默放行。
+                    </div>
+                  </div>
+                  <div class="coop-timeout-wrap">
+                    <input
+                      type="number"
+                      id="set-guardrails-timeout"
+                      class="text-input coop-timeout-input mono"
+                      min="5"
+                      max="60"
+                      step="1"
+                      value="20"
+                    />
+                    <span class="coop-timeout-unit" data-i18n="settings.coop.timeout_unit">秒</span>
+                  </div>
+                </div>
+
+                <div id="row-guardrails-apps" class="row-item row-stack">
+                  <div class="row-info">
+                    <div class="row-title" data-i18n="settings.coop.apps_title">受保护敏感应用列表</div>
+                    <div class="row-desc" data-i18n="settings.coop.apps_desc">
+                      每行一个或用逗号分隔（最多 32 项）；Agent 操作这些应用窗口前必须经你确认。
+                    </div>
+                  </div>
+                  <div class="coop-apps-editor">
+                    <textarea
+                      id="set-guardrails-apps"
+                      class="coop-apps-textarea mono"
+                      rows="3"
+                      data-i18n-placeholder="settings.coop.apps_placeholder"
+                      placeholder="例如：1Password, Keychain Access, System Settings, Bitwarden"
+                    ></textarea>
+                    <div class="coop-apps-foot">
+                      <span id="guardrails-apps-count" class="coop-apps-count">--</span>
+                      <button type="button" id="btn-save-guardrails-apps" class="btn-secondary" data-i18n="settings.coop.apps_save">
+                        保存列表
+                      </button>
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -924,19 +1046,19 @@
               <div class="segmented" id="profile-segmented">
                 <button type="button" class="seg-btn" data-profile="minimal">
                   <strong data-i18n="mcp.profile.minimal.name">极简省流</strong>
-                  <span data-i18n="mcp.profile.minimal.meta">16 工具 · -71%</span>
+                  <span data-i18n="mcp.profile.minimal.meta">17 工具 · -70%</span>
                 </button>
                 <button type="button" class="seg-btn active" data-profile="desktop">
                   <strong data-i18n="mcp.profile.desktop.name">桌面精选 (推荐)</strong>
-                  <span data-i18n="mcp.profile.desktop.meta">33 工具 · -38%</span>
+                  <span data-i18n="mcp.profile.desktop.meta">34 工具 · -37%</span>
                 </button>
                 <button type="button" class="seg-btn" data-profile="desktop+browser">
                   <strong data-i18n="mcp.profile.desktop_browser.name">桌面 + 浏览器</strong>
-                  <span data-i18n="mcp.profile.desktop_browser.meta">45 工具 · 含浏览器</span>
+                  <span data-i18n="mcp.profile.desktop_browser.meta">46 工具 · 含浏览器</span>
                 </button>
                 <button type="button" class="seg-btn" data-profile="full">
                   <strong data-i18n="mcp.profile.full.name">上游全量</strong>
-                  <span data-i18n="mcp.profile.full.meta">63 工具 · 0%</span>
+                  <span data-i18n="mcp.profile.full.meta">64 工具 · 0%</span>
                 </button>
               </div>
               <div class="budget-bar-wrap">

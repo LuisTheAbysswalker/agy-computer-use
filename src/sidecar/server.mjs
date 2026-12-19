@@ -8,6 +8,7 @@ import { CuaError, CuaMcpBridge, extractStructuredContent } from '../cua/bridge.
 import { FrameCaptureService } from '../cua/capture.mjs';
 import { DiscoveryService } from '../cua/discovery.mjs';
 import { DESKTOP_BROWSER_TOOLS, DESKTOP_CORE_TOOLS, MINIMAL_TOOLS, createToolPolicy } from '../mcp/profiles.mjs';
+import { ANNOTATE_SCREEN_TOOL } from '../mcp/proxy.mjs';
 import { createPipManager, resolveDefaultRecordingDir } from '../pip/manager.mjs';
 import { clearRuntimeEndpoint, writeRuntimeEndpoint } from '../pip/runtime-bridge.mjs';
 import { resolveCallerConversationFromTranscripts } from '../pip/transcript-attribution.mjs';
@@ -39,6 +40,12 @@ import {
   sendJson,
 } from './http-utils.mjs';
 import { createEventHub } from './events.mjs';
+import {
+  ACTION_BUBBLE_DURATION_MS,
+  createCoopCoordinator,
+  formatActionBubbleLabel,
+  normalizeAnnotations,
+} from './coop.mjs';
 import { launchPopoutWindow } from './popout.mjs';
 import { createControlRouteHandler } from './routes-control.mjs';
 import { createDriverRouteHandler } from './routes-driver.mjs';
@@ -148,6 +155,7 @@ export async function createLivePaneServer(options = {}) {
       : null);
 
   let pipManager = null;
+  let coop = null;
 
   const eventHub = createEventHub({
     maxClients: options.maxSseClients,
@@ -159,6 +167,186 @@ export async function createLivePaneServer(options = {}) {
   const windowElementsCache = new Map();
   const windowElementsInflight = new Map();
   const WINDOW_ELEMENTS_TTL_MS = 2_500;
+  const WINDOW_META_TTL_MS = 3_000;
+  const WINDOW_COORD_SPACE_TTL_MS = 2_500;
+  let windowMetaCache = { windows: [], fetchedAt: 0 };
+  const windowCoordSpaceCache = new Map();
+
+  function invalidateWindowCoordCache() {
+    windowMetaCache = { windows: [], fetchedAt: 0 };
+    windowCoordSpaceCache.clear();
+  }
+
+  async function findWindowByTarget({ pid = null, windowId = null, force = false } = {}) {
+    const numPid = Number(pid);
+    const numWid = Number(windowId);
+    const hasPid = Number.isInteger(numPid) && numPid > 0;
+    const hasWid = Number.isInteger(numWid) && numWid > 0;
+    if (!hasPid && !hasWid) return null;
+
+    const matchWin = (list) =>
+      (hasPid && hasWid ? list.find((w) => w.pid === numPid && w.windowId === numWid) : null) ||
+      (hasPid ? list.find((w) => w.pid === numPid) : null) ||
+      (hasWid ? list.find((w) => w.windowId === numWid) : null) ||
+      null;
+
+    const now = Date.now();
+    if (!force && windowMetaCache.windows.length > 0 && now - windowMetaCache.fetchedAt < WINDOW_META_TTL_MS) {
+      const cachedHit = matchWin(windowMetaCache.windows);
+      if (cachedHit) return cachedHit;
+    }
+
+    if (!discovery?.getSnapshot) return null;
+    try {
+      const snap = await discovery.getSnapshot({ force });
+      const list = Array.isArray(snap?.windows) ? snap.windows : [];
+      windowMetaCache = { windows: list, fetchedAt: Date.now() };
+      return matchWin(list);
+    } catch {
+      return null;
+    }
+  }
+
+  async function resolveWindowCoordinateSpace({ pid = null, windowId = null, force = false } = {}) {
+    const numPid = Number(pid);
+    const numWid = Number(windowId);
+    const hasPid = Number.isInteger(numPid) && numPid > 0;
+    const hasWid = Number.isInteger(numWid) && numWid > 0;
+    if (!hasPid && !hasWid) {
+      return { win: null, windowBounds: null, screenshotSize: null, displayId: null };
+    }
+
+    const win = await findWindowByTarget({
+      pid: hasPid ? numPid : null,
+      windowId: hasWid ? numWid : null,
+      force,
+    });
+    const resolvedPid = win?.pid || (hasPid ? numPid : null);
+    const resolvedWid = win?.windowId || (hasWid ? numWid : null);
+    let windowBounds =
+      win?.bounds && Number(win.bounds.width) > 0 && Number(win.bounds.height) > 0
+        ? {
+            x: Number(win.bounds.x || 0),
+            y: Number(win.bounds.y || 0),
+            width: Number(win.bounds.width),
+            height: Number(win.bounds.height),
+          }
+        : null;
+    const displayId =
+      Number.isInteger(Number(win?.displayId)) && Number(win.displayId) > 0 ? Number(win.displayId) : null;
+
+    if (!resolvedPid || !resolvedWid) {
+      return {
+        win,
+        windowBounds,
+        screenshotSize: windowBounds
+          ? { width: Math.round(windowBounds.width), height: Math.round(windowBounds.height) }
+          : null,
+        displayId,
+      };
+    }
+
+    const key = `${resolvedPid}:${resolvedWid}`;
+    const now = Date.now();
+    const cached = !force ? windowCoordSpaceCache.get(key) : null;
+    const boundsStillMatch =
+      !windowBounds ||
+      !cached?.windowBounds ||
+      (cached.windowBounds.x === windowBounds.x &&
+        cached.windowBounds.y === windowBounds.y &&
+        cached.windowBounds.width === windowBounds.width &&
+        cached.windowBounds.height === windowBounds.height);
+    if (cached && now - cached.ts < WINDOW_COORD_SPACE_TTL_MS && boundsStillMatch) {
+      return {
+        win,
+        windowBounds: windowBounds || cached.windowBounds,
+        screenshotSize: cached.screenshotSize,
+        displayId: displayId ?? cached.displayId,
+      };
+    }
+
+    let screenshotSize = null;
+    if (bridge && typeof bridge.callTool === 'function') {
+      try {
+        let stateRes;
+        try {
+          stateRes = await bridge.callTool(
+            'get_window_state',
+            {
+              pid: resolvedPid,
+              window_id: resolvedWid,
+              include_screenshot: true,
+              include_accessibility_tree: false,
+              display_only: true,
+              screenshot_format: 'jpeg',
+              screenshot_quality: 50,
+            },
+            { timeoutMs: 2_500 },
+          );
+        } catch {
+          stateRes = await bridge.callTool(
+            'get_window_state',
+            {
+              pid: resolvedPid,
+              window_id: resolvedWid,
+              include_screenshot: true,
+              include_accessibility_tree: false,
+              display_only: true,
+            },
+            { timeoutMs: 2_500 },
+          );
+        }
+        const sc = extractStructuredContent(stateRes) || {};
+        const sw = Number(sc.screenshot_width);
+        const sh = Number(sc.screenshot_height);
+        if (Number.isFinite(sw) && sw > 0 && Number.isFinite(sh) && sh > 0) {
+          screenshotSize = { width: Math.round(sw), height: Math.round(sh) };
+        }
+        const wb = sc.window_bounds;
+        if (
+          !windowBounds &&
+          wb &&
+          Number.isFinite(Number(wb.width)) &&
+          Number(wb.width) > 0 &&
+          Number.isFinite(Number(wb.height)) &&
+          Number(wb.height) > 0
+        ) {
+          windowBounds = {
+            x: Number(wb.x || 0),
+            y: Number(wb.y || 0),
+            width: Number(wb.width),
+            height: Number(wb.height),
+          };
+        }
+      } catch (err) {
+        // Fall back to windowBounds below when driver omits screenshot metadata.
+        if (windowBounds) {
+          process.stderr.write(
+            `[agy-computer-use/sidecar] [FALLBACK-FIRED] severity=warn resolveWindowCoordinateSpace fallback to windowBounds (${windowBounds.width}x${windowBounds.height}): ${err?.message || 'get_window_state failed'}\n`,
+          );
+        }
+      }
+    }
+
+    if (!screenshotSize && windowBounds) {
+      screenshotSize = { width: Math.round(windowBounds.width), height: Math.round(windowBounds.height) };
+    }
+
+    if (screenshotSize) {
+      if (windowCoordSpaceCache.size >= 16 && !windowCoordSpaceCache.has(key)) {
+        const oldestKey = windowCoordSpaceCache.keys().next().value;
+        if (oldestKey !== undefined) windowCoordSpaceCache.delete(oldestKey);
+      }
+      windowCoordSpaceCache.set(key, {
+        windowBounds,
+        screenshotSize,
+        displayId,
+        ts: Date.now(),
+      });
+    }
+
+    return { win, windowBounds, screenshotSize, displayId };
+  }
 
   async function resolveWindowElements({ pid, windowId, force = false, throwOnError = false } = {}) {
     const numPid = Number(pid);
@@ -382,6 +570,9 @@ export async function createLivePaneServer(options = {}) {
             }
             eventHub.broadcast(type, payload, opts);
           },
+          onCoopEvent: (ev) => {
+            coop?.handleHelperCoopEvent?.(ev);
+          },
           recordingDir: options.recordingDir || '',
           recordingTimeoutMs: options.recordingTimeoutMs,
           destroyGraceMs: options.destroyGraceMs,
@@ -405,6 +596,72 @@ export async function createLivePaneServer(options = {}) {
           fallbackLauncher: popoutLauncher,
         })
       : null);
+
+  coop =
+    options.coop ||
+    createCoopCoordinator({
+      settingsStore,
+      pauseWaitTimeoutMs: options.pauseWaitTimeoutMs,
+      mainDisplayIdleMs: options.mainDisplayIdleMs,
+      guardrailTimeoutOverrideMs: options.guardrailTimeoutOverrideMs,
+      onEvent: (type, payload, opts) => {
+        eventHub.broadcast(type, payload, { ...(opts || {}), adminOnly: true });
+      },
+      onSyncCoopConfig: (cfg) => {
+        pipManager?.syncCoopConfig?.(cfg);
+      },
+      onGuardrailRequested: async (item) => {
+        if (!pipManager || closingPromise) return;
+        try {
+          if (!pipManager.getStatus().visible) {
+            await pipManager.show({
+              pid: item?.pid || null,
+              windowId: item?.windowId || null,
+              appName: item?.app || '',
+              manual: true,
+              conversationId: item?.conversationId || '',
+            });
+          }
+        } catch {
+          // Best-effort PiP surface pop when guardrail approval is needed.
+        }
+      },
+      onActionAnnotate: async ({ tool, args, pid, windowId, durationMs = ACTION_BUBBLE_DURATION_MS }) => {
+        if (closingPromise) return;
+        const space = await resolveWindowCoordinateSpace({ pid, windowId });
+        const { windowBounds, screenshotSize, displayId } = space;
+        const rawX = Number(args?.x ?? args?.to_x);
+        const rawY = Number(args?.y ?? args?.to_y);
+        const hasCoords = Number.isFinite(rawX) && Number.isFinite(rawY);
+        if (!hasCoords && !windowBounds) return;
+        const srcW = screenshotSize?.width || windowBounds?.width || 0;
+        const srcH = screenshotSize?.height || windowBounds?.height || 0;
+        const bubble = {
+          type: 'label',
+          x: hasCoords ? rawX : Math.round(srcW * 0.5),
+          y: hasCoords ? rawY : Math.min(48, Math.round(srcH * 0.2)),
+          label: formatActionBubbleLabel(tool, args),
+          color: '#3b82f6',
+        };
+        const normalized = normalizeAnnotations([bubble], { windowBounds, screenshotSize });
+        const helperRes =
+          typeof pipManager?.showAnnotations === 'function'
+            ? pipManager.showAnnotations({ annotations: normalized, displayId, durationMs })
+            : { ok: true, mode: 'ui-fallback' };
+        coop?.setAnnotations({
+          annotations: normalized,
+          pid,
+          windowId,
+          displayId,
+          windowBounds,
+          durationMs,
+          mode: helperRes?.mode === 'overlay' ? 'overlay' : 'ui-fallback',
+        });
+      },
+      onClearAnnotations: () => {
+        pipManager?.clearAnnotations?.();
+      },
+    });
 
   const passivePollBackoff =
     Array.isArray(options.passivePollBackoffMs) && options.passivePollBackoffMs.length > 0
@@ -693,7 +950,11 @@ export async function createLivePaneServer(options = {}) {
     const promise = (async () => {
       try {
         const rawTools = await bridge.listTools({ timeoutMs: 4_000 });
-        const catalog = rawTools
+        const mergedTools = Array.isArray(rawTools) ? [...rawTools] : [];
+        if (mergedTools.length > 0 && !mergedTools.some((t) => t?.name === ANNOTATE_SCREEN_TOOL.name)) {
+          mergedTools.push(ANNOTATE_SCREEN_TOOL);
+        }
+        const catalog = mergedTools
           .filter((t) => t && typeof t.name === 'string')
           .map((t) => ({
             name: t.name,
@@ -769,6 +1030,7 @@ export async function createLivePaneServer(options = {}) {
     capture,
     auth,
     pipManager,
+    coop,
     eventHub,
     getPipStatus,
     redactPipForViewer,
@@ -787,15 +1049,30 @@ export async function createLivePaneServer(options = {}) {
     auth,
     hostInjector,
     pipManager,
+    coop,
     popoutLauncher,
     pluginUpdater,
     updateCoordinator,
     ownedDisplayIds,
     getActualOrigin: () => actualOrigin,
     getPipStatus,
+    findWindowByTarget,
+    resolveWindowCoordinateSpace,
+    invalidateWindowCoordCache,
     clearToolsCatalogCache,
     invalidateDriverStatusCache: driverRoutes.invalidateDriverStatusCache,
-    onStateMutated: (reason) => eventHub.broadcast('state-hint', { reason }),
+    onStateMutated: (reason) => {
+      if (
+        reason === 'window_moved_to_display' ||
+        reason === 'window_moved_to_main' ||
+        reason === 'display_created' ||
+        reason === 'display_removed' ||
+        reason === 'window_brought_to_front'
+      ) {
+        invalidateWindowCoordCache();
+      }
+      eventHub.broadcast('state-hint', { reason });
+    },
     onUpdateApplied,
     onReloadRequested,
   });
@@ -1098,6 +1375,7 @@ export async function createLivePaneServer(options = {}) {
             pip: getPipStatus({ conversationId: conversationId || null }),
             recording: recStatus,
             recentActivity,
+            coop: coop.getState(),
             language: settingsStore.get().language,
             hostLanguage: detectHostLang(),
           });
@@ -1239,6 +1517,7 @@ export async function createLivePaneServer(options = {}) {
         clearInterval(conversationWatchTimer);
         conversationWatchTimer = null;
       }
+      coop?.destroy?.();
       await pipManager?.destroy?.();
       eventHub.closeAll();
       if (options.enableRuntimeFile === true) {
@@ -1290,6 +1569,7 @@ export async function createLivePaneServer(options = {}) {
     hostInjector,
     startHostInjector: () => hostInjector?.start?.(),
     pipManager,
+    coop,
     eventHub,
     ownedDisplayIds,
     close,

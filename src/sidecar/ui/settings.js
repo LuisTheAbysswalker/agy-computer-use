@@ -43,6 +43,7 @@
     driverUserToggled: false,
     opsCollapsed: true,
     cursorCollapsed: true,
+    coopCollapsed: false,
     refreshBusy: false,
     // Section III #11: Driver Runtime Cockpit & Virtual Cursor Workshop
     driverStatus: null,
@@ -152,13 +153,14 @@
     syncCollapsibleCard('card-driver-cockpit', 'btn-driver-toggle', 'btn-driver-toggle-label', state.driverCollapsed);
     syncCollapsibleCard('card-ops', 'btn-ops-toggle', 'btn-ops-toggle-label', state.opsCollapsed);
     syncCollapsibleCard('card-cursor-workshop', 'btn-cursor-toggle', 'btn-cursor-toggle-label', state.cursorCollapsed);
+    syncCollapsibleCard('card-coop-guardrails', 'btn-coop-toggle', 'btn-coop-toggle-label', state.coopCollapsed);
   }
 
   function classifyToolCategory(name) {
     if (/^(list_apps|list_windows|launch_app|kill_app|bring_to_front|set_window_frame|agent_display)$/.test(name)) {
       return t('mcp.cat.windows');
     }
-    if (/^(get_window_state|get_desktop_state|verify_state|zoom|get_screen_size|get_accessibility_tree|parse_visual_regions)$/.test(name)) {
+    if (/^(get_window_state|get_desktop_state|verify_state|zoom|get_screen_size|get_accessibility_tree|parse_visual_regions|annotate_screen)$/.test(name)) {
       return t('mcp.cat.observe');
     }
     if (/^(run_steps|run_script|click|double_click|right_click|drag|type_text|press_key|hotkey|set_value|scroll|invoke_menu|move_cursor|get_cursor_position)$/.test(name)) {
@@ -631,6 +633,40 @@
     if ($('set-auto-check-updates')) $('set-auto-check-updates').checked = autoCheck;
     if ($('set-auto-install-updates')) $('set-auto-install-updates').checked = Boolean(s.autoInstallUpdates);
     if ($('row-auto-install-updates')) $('row-auto-install-updates').classList.toggle('hidden', !autoCheck);
+
+    // v0.4.0 Coop & Safety Guardrails controls
+    const doubleEsc = s.doubleEscPause !== false;
+    const mouseOverride = s.humanOverrideOnMouseMove !== false;
+    const annotateOnAction = Boolean(s.annotateOnAction);
+    const guardrailsEnabled = s.guardrailsEnabled !== false;
+    const timeoutSec = Math.max(5, Math.min(60, Math.round(Number(s.guardrailsTimeoutSec ?? 20) || 20)));
+    const protectedApps = Array.isArray(s.guardrailsProtectedApps)
+      ? s.guardrailsProtectedApps
+      : ['1Password', 'Keychain Access', 'System Settings', 'Bitwarden'];
+
+    if ($('set-double-esc-pause')) $('set-double-esc-pause').checked = doubleEsc;
+    if ($('set-human-override-mouse')) $('set-human-override-mouse').checked = mouseOverride;
+    if ($('set-annotate-on-action')) $('set-annotate-on-action').checked = annotateOnAction;
+    if ($('set-guardrails-enabled')) $('set-guardrails-enabled').checked = guardrailsEnabled;
+    if ($('set-guardrails-timeout')) {
+      $('set-guardrails-timeout').value = String(timeoutSec);
+      $('set-guardrails-timeout').disabled = !guardrailsEnabled;
+    }
+    $('row-guardrails-timeout')?.classList.toggle('row-disabled', !guardrailsEnabled);
+    if ($('set-guardrails-apps')) {
+      $('set-guardrails-apps').value = protectedApps.join('\n');
+    }
+    if ($('guardrails-apps-count')) {
+      $('guardrails-apps-count').textContent = t('settings.coop.apps_count', { count: protectedApps.length });
+    }
+    const coopPill = $('coop-status-pill');
+    if (coopPill) {
+      coopPill.textContent = guardrailsEnabled
+        ? t('settings.coop.status_on', { sec: timeoutSec })
+        : t('settings.coop.status_off');
+      coopPill.className = `status-pill ${guardrailsEnabled ? 'ok' : ''}`;
+    }
+
     $('kpi-profile').textContent = s.toolProfile;
 
     updateSectionHeader();
@@ -641,7 +677,7 @@
     const d = state.diagnostics;
     if (!d) return;
 
-    const verText = `v${d.version || BOOT.version || '0.3.27'}`;
+    const verText = `v${d.version || BOOT.version || '0.4.0'}`;
     if ($('nav-version')) $('nav-version').textContent = verText;
     if ($('about-version')) $('about-version').textContent = verText;
 
@@ -2038,6 +2074,11 @@
       syncCollapsibleCard('card-cursor-workshop', 'btn-cursor-toggle', 'btn-cursor-toggle-label', state.cursorCollapsed);
     });
 
+    $('btn-coop-toggle')?.addEventListener('click', () => {
+      state.coopCollapsed = !state.coopCollapsed;
+      syncCollapsibleCard('card-coop-guardrails', 'btn-coop-toggle', 'btn-coop-toggle-label', state.coopCollapsed);
+    });
+
     // Clickable KPI quick-jump cards
     const handleKpiJump = (target) => {
       if (!target) return;
@@ -2451,6 +2492,45 @@
       savePatch({ pipAutoHideSec: Number(ev.target.value) });
     });
 
+    // v0.4.0 Coop & Safety Guardrails settings listeners
+    $('set-double-esc-pause')?.addEventListener('change', (ev) => {
+      savePatch({ doubleEscPause: Boolean(ev.target.checked) });
+    });
+    $('set-human-override-mouse')?.addEventListener('change', (ev) => {
+      savePatch({ humanOverrideOnMouseMove: Boolean(ev.target.checked) });
+    });
+    $('set-annotate-on-action')?.addEventListener('change', (ev) => {
+      savePatch({ annotateOnAction: Boolean(ev.target.checked) });
+    });
+    $('set-guardrails-enabled')?.addEventListener('change', (ev) => {
+      savePatch({ guardrailsEnabled: Boolean(ev.target.checked) });
+    });
+    $('set-guardrails-timeout')?.addEventListener('change', (ev) => {
+      const raw = Number(ev.target.value);
+      if (!Number.isFinite(raw)) {
+        renderSettingsControls();
+        showToast(t('settings.coop.apps_invalid'), { error: true });
+        return;
+      }
+      const clamped = Math.max(5, Math.min(60, Math.round(raw)));
+      ev.target.value = String(clamped);
+      savePatch({ guardrailsTimeoutSec: clamped });
+    });
+    const saveProtectedApps = () => {
+      const ta = $('set-guardrails-apps');
+      if (!ta) return;
+      const list =
+        typeof SHARED?.parseProtectedAppsInput === 'function'
+          ? SHARED.parseProtectedAppsInput(ta.value)
+          : String(ta.value || '')
+              .split(/[\n,;]+/)
+              .map((x) => x.trim())
+              .filter(Boolean)
+              .slice(0, 32);
+      savePatch({ guardrailsProtectedApps: list }, t('settings.coop.apps_saved', { count: list.length }));
+    };
+    $('btn-save-guardrails-apps')?.addEventListener('click', saveProtectedApps);
+
     $('set-fps')?.addEventListener('change', (ev) => {
       const v = ev.target.value;
       savePatch({ defaultFps: v === 'auto' ? 'auto' : Number(v) });
@@ -2499,7 +2579,7 @@
       const blobUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = blobUrl;
-      a.download = `agy-computer-use-settings-v${BOOT.version || '0.3.27'}.json`;
+      a.download = `agy-computer-use-settings-v${BOOT.version || '0.4.0'}.json`;
       document.body.append(a);
       a.click();
       a.remove();
@@ -2581,6 +2661,18 @@
         if ($('set-quality-desc')) {
           $('set-quality-desc').textContent =
             state.settings.streamFormat === 'png' ? t('stream.quality.png_hint') : t('stream.quality.desc');
+        }
+        const guardrailsOn = state.settings.guardrailsEnabled !== false;
+        const timeoutSec = Math.max(5, Math.min(60, Math.round(Number(state.settings.guardrailsTimeoutSec ?? 20) || 20)));
+        if ($('coop-status-pill')) {
+          $('coop-status-pill').textContent = guardrailsOn
+            ? t('settings.coop.status_on', { sec: timeoutSec })
+            : t('settings.coop.status_off');
+        }
+        if ($('guardrails-apps-count') && Array.isArray(state.settings.guardrailsProtectedApps)) {
+          $('guardrails-apps-count').textContent = t('settings.coop.apps_count', {
+            count: state.settings.guardrailsProtectedApps.length,
+          });
         }
         renderToolsSection();
       }

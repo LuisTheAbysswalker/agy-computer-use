@@ -46,6 +46,16 @@
       '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.2l1.2 3.3 3.3 1.2-3.3 1.2L8 11.2 6.8 7.9 3.5 6.7l3.3-1.2L8 2.2zM12.3 10.4l.6 1.5 1.5.6-1.5.6-.6 1.5-.6-1.5-1.5-.6 1.5-.6.6-1.5z"/></svg>',
     refresh:
       '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6M13.5 2.5v2.9h-2.9"/></svg>',
+    agentPause:
+      '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.8"/><path d="M6.4 5.8v4.4M9.6 5.8v4.4"/></svg>',
+    agentResume:
+      '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.8"/><path d="M6.8 5.6l3.8 2.4-3.8 2.4V5.6z" fill="currentColor" stroke="none"/></svg>',
+    takeover:
+      '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.2 2.6l8.2 4.1-3.6 1.2-1.3 3.6-3.3-8.9z"/><path d="M9.6 9.6l3.2 3.2"/></svg>',
+    shield:
+      '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.1l4.8 1.9v3.6c0 3.1-2 5.4-4.8 6.3-2.8-.9-4.8-3.2-4.8-6.3V4L8 2.1z"/><path d="M8 5.4v2.9M8 10.6h.01"/></svg>',
+    clearAnnotations:
+      '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.6" y="3.2" width="10.8" height="7.6" rx="1.5"/><path d="M5.6 13.2h4.8M6.2 5.4l3.6 3.2M9.8 5.4l-3.6 3.2"/></svg>',
   });
 
   function readAndScrubToken(boot = null) {
@@ -624,6 +634,156 @@
     };
   }
 
+  /**
+   * Inverse-maps a pointer client coordinate inside a zoomed/panned viewport back into
+   * normalized `[0..1]` media coordinates `(nx, ny)` plus viewport-local ripple coordinates `(vx, vy)`.
+   * Exact inverse of `createVirtualCursorOverlay.mapPoint`, reusing `computeContainRect`.
+   * Backend `/api/takeover/input` maps `(nx, ny)` into the driver's screenshot pixel space.
+   */
+  function mapClientPointToTarget({
+    clientX,
+    clientY,
+    viewportRect,
+    sourceSize = null,
+    transform = null,
+    targetBounds = null,
+  } = {}) {
+    if (
+      !viewportRect ||
+      !Number.isFinite(Number(viewportRect.width)) ||
+      !Number.isFinite(Number(viewportRect.height)) ||
+      Number(viewportRect.width) < 4 ||
+      Number(viewportRect.height) < 4
+    ) {
+      return null;
+    }
+    const boxW = Number(viewportRect.width);
+    const boxH = Number(viewportRect.height);
+    const sw = Number(sourceSize?.width || targetBounds?.width || 0);
+    const sh = Number(sourceSize?.height || targetBounds?.height || 0);
+    const contain = computeContainRect(boxW, boxH, sw, sh);
+    if (contain.width < 2 || contain.height < 2) return null;
+
+    const zoomRaw = Number(transform?.zoom);
+    const zoom = Number.isFinite(zoomRaw) && zoomRaw > 0 ? zoomRaw : 1;
+    const panX = Number.isFinite(Number(transform?.panX)) ? Number(transform.panX) : 0;
+    const panY = Number.isFinite(Number(transform?.panY)) ? Number(transform.panY) : 0;
+
+    const vx = Number(clientX) - Number(viewportRect.left || 0);
+    const vy = Number(clientY) - Number(viewportRect.top || 0);
+    if (!Number.isFinite(vx) || !Number.isFinite(vy)) return null;
+
+    const rawX = boxW / 2 + (vx - boxW / 2 - panX) / zoom;
+    const rawY = boxH / 2 + (vy - boxH / 2 - panY) / zoom;
+
+    const nx = (rawX - contain.left) / contain.width;
+    const ny = (rawY - contain.top) / contain.height;
+    if (nx < 0 || nx > 1 || ny < 0 || ny > 1) return null;
+
+    return {
+      nx: Math.round(nx * 10000) / 10000,
+      ny: Math.round(ny * 10000) / 10000,
+      vx: Math.round(vx * 10) / 10,
+      vy: Math.round(vy * 10) / 10,
+    };
+  }
+
+  const TAKEOVER_SPECIAL_KEYS = Object.freeze({
+    Enter: 'Return',
+    Backspace: 'Backspace',
+    Delete: 'Delete',
+    Tab: 'Tab',
+    ArrowUp: 'Up',
+    ArrowDown: 'Down',
+    ArrowLeft: 'Left',
+    ArrowRight: 'Right',
+    Home: 'Home',
+    End: 'End',
+    PageUp: 'PageUp',
+    PageDown: 'PageDown',
+    ' ': 'Space',
+  });
+
+  const TAKEOVER_MODIFIER_ONLY = new Set([
+    'Shift',
+    'Control',
+    'Alt',
+    'Meta',
+    'CapsLock',
+    'Fn',
+    'Escape',
+    'Dead',
+    'Process',
+  ]);
+
+  /**
+   * Translates a browser KeyboardEvent into a `/api/takeover/input` payload
+   * (`type_text` for printable characters without command/ctrl/alt modifiers,
+   * `press_key` for functional keys or modified shortcuts). Returns `null` for ignored keys.
+   */
+  function mapKeyboardEventToTakeover(ev) {
+    if (!ev || typeof ev.key !== 'string' || !ev.key) return null;
+    const rawKey = ev.key;
+    if (TAKEOVER_MODIFIER_ONLY.has(rawKey)) return null;
+
+    const hasCmd = Boolean(ev.metaKey);
+    const hasCtrl = Boolean(ev.ctrlKey);
+    const hasAlt = Boolean(ev.altKey);
+    const hasShift = Boolean(ev.shiftKey);
+
+    const special = TAKEOVER_SPECIAL_KEYS[rawKey] || null;
+    if (!special && rawKey.length === 1 && !hasCmd && !hasCtrl && !hasAlt) {
+      return { action: 'type_text', text: rawKey };
+    }
+
+    const modifiers = [];
+    if (hasCmd) modifiers.push('cmd');
+    if (hasCtrl) modifiers.push('ctrl');
+    if (hasAlt) modifiers.push('alt');
+    if (hasShift) modifiers.push('shift');
+
+    if (special) {
+      if (rawKey === ' ' && modifiers.length === 0) {
+        return { action: 'type_text', text: ' ' };
+      }
+      return modifiers.length > 0
+        ? { action: 'press_key', key: special, modifiers }
+        : { action: 'press_key', key: special };
+    }
+
+    if (rawKey.length === 1 && (hasCmd || hasCtrl || hasAlt)) {
+      return { action: 'press_key', key: rawKey.toLowerCase(), modifiers };
+    }
+    if (/^F([1-9]|1[0-2])$/.test(rawKey)) {
+      return modifiers.length > 0
+        ? { action: 'press_key', key: rawKey, modifiers }
+        : { action: 'press_key', key: rawKey };
+    }
+    return null;
+  }
+
+  /**
+   * Parses comma/newline/semicolon separated protected app names with trimming,
+   * case-insensitive deduplication, max 32 entries, max 64 chars per entry.
+   */
+  function parseProtectedAppsInput(rawText) {
+    const parts = Array.isArray(rawText)
+      ? rawText.map((x) => String(x || ''))
+      : String(rawText || '').split(/[\n,;，；]+/);
+    const seen = new Set();
+    const out = [];
+    for (const part of parts) {
+      const clean = part.trim().replace(/\s+/g, ' ').slice(0, 64);
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(clean);
+      if (out.length >= 32) break;
+    }
+    return out;
+  }
+
   globalScope.AgyCuShared = {
     ICONS,
     readAndScrubToken,
@@ -634,6 +794,9 @@
     debounce,
     copyPngBlobToBrowserClipboard,
     computeContainRect,
+    mapClientPointToTarget,
+    mapKeyboardEventToTakeover,
+    parseProtectedAppsInput,
     createVirtualCursorOverlay,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

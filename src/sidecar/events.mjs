@@ -7,6 +7,7 @@ export const SSE_HEARTBEAT_MS = 15_000;
 export const MAX_CONSECUTIVE_SSE_DROPS = 32;
 
 const SAFE_EVENT_RE = /^[a-z][a-z0-9_-]{0,47}$/i;
+const ADMIN_ONLY_EVENTS = new Set(['activity', 'coop', 'guardrail', 'annotations']);
 const SENSITIVE_KEYS = new Set([
   'token',
   'adminToken',
@@ -292,7 +293,7 @@ export function createEventHub({
 
     const targetConvId = String(conversationId || '').trim();
     const isDynamic = typeof payloadOrFn === 'function';
-    const restrictToAdmin = Boolean(adminOnly) || type === 'activity';
+    const restrictToAdmin = Boolean(adminOnly) || ADMIN_ONLY_EVENTS.has(type);
     const defaultConvId =
       typeof getDefaultConversationId === 'function' ? String(getDefaultConversationId() || '').trim() : '';
 

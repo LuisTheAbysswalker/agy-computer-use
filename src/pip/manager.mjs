@@ -232,6 +232,7 @@ export function createPipManager({
   resolveWindowElements = null,
   captureThumbnail = null,
   onEvent = null,
+  onCoopEvent = null,
   recordingDir = '',
   recordingTimeoutMs = DEFAULT_RECORDING_TIMEOUT_MS,
   destroyGraceMs = DEFAULT_DESTROY_GRACE_MS,
@@ -260,6 +261,11 @@ export function createPipManager({
   let nativeScreenCaptureAccess = null;
   let prewarmPromise = null;
   let probePromise = null;
+  let coopConfigState = {
+    doubleEscPause: settingsStore?.get?.()?.doubleEscPause !== false,
+    humanOverrideOnMouseMove: settingsStore?.get?.()?.humanOverrideOnMouseMove !== false,
+    mainDisplayActionActive: false,
+  };
 
   const resolvedRecordingDir = String(recordingDir || '').trim() || resolveDefaultRecordingDir();
   const safeRecordingTimeoutMs =
@@ -1112,6 +1118,12 @@ export function createPipManager({
             if (typeof ev.nativeScreenCaptureAccess === 'boolean') {
               nativeScreenCaptureAccess = ev.nativeScreenCaptureAccess;
             }
+            sendHelper({
+              cmd: 'coopConfig',
+              doubleEscPause: coopConfigState.doubleEscPause,
+              humanOverrideOnMouseMove: coopConfigState.humanOverrideOnMouseMove,
+              mainDisplayActionActive: coopConfigState.mainDisplayActionActive,
+            });
           } else if (ev.event === 'streamMode') {
             if (typeof ev.mode === 'string') streamMode = ev.mode;
             if (typeof ev.nativeScreenCaptureAccess === 'boolean') {
@@ -1145,6 +1157,19 @@ export function createPipManager({
             emitLiveEvent('pip', getStatus());
           } else if (ev.event === 'recordingState') {
             handleRecordingHelperEvent(ev);
+          } else if (
+            ev.event === 'doubleEscPause' ||
+            ev.event === 'humanMouseOverride' ||
+            ev.event === 'annotationsCleared' ||
+            ev.event === 'globalMonitorStatus'
+          ) {
+            if (typeof onCoopEvent === 'function') {
+              try {
+                onCoopEvent(ev);
+              } catch {
+                // Never disrupt helper stdout processing on coop callback error.
+              }
+            }
           }
         } catch {
           // Ignore malformed stdout lines.
@@ -2761,7 +2786,90 @@ export function createPipManager({
       virtualCursor: s.pipVirtualCursor !== false,
       hostBundleId: 'com.google.antigravity',
     });
+    syncCoopConfig({
+      doubleEscPause: s.doubleEscPause !== false,
+      humanOverrideOnMouseMove: s.humanOverrideOnMouseMove !== false,
+    });
     return true;
+  }
+
+  function syncCoopConfig({ doubleEscPause, humanOverrideOnMouseMove, mainDisplayActionActive } = {}) {
+    if (typeof doubleEscPause === 'boolean') {
+      coopConfigState.doubleEscPause = doubleEscPause;
+    }
+    if (typeof humanOverrideOnMouseMove === 'boolean') {
+      coopConfigState.humanOverrideOnMouseMove = humanOverrideOnMouseMove;
+    }
+    if (typeof mainDisplayActionActive === 'boolean') {
+      coopConfigState.mainDisplayActionActive = mainDisplayActionActive;
+    }
+    if (destroyed || platform !== 'darwin' || !proc || proc.killed || proc.exitCode !== null) {
+      return false;
+    }
+    return sendHelper({
+      cmd: 'coopConfig',
+      doubleEscPause: coopConfigState.doubleEscPause,
+      humanOverrideOnMouseMove: coopConfigState.humanOverrideOnMouseMove,
+      mainDisplayActionActive: coopConfigState.mainDisplayActionActive,
+    });
+  }
+
+  function showAnnotations({ annotations = [], displayId = null, durationMs = 8_000 } = {}) {
+    if (destroyed) {
+      return { ok: false, mode: 'ui-fallback', reason: 'destroyed', count: 0 };
+    }
+    const list = Array.isArray(annotations) ? annotations.slice(0, 12) : [];
+    const safeDuration = Math.max(1_000, Math.min(60_000, Math.round(Number(durationMs) || 8_000)));
+    if (platform !== 'darwin') {
+      return { ok: true, mode: 'ui-fallback', count: list.length, durationMs: safeDuration };
+    }
+    if (!ensureHelperProcess()) {
+      return {
+        ok: true,
+        mode: 'ui-fallback',
+        count: list.length,
+        durationMs: safeDuration,
+        reason: compileError || 'helper_unavailable',
+      };
+    }
+    const cmdPayload = {
+      cmd: 'annotate',
+      annotations: list.map((item) => {
+        const clean = {
+          type: item.type,
+          x: item.x,
+          y: item.y,
+        };
+        if (item.width !== undefined) clean.width = item.width;
+        if (item.height !== undefined) clean.height = item.height;
+        if (item.toX !== undefined) clean.toX = item.toX;
+        if (item.toY !== undefined) clean.toY = item.toY;
+        if (item.label !== undefined) clean.label = item.label;
+        if (item.color !== undefined) clean.color = item.color;
+        if (item.step !== undefined) clean.step = item.step;
+        return clean;
+      }),
+      durationMs: safeDuration,
+    };
+    const numDisp = Number(displayId);
+    if (Number.isInteger(numDisp) && numDisp > 0) {
+      cmdPayload.displayId = numDisp;
+    }
+    const sent = sendHelper(cmdPayload);
+    return {
+      ok: true,
+      mode: sent ? 'overlay' : 'ui-fallback',
+      count: list.length,
+      durationMs: safeDuration,
+    };
+  }
+
+  function clearAnnotations() {
+    if (destroyed) return { ok: false, cleared: false };
+    if (platform === 'darwin' && proc && !proc.killed && proc.exitCode === null) {
+      sendHelper({ cmd: 'clearAnnotations' });
+    }
+    return { ok: true, cleared: true };
   }
 
   function refreshTargetStream({ pid = null, windowId = null, bounds = null } = {}) {
@@ -2847,6 +2955,9 @@ export function createPipManager({
     setActiveConversation,
     hasActiveRuns,
     syncConfig,
+    syncCoopConfig,
+    showAnnotations,
+    clearAnnotations,
     refreshTargetStream,
     prewarmBinaryAsync,
     probeNativeScreenCaptureAccess,
@@ -2897,6 +3008,7 @@ export function formatActionLabel(tool, app) {
     browser_set_input_files: '正在上传网页文件',
     browser_download: '正在下载网页文件',
     browser_pointer: '正在移动网页指针',
+    annotate_screen: '正在标注屏幕',
   };
   const verb = map[tool] || `正在执行 ${tool}`;
   return app ? `${verb} · ${app}` : verb;

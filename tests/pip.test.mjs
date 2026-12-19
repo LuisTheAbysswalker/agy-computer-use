@@ -183,8 +183,9 @@ test('createPipManager honors autoPip default, session dismiss suppression, and 
     // Live config sync forwards updated onlyWhenHostActive flag without hiding PiP
     settingsStore.update({ pipOnlyWhenHostActive: false });
     assert.equal(mgr.syncConfig(), true);
-    assert.equal(sent.at(-1).cmd, 'config');
-    assert.equal(sent.at(-1).onlyWhenHostActive, false);
+    const lastCfg1 = [...sent].reverse().find((c) => c.cmd === 'config');
+    assert.ok(lastCfg1);
+    assert.equal(lastCfg1.onlyWhenHostActive, false);
 
     // Native helper streamMode telemetry updates pip status cleanly
     proc.stdout.write(`${JSON.stringify({ event: 'streamMode', mode: 'native-sck', fps: 30, nativeScreenCaptureAccess: true })}\n`);
@@ -2371,8 +2372,9 @@ test('createPipManager normalizes screen/window cursor coordinates, pushes cmd:c
     // Turning off pipVirtualCursor syncs config to Swift, clears status.cursor, and short-circuits cursor updates
     settingsStore.update({ pipVirtualCursor: false });
     assert.equal(mgr.syncConfig(), true);
-    assert.equal(sent.at(-1).cmd, 'config');
-    assert.equal(sent.at(-1).virtualCursor, false);
+    const lastCfg2 = [...sent].reverse().find((c) => c.cmd === 'config');
+    assert.ok(lastCfg2);
+    assert.equal(lastCfg2.virtualCursor, false);
     assert.equal(mgr.getStatus().virtualCursorEnabled, false);
     assert.equal(mgr.getStatus().cursor, null);
 

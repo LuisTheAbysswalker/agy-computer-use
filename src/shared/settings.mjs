@@ -55,6 +55,18 @@ export const DEFAULT_SETTINGS = Object.freeze({
   // Updates (Powertools-style About controls: auto-check ON, idle auto-hot-update OFF by default)
   autoCheckUpdates: true,
   autoInstallUpdates: false,
+  // Human-in-the-Loop Coop, Screen Annotations & Sensitive Action Guardrails (v0.4.0)
+  annotateOnAction: false,
+  doubleEscPause: true,
+  humanOverrideOnMouseMove: true,
+  guardrailsEnabled: true,
+  guardrailsTimeoutSec: 20,
+  guardrailsProtectedApps: Object.freeze([
+    '1Password',
+    'Keychain Access',
+    'System Settings',
+    'Bitwarden',
+  ]),
 });
 
 export function resolvePluginDataDir({ env = process.env, home = homedir() } = {}) {
@@ -134,6 +146,24 @@ function sanitizeToolArray(raw, fallback = []) {
     seen.add(name);
     out.push(name);
     if (out.length >= 100) break;
+  }
+  return out;
+}
+
+function sanitizeProtectedAppsArray(raw, fallback = DEFAULT_SETTINGS.guardrailsProtectedApps) {
+  if (!Array.isArray(raw)) return [...fallback];
+  const seenLower = new Set();
+  const out = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const clean = item.trim();
+    if (!clean || CONTROL_CHAR_RE.test(clean)) continue;
+    const bounded = clean.slice(0, 64);
+    const key = bounded.toLowerCase();
+    if (seenLower.has(key)) continue;
+    seenLower.add(key);
+    out.push(bounded);
+    if (out.length >= 32) break;
   }
   return out;
 }
@@ -288,6 +318,32 @@ export function sanitizeSettings(patch = {}, base = DEFAULT_SETTINGS) {
       typeof input.autoInstallUpdates === 'boolean'
         ? input.autoInstallUpdates
         : Boolean(current.autoInstallUpdates ?? DEFAULT_SETTINGS.autoInstallUpdates),
+    annotateOnAction:
+      typeof input.annotateOnAction === 'boolean'
+        ? input.annotateOnAction
+        : Boolean(current.annotateOnAction ?? DEFAULT_SETTINGS.annotateOnAction),
+    doubleEscPause:
+      typeof input.doubleEscPause === 'boolean'
+        ? input.doubleEscPause
+        : Boolean(current.doubleEscPause ?? DEFAULT_SETTINGS.doubleEscPause),
+    humanOverrideOnMouseMove:
+      typeof input.humanOverrideOnMouseMove === 'boolean'
+        ? input.humanOverrideOnMouseMove
+        : Boolean(current.humanOverrideOnMouseMove ?? DEFAULT_SETTINGS.humanOverrideOnMouseMove),
+    guardrailsEnabled:
+      typeof input.guardrailsEnabled === 'boolean'
+        ? input.guardrailsEnabled
+        : Boolean(current.guardrailsEnabled ?? DEFAULT_SETTINGS.guardrailsEnabled),
+    guardrailsTimeoutSec: clampInt(
+      input.guardrailsTimeoutSec ?? current.guardrailsTimeoutSec,
+      5,
+      60,
+      DEFAULT_SETTINGS.guardrailsTimeoutSec,
+    ),
+    guardrailsProtectedApps:
+      input.guardrailsProtectedApps !== undefined
+        ? sanitizeProtectedAppsArray(input.guardrailsProtectedApps)
+        : sanitizeProtectedAppsArray(current.guardrailsProtectedApps),
   };
 }
 
@@ -341,6 +397,7 @@ export function createSettingsStore({ filePath = resolveSettingsPath() } = {}) {
       ...snap,
       extraTools: [...snap.extraTools],
       disableTools: [...snap.disableTools],
+      guardrailsProtectedApps: [...snap.guardrailsProtectedApps],
     };
   }
 

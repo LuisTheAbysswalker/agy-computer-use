@@ -179,12 +179,47 @@
       targetKey: '',
       reqSeq: 0,
     },
+    coop: {
+      paused: false,
+      reason: '',
+      pausedAt: 0,
+      pendingGuardrail: null,
+    },
+    coopBusy: false,
+    guardrailBusy: false,
+    annotations: {
+      items: [],
+      pid: null,
+      windowId: null,
+      expiresAt: 0,
+    },
+    annotationsBusy: false,
+    takeover: false,
+    takeoverBusy: false,
+    takeoverPausedXray: false,
   };
 
   const el = {
     livePill: document.getElementById('live-pill'),
     livePillText: document.getElementById('live-pill-text'),
     sseDot: document.getElementById('sse-dot'),
+    guardrailCapsule: document.getElementById('guardrail-capsule'),
+    grIcon: document.getElementById('gr-icon'),
+    grSummary: document.getElementById('gr-summary'),
+    grTimer: document.getElementById('gr-timer'),
+    btnGrOnce: document.getElementById('btn-gr-once'),
+    btnGrSession: document.getElementById('btn-gr-session'),
+    btnGrDeny: document.getElementById('btn-gr-deny'),
+    agentPausedBar: document.getElementById('agent-paused-bar'),
+    agentPausedReason: document.getElementById('agent-paused-reason'),
+    agentPausedNote: document.getElementById('agent-paused-note'),
+    btnAgentResume: document.getElementById('btn-agent-resume'),
+    btnAgentAbort: document.getElementById('btn-agent-abort'),
+    btnAgentPauseStandby: document.getElementById('btn-agent-pause-standby'),
+    agentPauseStandbyLabel: document.getElementById('agent-pause-standby-label'),
+    btnAgentPauseInline: document.getElementById('btn-agent-pause-inline'),
+    agentPauseInlineLabel: document.getElementById('agent-pause-inline-label'),
+    btnClearAnnotations: document.getElementById('btn-clear-annotations'),
     statePanel: document.getElementById('state-panel'),
     standbyCard: document.getElementById('standby-card'),
     standbyDot: document.getElementById('standby-dot'),
@@ -197,6 +232,7 @@
     stageHoverBar: document.getElementById('stage-hover-bar'),
     previewCanvas: document.getElementById('preview-canvas'),
     stageCursorLayer: document.getElementById('stage-cursor-layer'),
+    stageAnnotationsLayer: document.getElementById('stage-annotations-layer'),
     stageEmpty: document.getElementById('stage-empty'),
     stageEmptyText: document.getElementById('stage-empty-text'),
     captionApp: document.getElementById('caption-app'),
@@ -252,7 +288,17 @@
     lbViewport: document.getElementById('lb-viewport'),
     lbCanvas: document.getElementById('lb-canvas'),
     lbCursorLayer: document.getElementById('lb-cursor-layer'),
+    lbAnnotationsLayer: document.getElementById('lb-annotations-layer'),
     lbXrayLayer: document.getElementById('lb-xray-layer'),
+    lbTakeoverLayer: document.getElementById('lb-takeover-layer'),
+    lbTakeoverBadge: document.getElementById('lb-takeover-badge'),
+    lbTakeoverRipple: document.getElementById('lb-takeover-ripple'),
+    lbTakeoverToggle: document.getElementById('lb-takeover-toggle'),
+    lbTakeoverIcon: document.getElementById('lb-takeover-icon'),
+    lbTakeoverLabel: document.getElementById('lb-takeover-label'),
+    lbClearAnnotations: document.getElementById('lb-clear-annotations'),
+    lbClearAnnIcon: document.getElementById('lb-clear-ann-icon'),
+    lbClearAnnLabel: document.getElementById('lb-clear-ann-label'),
     lbXrayToggle: document.getElementById('lb-xray-toggle'),
     lbXrayIcon: document.getElementById('lb-xray-icon'),
     lbXrayLabel: document.getElementById('lb-xray-label'),
@@ -282,6 +328,7 @@
     onRender: () => {
       repositionActiveVirtualCursor();
       repositionXrayOverlay();
+      repositionAnnotationsOverlay();
     },
   });
 
@@ -295,6 +342,11 @@
   let lastPaneVisible = true;
   let stateHintTimer = null;
   let recDurationTimer = null;
+  let guardrailTickTimer = null;
+  let annotationsExpiryTimer = null;
+  let takeoverClickTimer = null;
+  let takeoverWheelTimer = null;
+  let pendingTakeoverWheel = null;
   let activityFocusTimer = null;
   let lastSurfacedRecError = '';
   let xrayPointerDown = null;
@@ -815,6 +867,7 @@
     if (targetChanged) {
       state.frameSize = null;
       hideAllVirtualCursors({ resetSeq: true });
+      setTakeoverMode(false, { silent: true, restoreXray: false });
       clearXrayOverlay({ disable: true });
     }
     renderWindowList();
@@ -2196,9 +2249,678 @@
       clearXrayOverlay({ disable: true });
       return;
     }
+    if (state.takeover) {
+      setTakeoverMode(false, { silent: true, restoreXray: false });
+    }
     state.xray.enabled = true;
     syncXrayUI();
     void fetchXrayElements({ force: false });
+  }
+
+  function formatPauseReason(reason) {
+    const raw = String(reason || '').trim().toLowerCase();
+    if (!raw || raw === 'manual' || raw === 'user') return t('coop.paused_reason_manual');
+    if (raw === 'double_esc' || raw === 'doubleesc' || raw === 'esc') {
+      return t('coop.paused_reason_double_esc');
+    }
+    if (raw === 'mouse_override' || raw === 'human_mouse_override' || raw === 'humanmouseoverride' || raw === 'mouse') {
+      return t('coop.paused_reason_mouse_override');
+    }
+    return t('coop.paused_reason_generic');
+  }
+
+  function formatGuardrailSummary(gr) {
+    if (!gr || typeof gr !== 'object') return '';
+    if (typeof gr.summary === 'string' && gr.summary.trim()) return gr.summary.trim();
+    if (typeof gr.description === 'string' && gr.description.trim()) return gr.description.trim();
+    const tool = String(gr.tool || gr.action || 'Action').trim();
+    const app = String(gr.app || gr.appName || '').trim();
+    return app ? `${tool} · ${app}` : tool;
+  }
+
+  function updateGuardrailCountdown() {
+    if (IS_VIEWER) return;
+    const gr = state.coop.pendingGuardrail;
+    if (!gr || !el.grTimer) return;
+    let remainingMs = 0;
+    const expiresAt = Number(gr.expiresAt || gr.deadlineAt || 0);
+    if (expiresAt > 0) {
+      remainingMs = Math.max(0, expiresAt - Date.now());
+    } else if (Number(gr.timeoutMs || 0) > 0 && Number(gr.createdAt || 0) > 0) {
+      remainingMs = Math.max(0, Number(gr.createdAt) + Number(gr.timeoutMs) - Date.now());
+    } else if (Number.isFinite(Number(gr.remainingMs))) {
+      remainingMs = Math.max(0, Number(gr.remainingMs));
+    }
+    const sec = Math.max(0, Math.ceil(remainingMs / 1000));
+    el.grTimer.textContent = t('coop.guardrail.countdown', { sec });
+  }
+
+  function syncGuardrailUI() {
+    if (IS_VIEWER) return;
+    const gr = state.coop.pendingGuardrail;
+    const active = Boolean(gr && gr.id);
+    if (el.grIcon && !el.grIcon.innerHTML) {
+      el.grIcon.innerHTML = getIcon('shield');
+    }
+    if (el.guardrailCapsule) {
+      el.guardrailCapsule.classList.toggle('hidden', !active);
+      el.guardrailCapsule.classList.toggle('over-lightbox', active && state.expanded);
+    }
+    if (active) {
+      if (el.grSummary) el.grSummary.textContent = formatGuardrailSummary(gr);
+      updateGuardrailCountdown();
+      if (!guardrailTickTimer && !unloaded) {
+        guardrailTickTimer = setInterval(updateGuardrailCountdown, 500);
+      }
+    } else if (guardrailTickTimer) {
+      clearInterval(guardrailTickTimer);
+      guardrailTickTimer = null;
+    }
+    const busy = Boolean(state.guardrailBusy);
+    for (const btn of [el.btnGrOnce, el.btnGrSession, el.btnGrDeny]) {
+      if (!btn) continue;
+      btn.disabled = !active || busy;
+      btn.classList.toggle('is-busy', busy);
+    }
+  }
+
+  function syncAgentPauseUI() {
+    if (IS_VIEWER) return;
+    const paused = Boolean(state.coop.paused);
+    const busy = Boolean(state.coopBusy);
+    const labelText = paused ? t('coop.agent_resume') : t('coop.agent_pause');
+    const tipText = paused ? t('coop.agent_resume_tip') : t('coop.agent_pause_tip');
+
+    for (const [btn, lbl] of [
+      [el.btnAgentPauseStandby, el.agentPauseStandbyLabel],
+      [el.btnAgentPauseInline, el.agentPauseInlineLabel],
+    ]) {
+      if (!btn) continue;
+      btn.disabled = busy;
+      btn.classList.toggle('is-agent-paused', paused);
+      btn.classList.toggle('is-busy', busy);
+      btn.setAttribute('aria-pressed', paused ? 'true' : 'false');
+      btn.title = tipText;
+      if (lbl) lbl.textContent = labelText;
+    }
+
+    if (el.agentPausedBar) {
+      el.agentPausedBar.classList.toggle('hidden', !paused);
+    }
+    if (el.agentPausedReason) {
+      el.agentPausedReason.textContent = formatPauseReason(state.coop.reason);
+    }
+    for (const btn of [el.btnAgentResume, el.btnAgentAbort]) {
+      if (!btn) continue;
+      btn.disabled = !paused || busy;
+      btn.classList.toggle('is-busy', busy);
+    }
+  }
+
+  function applyCoopState(raw, { notifyReasonToast = false } = {}) {
+    if (IS_VIEWER || !raw || typeof raw !== 'object') return;
+    const src = raw.coop && typeof raw.coop === 'object' ? raw.coop : raw;
+    const wasPaused = Boolean(state.coop.paused);
+    if (typeof src.paused === 'boolean') {
+      state.coop.paused = src.paused;
+    }
+    if (src.reason !== undefined) {
+      state.coop.reason = String(src.reason || '');
+    }
+    if (src.pausedAt !== undefined) {
+      state.coop.pausedAt = Number(src.pausedAt || 0);
+    }
+    if (src.pendingGuardrail !== undefined) {
+      state.coop.pendingGuardrail = src.pendingGuardrail && src.pendingGuardrail.id ? src.pendingGuardrail : null;
+    }
+    if (src.activeAnnotations !== undefined) {
+      applyAnnotationsState(src.activeAnnotations);
+    }
+    syncAgentPauseUI();
+    syncGuardrailUI();
+
+    if (notifyReasonToast && !wasPaused && state.coop.paused) {
+      const r = String(state.coop.reason || '').toLowerCase();
+      if (r === 'double_esc' || r === 'doubleesc' || r === 'esc') {
+        showToast(t('coop.toast_paused_double_esc'));
+      } else if (r === 'mouse_override' || r === 'human_mouse_override' || r === 'humanmouseoverride') {
+        showToast(t('coop.toast_paused_mouse'));
+      }
+    }
+  }
+
+  function applyGuardrailEvent(raw) {
+    if (IS_VIEWER || !raw || typeof raw !== 'object') return;
+    if (raw.cleared === true || raw.resolved === true || raw.pendingGuardrail === null || raw.pending === null) {
+      state.coop.pendingGuardrail = null;
+    } else if (raw.pendingGuardrail && raw.pendingGuardrail.id) {
+      state.coop.pendingGuardrail = raw.pendingGuardrail;
+    } else if (raw.guardrail && raw.guardrail.id) {
+      state.coop.pendingGuardrail = raw.guardrail;
+    } else if (raw.id) {
+      state.coop.pendingGuardrail = raw;
+    } else {
+      state.coop.pendingGuardrail = null;
+    }
+    syncGuardrailUI();
+  }
+
+  async function resolveGuardrailDecision(decision) {
+    if (IS_VIEWER || state.guardrailBusy) return;
+    const gr = state.coop.pendingGuardrail;
+    if (!gr?.id) return;
+    state.guardrailBusy = true;
+    syncGuardrailUI();
+    try {
+      const res = await apiFetch('/api/guardrail/resolve', {
+        method: 'POST',
+        body: JSON.stringify({ id: gr.id, decision }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.ok === false) {
+        throw new Error(data?.error || `HTTP ${res.status}`);
+      }
+      if (data?.coop) {
+        applyCoopState(data.coop);
+      } else {
+        state.coop.pendingGuardrail = null;
+        syncGuardrailUI();
+      }
+      const msgKey =
+        decision === 'allow_once'
+          ? 'coop.guardrail.toast_allowed_once'
+          : decision === 'allow_session'
+            ? 'coop.guardrail.toast_allowed_session'
+            : 'coop.guardrail.toast_denied';
+      showToast(t(msgKey));
+    } catch (err) {
+      showToast(t('coop.guardrail.toast_fail', { err: err?.message || 'failed' }), { isError: true });
+    } finally {
+      state.guardrailBusy = false;
+      syncGuardrailUI();
+    }
+  }
+
+  async function pauseAgentExecution(reason = 'manual') {
+    if (IS_VIEWER || state.coopBusy) return;
+    state.coopBusy = true;
+    syncAgentPauseUI();
+    try {
+      const res = await apiFetch('/api/agent/pause', {
+        method: 'POST',
+        body: JSON.stringify({ reason }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.ok === false) {
+        throw new Error(data?.error || `HTTP ${res.status}`);
+      }
+      if (data?.coop) {
+        applyCoopState(data.coop);
+      } else {
+        state.coop.paused = true;
+        state.coop.reason = reason;
+        syncAgentPauseUI();
+      }
+      showToast(t('coop.toast_paused'));
+    } catch (err) {
+      showToast(t('coop.toast_pause_fail', { err: err?.message || 'failed' }), { isError: true });
+    } finally {
+      state.coopBusy = false;
+      syncAgentPauseUI();
+    }
+  }
+
+  async function resumeAgentExecution({ abort = false, note = '' } = {}) {
+    if (IS_VIEWER || state.coopBusy) return;
+    state.coopBusy = true;
+    syncAgentPauseUI();
+    try {
+      const payload = abort ? { abort: true } : {};
+      const cleanNote = String(note || '').trim();
+      if (!abort && cleanNote) payload.note = cleanNote;
+      const res = await apiFetch('/api/agent/resume', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.ok === false) {
+        throw new Error(data?.error || `HTTP ${res.status}`);
+      }
+      if (el.agentPausedNote) el.agentPausedNote.value = '';
+      if (data?.coop) {
+        applyCoopState(data.coop);
+      } else {
+        state.coop.paused = false;
+        state.coop.reason = '';
+        syncAgentPauseUI();
+      }
+      showToast(abort ? t('coop.toast_aborted') : t('coop.toast_resumed'));
+    } catch (err) {
+      showToast(t('coop.toast_resume_fail', { err: err?.message || 'failed' }), { isError: true });
+    } finally {
+      state.coopBusy = false;
+      syncAgentPauseUI();
+    }
+  }
+
+  function syncTakeoverUI() {
+    if (IS_VIEWER) return;
+    const hasTarget = Boolean(state.selected?.pid && state.selected?.windowId);
+    if (state.takeover && (!state.expanded || !hasTarget)) {
+      state.takeover = false;
+      state.takeoverPausedXray = false;
+      clearTimeout(takeoverClickTimer);
+      takeoverClickTimer = null;
+      clearTimeout(takeoverWheelTimer);
+      takeoverWheelTimer = null;
+      pendingTakeoverWheel = null;
+    }
+    const active = Boolean(state.takeover && state.expanded && hasTarget);
+    if (el.lbTakeoverToggle) {
+      el.lbTakeoverToggle.disabled = !hasTarget;
+      el.lbTakeoverToggle.classList.toggle('active', active);
+      el.lbTakeoverToggle.classList.toggle('is-disabled', !hasTarget);
+      el.lbTakeoverToggle.classList.toggle('is-busy', Boolean(state.takeoverBusy));
+      el.lbTakeoverToggle.setAttribute('aria-pressed', active ? 'true' : 'false');
+      el.lbTakeoverToggle.setAttribute('aria-disabled', hasTarget ? 'false' : 'true');
+      el.lbTakeoverToggle.title = !hasTarget
+        ? t('coop.takeover.tip_no_target')
+        : active
+          ? t('coop.takeover.tip_active')
+          : t('coop.takeover.tip');
+    }
+    if (el.lbTakeoverIcon && !el.lbTakeoverIcon.innerHTML) {
+      el.lbTakeoverIcon.innerHTML = getIcon('takeover');
+    }
+    if (el.lbTakeoverLabel) {
+      el.lbTakeoverLabel.textContent = active ? t('coop.takeover.active') : t('coop.takeover.toggle');
+    }
+    if (el.lbTakeoverBadge) {
+      el.lbTakeoverBadge.textContent = t('coop.takeover.hint');
+    }
+    if (el.lbTakeoverLayer) {
+      el.lbTakeoverLayer.classList.toggle('hidden', !active);
+      el.lbTakeoverLayer.setAttribute('aria-hidden', active ? 'false' : 'true');
+    }
+  }
+
+  function setTakeoverMode(nextActive, { silent = false, restoreXray = true } = {}) {
+    if (IS_VIEWER) return false;
+    const want = Boolean(nextActive);
+    if (want) {
+      if (!state.expanded) return false;
+      if (!state.selected?.pid || !state.selected?.windowId) {
+        if (!silent) showToast(t('coop.takeover.toast_no_target'), { isError: true });
+        syncTakeoverUI();
+        return false;
+      }
+      if (state.xray.enabled) {
+        state.takeoverPausedXray = true;
+        clearXrayOverlay({ disable: true });
+      }
+      state.takeover = true;
+      syncTakeoverUI();
+      if (!silent) showToast(t('coop.takeover.toast_on'));
+      return true;
+    }
+
+    const wasActive = state.takeover;
+    const shouldRestoreXray = restoreXray && state.takeoverPausedXray && state.expanded;
+    state.takeover = false;
+    state.takeoverPausedXray = false;
+    clearTimeout(takeoverClickTimer);
+    takeoverClickTimer = null;
+    clearTimeout(takeoverWheelTimer);
+    takeoverWheelTimer = null;
+    pendingTakeoverWheel = null;
+    syncTakeoverUI();
+
+    if (shouldRestoreXray) {
+      state.xray.enabled = true;
+      syncXrayUI();
+      void fetchXrayElements({ force: false });
+    }
+    if (wasActive && !silent) {
+      showToast(t('coop.takeover.toast_off'));
+    }
+    return false;
+  }
+
+  function triggerLbTakeoverRipple(vx, vy, { right = false } = {}) {
+    if (!el.lbTakeoverRipple) return;
+    el.lbTakeoverRipple.classList.remove('active', 'right');
+    el.lbTakeoverRipple.style.setProperty('--rx', `${vx}px`);
+    el.lbTakeoverRipple.style.setProperty('--ry', `${vy}px`);
+    if (right) el.lbTakeoverRipple.classList.add('right');
+    void el.lbTakeoverRipple.offsetWidth;
+    el.lbTakeoverRipple.classList.add('active');
+  }
+
+  function mapLightboxClientPoint(clientX, clientY) {
+    if (IS_VIEWER || typeof SHARED?.mapClientPointToTarget !== 'function' || !el.lbViewport) return null;
+    const rect = el.lbViewport.getBoundingClientRect?.();
+    const win = getSelectedWindow();
+    const sourceSize = getVirtualCursorSourceSize();
+    const targetBounds =
+      win?.bounds?.width > 16 && win?.bounds?.height > 16
+        ? win.bounds
+        : state.activeTargetBounds?.width > 16 && state.activeTargetBounds?.height > 16
+          ? state.activeTargetBounds
+          : sourceSize;
+    const tf = typeof viewport.getTransform === 'function' ? viewport.getTransform() : { zoom: 1, panX: 0, panY: 0 };
+    return SHARED.mapClientPointToTarget({
+      clientX,
+      clientY,
+      viewportRect: rect,
+      sourceSize,
+      targetBounds,
+      transform: tf,
+    });
+  }
+
+  async function sendTakeoverInput(inputPayload, ripplePt = null) {
+    if (IS_VIEWER) return false;
+    if (!state.selected?.pid || !state.selected?.windowId) {
+      showToast(t('coop.takeover.toast_no_target'), { isError: true });
+      return false;
+    }
+    if (ripplePt) {
+      triggerLbTakeoverRipple(ripplePt.vx, ripplePt.vy, { right: inputPayload.action === 'right_click' });
+    }
+    state.takeoverBusy = true;
+    syncTakeoverUI();
+    try {
+      const res = await apiFetch('/api/takeover/input', {
+        method: 'POST',
+        body: JSON.stringify({
+          pid: state.selected.pid,
+          windowId: state.selected.windowId,
+          ...inputPayload,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.ok === false) {
+        throw new Error(data?.error || `HTTP ${res.status}`);
+      }
+      state.lastEtag = '';
+      if (!state.paused && (IS_VIEWER || state.previewOpen || state.expanded)) {
+        scheduleNextFrame(35);
+      }
+      return true;
+    } catch (err) {
+      showToast(t('coop.takeover.toast_fail', { err: err?.message || 'failed' }), { isError: true });
+      return false;
+    } finally {
+      state.takeoverBusy = false;
+      syncTakeoverUI();
+    }
+  }
+
+  function normalizeAnnotationItemCoord(val, axisStart, axisSpan, coordSpace, isScreenExplicit) {
+    const n = Number(val);
+    if (!Number.isFinite(n) || !Number.isFinite(axisSpan) || axisSpan <= 0) return null;
+    let rel = n;
+    if (isScreenExplicit || coordSpace === 'screen') {
+      rel = n - axisStart;
+    } else if (coordSpace !== 'window' && axisStart > 0 && n >= axisStart && n <= axisStart + axisSpan && n > axisSpan) {
+      rel = n - axisStart;
+    }
+    return Math.max(0, Math.min(1, rel / axisSpan));
+  }
+
+  function mapAnnotationPoint(item, viewportEl, transform) {
+    const rect = viewportEl?.getBoundingClientRect?.();
+    if (!rect || rect.width < 4 || rect.height < 4) return null;
+    const src = getVirtualCursorSourceSize();
+    const contain = computeContainRect(rect.width, rect.height, src?.width || 0, src?.height || 0);
+    if (contain.width < 2 || contain.height < 2) return null;
+
+    const zoom = Number(transform?.zoom) > 0 ? Number(transform.zoom) : 1;
+    const panX = Number.isFinite(Number(transform?.panX)) ? Number(transform.panX) : 0;
+    const panY = Number.isFinite(Number(transform?.panY)) ? Number(transform.panY) : 0;
+
+    const win = getSelectedWindow();
+    const bounds = win?.bounds || state.activeTargetBounds || src || null;
+    const bx = Number(bounds?.x || 0);
+    const by = Number(bounds?.y || 0);
+    const bw = Number(bounds?.width || src?.width || 0);
+    const bh = Number(bounds?.height || src?.height || 0);
+    const coordSpace = typeof item.coordSpace === 'string' ? item.coordSpace.toLowerCase() : '';
+    const isScreen = item.global === true || coordSpace === 'screen';
+
+    const hasNormNum = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
+    const nx =
+      hasNormNum(item.rx) && Number(item.rx) >= 0 && Number(item.rx) <= 1
+        ? Number(item.rx)
+        : normalizeAnnotationItemCoord(item.x, bx, bw, coordSpace, isScreen);
+    const ny =
+      hasNormNum(item.ry) && Number(item.ry) >= 0 && Number(item.ry) <= 1
+        ? Number(item.ry)
+        : normalizeAnnotationItemCoord(item.y, by, bh, coordSpace, isScreen);
+    if (nx === null || ny === null) return null;
+
+    const toPx = (u, v) => {
+      const rawX = contain.left + u * contain.width;
+      const rawY = contain.top + v * contain.height;
+      return {
+        x: Math.round((rect.width / 2 + (rawX - rect.width / 2) * zoom + panX) * 10) / 10,
+        y: Math.round((rect.height / 2 + (rawY - rect.height / 2) * zoom + panY) * 10) / 10,
+      };
+    };
+
+    const p0 = toPx(nx, ny);
+    let p1 = null;
+    if (hasNormNum(item.rw) && hasNormNum(item.rh)) {
+      p1 = toPx(Math.min(1, nx + Number(item.rw)), Math.min(1, ny + Number(item.rh)));
+    } else if (hasNormNum(item.width) && hasNormNum(item.height) && bw > 0 && bh > 0) {
+      p1 = toPx(Math.min(1, nx + Number(item.width) / bw), Math.min(1, ny + Number(item.height) / bh));
+    }
+
+    let toPt = null;
+    if (hasNormNum(item.toRx) && hasNormNum(item.toRy)) {
+      toPt = toPx(Number(item.toRx), Number(item.toRy));
+    } else if (hasNormNum(item.toX) && hasNormNum(item.toY)) {
+      const tnx = normalizeAnnotationItemCoord(item.toX, bx, bw, coordSpace, isScreen);
+      const tny = normalizeAnnotationItemCoord(item.toY, by, bh, coordSpace, isScreen);
+      if (tnx !== null && tny !== null) toPt = toPx(tnx, tny);
+    }
+
+    return {
+      x: p0.x,
+      y: p0.y,
+      width: p1 ? Math.max(8, p1.x - p0.x) : 0,
+      height: p1 ? Math.max(8, p1.y - p0.y) : 0,
+      toX: toPt ? toPt.x : null,
+      toY: toPt ? toPt.y : null,
+    };
+  }
+
+  function renderAnnotationsIntoLayer(layerEl, viewportEl, transform) {
+    if (!layerEl || !viewportEl) return;
+    const items = Array.isArray(state.annotations.items) ? state.annotations.items : [];
+    layerEl.innerHTML = '';
+    if (items.length === 0) {
+      layerEl.classList.add('hidden');
+      return;
+    }
+    layerEl.classList.remove('hidden');
+
+    let svgEl = null;
+    const ensureSvg = () => {
+      if (svgEl) return svgEl;
+      svgEl =
+        typeof document.createElementNS === 'function'
+          ? document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+          : document.createElement('svg');
+      svgEl.setAttribute?.('class', 'ann-svg');
+      if (svgEl.classList?.add) svgEl.classList.add('ann-svg');
+      layerEl.append(svgEl);
+      return svgEl;
+    };
+
+    for (const item of items.slice(0, 12)) {
+      const pt = mapAnnotationPoint(item, viewportEl, transform);
+      if (!pt) continue;
+      const color = typeof item.color === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(item.color.trim())
+        ? item.color.trim()
+        : '#38bdf8';
+      const type = String(item.type || 'box').toLowerCase();
+
+      if (type === 'box') {
+        const box = document.createElement('div');
+        box.className = 'ann-box';
+        box.style.left = `${pt.x}px`;
+        box.style.top = `${pt.y}px`;
+        box.style.width = `${Math.max(16, pt.width || 48)}px`;
+        box.style.height = `${Math.max(16, pt.height || 32)}px`;
+        box.style.setProperty?.('--ann-color', color);
+        layerEl.append(box);
+      } else if (type === 'dot') {
+        const dot = document.createElement('div');
+        dot.className = 'ann-dot';
+        dot.style.left = `${pt.x}px`;
+        dot.style.top = `${pt.y}px`;
+        dot.style.setProperty?.('--ann-color', color);
+        layerEl.append(dot);
+      } else if (type === 'arrow' && pt.toX !== null && pt.toY !== null) {
+        const svg = ensureSvg();
+        const line =
+          typeof document.createElementNS === 'function'
+            ? document.createElementNS('http://www.w3.org/2000/svg', 'line')
+            : document.createElement('line');
+        line.setAttribute?.('x1', String(pt.x));
+        line.setAttribute?.('y1', String(pt.y));
+        line.setAttribute?.('x2', String(pt.toX));
+        line.setAttribute?.('y2', String(pt.toY));
+        line.setAttribute?.('stroke', color);
+        line.setAttribute?.('stroke-width', '2.5');
+        line.setAttribute?.('stroke-linecap', 'round');
+        svg.append(line);
+      }
+
+      const labelText = [
+        Number.isInteger(Number(item.step)) && Number(item.step) > 0 ? `${item.step}.` : '',
+        typeof item.label === 'string' ? item.label.trim() : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      if (labelText || type === 'label') {
+        const bubble = document.createElement('div');
+        bubble.className = 'ann-bubble';
+        bubble.textContent = labelText || String(item.text || '');
+        bubble.style.left = `${Math.max(6, pt.x)}px`;
+        bubble.style.top = `${Math.max(6, pt.y - 26)}px`;
+        bubble.style.setProperty?.('--ann-color', color);
+        layerEl.append(bubble);
+      }
+    }
+  }
+
+  function syncAnnotationsButtons() {
+    if (IS_VIEWER) return;
+    const count = Array.isArray(state.annotations.items) ? state.annotations.items.length : 0;
+    const hasAnn = count > 0;
+    if (el.lbClearAnnIcon && !el.lbClearAnnIcon.innerHTML) {
+      el.lbClearAnnIcon.innerHTML = getIcon('clearAnnotations');
+    }
+    if (el.lbClearAnnotations) {
+      el.lbClearAnnotations.classList.toggle('hidden', !hasAnn);
+      el.lbClearAnnotations.disabled = state.annotationsBusy;
+      el.lbClearAnnotations.classList.toggle('is-busy', state.annotationsBusy);
+    }
+    if (el.lbClearAnnLabel) {
+      el.lbClearAnnLabel.textContent = hasAnn ? t('coop.annotations.clear') : t('coop.annotations.clear');
+    }
+    if (el.btnClearAnnotations) {
+      el.btnClearAnnotations.classList.toggle('hidden', !hasAnn);
+      el.btnClearAnnotations.disabled = state.annotationsBusy;
+      el.btnClearAnnotations.classList.toggle('is-busy', state.annotationsBusy);
+      el.btnClearAnnotations.textContent = t('coop.annotations.clear');
+    }
+  }
+
+  function repositionAnnotationsOverlay() {
+    if (IS_VIEWER) return;
+    const annMatchesSelected =
+      !state.annotations.pid ||
+      !state.selected?.pid ||
+      (Number(state.annotations.pid) === Number(state.selected.pid) &&
+        (!state.annotations.windowId ||
+          !state.selected.windowId ||
+          Number(state.annotations.windowId) === Number(state.selected.windowId)));
+    if (annMatchesSelected && state.expanded && el.lbAnnotationsLayer && el.lbViewport) {
+      const tf = typeof viewport.getTransform === 'function' ? viewport.getTransform() : { zoom: 1, panX: 0, panY: 0 };
+      renderAnnotationsIntoLayer(el.lbAnnotationsLayer, el.lbViewport, tf);
+    } else if (el.lbAnnotationsLayer) {
+      el.lbAnnotationsLayer.innerHTML = '';
+      el.lbAnnotationsLayer.classList.add('hidden');
+    }
+    if (annMatchesSelected && !state.expanded && state.previewOpen && el.stageAnnotationsLayer && el.stageWrap) {
+      renderAnnotationsIntoLayer(el.stageAnnotationsLayer, el.stageWrap, { zoom: 1, panX: 0, panY: 0 });
+    } else if (el.stageAnnotationsLayer) {
+      el.stageAnnotationsLayer.innerHTML = '';
+      el.stageAnnotationsLayer.classList.add('hidden');
+    }
+  }
+
+  function applyAnnotationsState(raw) {
+    if (IS_VIEWER) return;
+    clearTimeout(annotationsExpiryTimer);
+    annotationsExpiryTimer = null;
+    if (!raw || raw.action === 'clear' || raw.cleared === true) {
+      state.annotations = { items: [], pid: null, windowId: null, expiresAt: 0 };
+      syncAnnotationsButtons();
+      repositionAnnotationsOverlay();
+      return;
+    }
+    const items = Array.isArray(raw)
+      ? raw
+      : Array.isArray(raw.annotations)
+        ? raw.annotations
+        : Array.isArray(raw.items)
+          ? raw.items
+          : [];
+    const expiresAt = Number(raw.expiresAt || 0);
+    state.annotations = {
+      items: items.slice(0, 12),
+      pid: Number(raw.pid || 0) || null,
+      windowId: Number(raw.windowId || 0) || null,
+      expiresAt,
+    };
+    if (state.annotations.items.length > 0 && expiresAt > Date.now() && !unloaded) {
+      const ttl = Math.max(200, Math.min(65_000, expiresAt - Date.now() + 80));
+      annotationsExpiryTimer = setTimeout(() => {
+        annotationsExpiryTimer = null;
+        state.annotations = { items: [], pid: null, windowId: null, expiresAt: 0 };
+        syncAnnotationsButtons();
+        repositionAnnotationsOverlay();
+      }, ttl);
+    }
+    syncAnnotationsButtons();
+    repositionAnnotationsOverlay();
+  }
+
+  async function clearAnnotationsRemote() {
+    if (IS_VIEWER || state.annotationsBusy) return;
+    state.annotationsBusy = true;
+    syncAnnotationsButtons();
+    try {
+      const res = await apiFetch('/api/annotate', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'clear' }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.ok === false) {
+        throw new Error(data?.error || `HTTP ${res.status}`);
+      }
+      applyAnnotationsState(null);
+      showToast(t('coop.annotations.cleared'));
+    } catch (err) {
+      showToast(t('coop.annotations.clear_fail', { err: err?.message || 'failed' }), { isError: true });
+    } finally {
+      state.annotationsBusy = false;
+      syncAnnotationsButtons();
+    }
   }
 
   function openLightbox() {
@@ -2211,6 +2933,9 @@
     viewport.resetZoom();
     syncVirtualCursors();
     syncXrayUI();
+    syncTakeoverUI();
+    syncGuardrailUI();
+    repositionAnnotationsOverlay();
     scheduleNextFrame(10);
   }
 
@@ -2219,10 +2944,13 @@
     state.expanded = false;
     state.lastEtag = '';
     lbCursorOverlay?.hide();
+    setTakeoverMode(false, { silent: true, restoreXray: false });
     clearXrayOverlay({ disable: true });
     el.lightbox.classList.add('hidden');
     viewport.scheduleRender();
     syncVirtualCursors();
+    syncGuardrailUI();
+    repositionAnnotationsOverlay();
     scheduleNextFrame(10);
   }
 
@@ -2399,6 +3127,7 @@
         state.lastEtag = '';
         state.frameSize = null;
         hideAllVirtualCursors({ resetSeq: true });
+        setTakeoverMode(false, { silent: true, restoreXray: false });
         clearXrayOverlay({ disable: true });
         if (IS_VIEWER || state.previewOpen) scheduleNextFrame(10);
       }
@@ -2566,6 +3295,24 @@
       const data = parseSseData(ev);
       if (data?.recording) handleSseRecording(data.recording, { silent: true });
       if (data?.pip) handleSsePip(data.pip);
+      if (!IS_VIEWER && data?.coop && typeof data.coop === 'object') {
+        applyCoopState(data.coop);
+      }
+    });
+    source.addEventListener?.('coop', (ev) => {
+      if (IS_VIEWER || sseSource !== source || unloaded) return;
+      const payload = parseSseData(ev);
+      if (payload) applyCoopState(payload, { notifyReasonToast: true });
+    });
+    source.addEventListener?.('guardrail', (ev) => {
+      if (IS_VIEWER || sseSource !== source || unloaded) return;
+      const payload = parseSseData(ev);
+      if (payload) applyGuardrailEvent(payload);
+    });
+    source.addEventListener?.('annotations', (ev) => {
+      if (IS_VIEWER || sseSource !== source || unloaded) return;
+      const payload = parseSseData(ev);
+      if (payload) applyAnnotationsState(payload);
     });
     source.addEventListener?.('activity', (ev) => {
       if (sseSource !== source || unloaded) return;
@@ -2671,6 +3418,9 @@
       if (data.pip) {
         applyPipState(data.pip);
       }
+      if (!IS_VIEWER && data.coop && typeof data.coop === 'object') {
+        applyCoopState(data.coop);
+      }
 
       if (data.status === 'binary_missing' || data.status === 'permissions_needed') {
         renderOnboardingPanel(data.status);
@@ -2709,6 +3459,7 @@
           state.lastEtag = '';
           state.frameSize = null;
           hideAllVirtualCursors({ resetSeq: true });
+          setTakeoverMode(false, { silent: true, restoreXray: false });
           clearXrayOverlay({ disable: true });
           if (state.previewOpen) scheduleNextFrame(10);
         }
@@ -2717,6 +3468,7 @@
         state.lastEtag = '';
         state.frameSize = null;
         hideAllVirtualCursors({ resetSeq: true });
+        setTakeoverMode(false, { silent: true, restoreXray: false });
         clearXrayOverlay({ disable: true });
       }
 
@@ -2725,6 +3477,10 @@
       renderActivityTimeline();
       renderSessionsPanel();
       syncControlsUI();
+      if (!IS_VIEWER) {
+        syncTakeoverUI();
+        repositionAnnotationsOverlay();
+      }
 
       if (!state.selected) {
         viewport.clearBitmap();
@@ -3167,6 +3923,124 @@
           void fetchXrayElements({ force: true });
         }
       });
+
+      // v0.4.0 Admin-only Guardrail, Agent Pause/Resume, Annotations Clear & Direct Takeover
+      el.btnGrOnce?.addEventListener('click', () => void resolveGuardrailDecision('allow_once'));
+      el.btnGrSession?.addEventListener('click', () => void resolveGuardrailDecision('allow_session'));
+      el.btnGrDeny?.addEventListener('click', () => void resolveGuardrailDecision('deny'));
+
+      const onToggleAgentPause = () => {
+        if (state.coop.paused) {
+          void resumeAgentExecution({ note: el.agentPausedNote?.value || '' });
+        } else {
+          void pauseAgentExecution('manual');
+        }
+      };
+      el.btnAgentPauseStandby?.addEventListener('click', onToggleAgentPause);
+      el.btnAgentPauseInline?.addEventListener('click', onToggleAgentPause);
+      el.btnAgentResume?.addEventListener('click', () => {
+        void resumeAgentExecution({ note: el.agentPausedNote?.value || '' });
+      });
+      el.btnAgentAbort?.addEventListener('click', () => {
+        void resumeAgentExecution({ abort: true });
+      });
+      el.agentPausedNote?.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          void resumeAgentExecution({ note: el.agentPausedNote?.value || '' });
+        } else if (ev.key === 'Escape') {
+          ev.preventDefault();
+          el.agentPausedNote?.blur?.();
+        }
+      });
+
+      el.btnClearAnnotations?.addEventListener('click', () => void clearAnnotationsRemote());
+      el.lbClearAnnotations?.addEventListener('click', () => void clearAnnotationsRemote());
+
+      el.lbTakeoverToggle?.addEventListener('click', () => {
+        setTakeoverMode(!state.takeover);
+      });
+
+      if (el.lbTakeoverLayer) {
+        el.lbTakeoverLayer.addEventListener('pointerdown', (ev) => {
+          if (!state.takeover || !state.expanded) return;
+          ev.stopPropagation();
+        });
+        el.lbTakeoverLayer.addEventListener('click', (ev) => {
+          if (!state.takeover || !state.expanded) return;
+          ev.stopPropagation();
+          if (ev.button !== undefined && ev.button !== 0) return;
+          const pt = mapLightboxClientPoint(ev.clientX, ev.clientY);
+          if (!pt) return;
+          if (Number(ev.detail || 1) >= 2) {
+            clearTimeout(takeoverClickTimer);
+            takeoverClickTimer = null;
+            return;
+          }
+          clearTimeout(takeoverClickTimer);
+          takeoverClickTimer = setTimeout(() => {
+            takeoverClickTimer = null;
+            void sendTakeoverInput({ action: 'click', nx: pt.nx, ny: pt.ny }, pt);
+          }, 180);
+        });
+        el.lbTakeoverLayer.addEventListener('dblclick', (ev) => {
+          if (!state.takeover || !state.expanded) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          clearTimeout(takeoverClickTimer);
+          takeoverClickTimer = null;
+          const pt = mapLightboxClientPoint(ev.clientX, ev.clientY);
+          if (pt) {
+            void sendTakeoverInput({ action: 'double_click', nx: pt.nx, ny: pt.ny }, pt);
+          }
+        });
+        el.lbTakeoverLayer.addEventListener('contextmenu', (ev) => {
+          if (!state.takeover || !state.expanded) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          const pt = mapLightboxClientPoint(ev.clientX, ev.clientY);
+          if (pt) {
+            void sendTakeoverInput({ action: 'right_click', nx: pt.nx, ny: pt.ny }, pt);
+          }
+        });
+        el.lbTakeoverLayer.addEventListener(
+          'wheel',
+          (ev) => {
+            if (!state.takeover || !state.expanded) return;
+            ev.preventDefault();
+            ev.stopPropagation();
+            const pt = mapLightboxClientPoint(ev.clientX, ev.clientY);
+            if (!pt) return;
+            const dx = Math.round(Number(ev.deltaX || 0));
+            const dy = Math.round(Number(ev.deltaY || 0));
+            if (!pendingTakeoverWheel) {
+              pendingTakeoverWheel = { nx: pt.nx, ny: pt.ny, dx, dy };
+            } else {
+              pendingTakeoverWheel.nx = pt.nx;
+              pendingTakeoverWheel.ny = pt.ny;
+              pendingTakeoverWheel.dx += dx;
+              pendingTakeoverWheel.dy += dy;
+            }
+            if (!takeoverWheelTimer) {
+              takeoverWheelTimer = setTimeout(() => {
+                takeoverWheelTimer = null;
+                const batch = pendingTakeoverWheel;
+                pendingTakeoverWheel = null;
+                if (batch && (batch.dx !== 0 || batch.dy !== 0)) {
+                  void sendTakeoverInput({
+                    action: 'scroll',
+                    nx: batch.nx,
+                    ny: batch.ny,
+                    dx: batch.dx,
+                    dy: batch.dy,
+                  });
+                }
+              }, 70);
+            }
+          },
+          { passive: false },
+        );
+      }
     }
 
     el.btnCollapsePreview?.addEventListener('click', (ev) => {
@@ -3526,8 +4400,21 @@
       const tag = document.activeElement?.tagName;
       if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
       if (ev.key === 'Escape' && state.expanded && !IS_VIEWER) {
+        if (state.takeover) {
+          ev.preventDefault?.();
+          setTakeoverMode(false);
+          return;
+        }
         closeLightbox();
         return;
+      }
+      if (!IS_VIEWER && state.expanded && state.takeover && typeof SHARED?.mapKeyboardEventToTakeover === 'function') {
+        const mapped = SHARED.mapKeyboardEventToTakeover(ev);
+        if (mapped) {
+          ev.preventDefault?.();
+          void sendTakeoverInput(mapped);
+          return;
+        }
       }
       if (!state.expanded && !IS_VIEWER) return;
       if (ev.key === ' ') {
@@ -3622,6 +4509,15 @@
       stopFrameLoop();
       closeEventSource();
       stopRecDurationTimer();
+      clearInterval(guardrailTickTimer);
+      guardrailTickTimer = null;
+      clearTimeout(annotationsExpiryTimer);
+      annotationsExpiryTimer = null;
+      clearTimeout(takeoverClickTimer);
+      takeoverClickTimer = null;
+      clearTimeout(takeoverWheelTimer);
+      takeoverWheelTimer = null;
+      pendingTakeoverWheel = null;
       clearXrayOverlay({ disable: true });
       clearTimeout(pollTimer);
       pollTimer = null;
@@ -3728,12 +4624,24 @@
 
   // Boot
   I18N?.applyDom();
+  if (!IS_VIEWER) {
+    syncAgentPauseUI();
+    syncGuardrailUI();
+    syncTakeoverUI();
+    syncAnnotationsButtons();
+  }
   I18N?.onChange(() => {
     renderWindowOptions();
     renderWindowList();
     renderActivityTimeline();
     renderSessionsPanel();
     syncControlsUI();
+    if (!IS_VIEWER) {
+      syncAgentPauseUI();
+      syncGuardrailUI();
+      syncTakeoverUI();
+      syncAnnotationsButtons();
+    }
     if (state.xray.enabled && state.expanded) renderXrayBoxes();
   });
   wireEvents();

@@ -783,3 +783,108 @@ export function notifySidecarActivity(
     // Never block or throw inside MCP hot path.
   }
 }
+
+/**
+ * Synchronous-style (awaited) preflight check against local Sidecar `/api/agent/preflight`.
+ * Returns `{ reachable: false, code: 'SIDECAR_UNAVAILABLE', error }` if Sidecar is offline or errors,
+ * or `{ reachable: true, ...responseJson }` when Sidecar answered cleanly.
+ */
+export async function preflightSidecarAction(
+  payload,
+  { filePath = resolveRuntimeFilePath(), fetchFn = globalThis.fetch, timeoutMs = 185_000, signal = null } = {},
+) {
+  if (typeof fetchFn !== 'function') {
+    return { reachable: false, code: 'SIDECAR_UNAVAILABLE', error: 'Fetch implementation unavailable' };
+  }
+  if (signal?.aborted) {
+    return { reachable: false, aborted: true, code: 'CANCELLED', error: 'Preflight aborted by caller' };
+  }
+  const endpoint = readRuntimeEndpoint(filePath);
+  if (!endpoint) {
+    return { reachable: false, code: 'SIDECAR_UNAVAILABLE', error: 'Sidecar runtime endpoint not found' };
+  }
+  const safeTimeout =
+    Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0 ? Number(timeoutMs) : 185_000;
+  const timeoutSignal = AbortSignal.timeout(safeTimeout);
+  const combinedSignal =
+    signal && typeof AbortSignal.any === 'function'
+      ? AbortSignal.any([signal, timeoutSignal])
+      : signal || timeoutSignal;
+  try {
+    const res = await fetchFn(`${endpoint.origin}/api/agent/preflight`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Sidecar-Token': endpoint.token,
+      },
+      body: JSON.stringify(payload || {}),
+      signal: combinedSignal,
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data || typeof data !== 'object') {
+      return {
+        reachable: false,
+        code: 'SIDECAR_UNAVAILABLE',
+        error: data?.error || `Sidecar preflight returned HTTP ${res.status}`,
+      };
+    }
+    return { reachable: true, ...data };
+  } catch (err) {
+    if (signal?.aborted) {
+      return { reachable: false, aborted: true, code: 'CANCELLED', error: 'Preflight aborted by caller' };
+    }
+    return {
+      reachable: false,
+      code: 'SIDECAR_UNAVAILABLE',
+      error: err?.message || 'Sidecar preflight request failed',
+    };
+  }
+}
+
+/**
+ * Forward local synthetic `annotate_screen` MCP calls directly to Sidecar `POST /api/annotate`.
+ */
+export async function annotateSidecarScreen(
+  payload,
+  { filePath = resolveRuntimeFilePath(), fetchFn = globalThis.fetch, timeoutMs = 5_000 } = {},
+) {
+  if (typeof fetchFn !== 'function') {
+    return { ok: false, code: 'SIDECAR_UNAVAILABLE', error: 'Fetch implementation unavailable' };
+  }
+  const endpoint = readRuntimeEndpoint(filePath);
+  if (!endpoint) {
+    return {
+      ok: false,
+      code: 'SIDECAR_UNAVAILABLE',
+      error: 'AGY Computer Use Sidecar is not running; cannot draw screen annotations.',
+    };
+  }
+  const safeTimeout =
+    Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0 ? Number(timeoutMs) : 5_000;
+  try {
+    const res = await fetchFn(`${endpoint.origin}/api/annotate`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Sidecar-Token': endpoint.token,
+      },
+      body: JSON.stringify(payload || {}),
+      signal: AbortSignal.timeout(safeTimeout),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data || typeof data !== 'object') {
+      return {
+        ok: false,
+        code: data?.code || 'ANNOTATE_FAILED',
+        error: data?.error || `Sidecar /api/annotate returned HTTP ${res.status}`,
+      };
+    }
+    return data;
+  } catch (err) {
+    return {
+      ok: false,
+      code: 'SIDECAR_UNAVAILABLE',
+      error: err?.message || 'Sidecar /api/annotate request failed',
+    };
+  }
+}

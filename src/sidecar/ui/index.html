@@ -40,6 +40,44 @@
       </header>
 
       <main class="main">
+        <!-- Admin-only Sensitive Action Guardrail 1-row confirmation capsule -->
+        <section id="guardrail-capsule" class="guardrail-capsule hidden" role="alertdialog" aria-live="assertive">
+          <span id="gr-icon" class="gr-icon" aria-hidden="true"></span>
+          <span id="gr-summary" class="gr-summary"></span>
+          <span id="gr-timer" class="gr-timer">20s</span>
+          <div class="gr-actions">
+            <button type="button" id="btn-gr-once" class="gr-btn gr-btn-allow" data-i18n="coop.guardrail.allow_once">允许一次</button>
+            <button type="button" id="btn-gr-session" class="gr-btn gr-btn-session" data-i18n="coop.guardrail.allow_session">本会话放行</button>
+            <button type="button" id="btn-gr-deny" class="gr-btn gr-btn-deny" data-i18n="coop.guardrail.deny">拦截</button>
+          </div>
+        </section>
+
+        <!-- Admin-only Agent Paused floating bar (strictly separate from preview refresh pause) -->
+        <section id="agent-paused-bar" class="agent-paused-bar hidden" role="region" aria-live="polite">
+          <div class="agent-paused-head">
+            <span class="agent-paused-dot" aria-hidden="true"></span>
+            <span class="agent-paused-badge" data-i18n="coop.agent_paused_badge">Agent 已暂停</span>
+            <span id="agent-paused-reason" class="agent-paused-reason" data-i18n="coop.paused_reason_manual">手动暂停</span>
+          </div>
+          <div class="agent-paused-row">
+            <input
+              type="text"
+              id="agent-paused-note"
+              class="agent-paused-note"
+              maxlength="240"
+              data-i18n-placeholder="coop.paused_note_placeholder"
+              placeholder="可选：输入简短纠偏备注后点继续…"
+              aria-label="Steering note"
+            />
+            <button type="button" id="btn-agent-resume" class="console-btn console-btn-sm console-btn-resume" data-i18n="coop.btn_resume">
+              继续
+            </button>
+            <button type="button" id="btn-agent-abort" class="console-btn console-btn-sm console-btn-danger" data-i18n="coop.btn_abort">
+              中止任务
+            </button>
+          </div>
+        </section>
+
         <!-- State: Onboarding / Error -->
         <section id="state-panel" class="state-card hidden" aria-live="polite"></section>
 
@@ -61,6 +99,9 @@
             <button type="button" id="btn-vdisp" class="console-btn">
               <span id="vdisp-btn-label" data-i18n="aux.vdisp_add">＋ 虚拟屏</span>
             </button>
+            <button type="button" id="btn-agent-pause-standby" class="console-btn console-btn-agent" data-i18n-title="coop.agent_pause_tip" aria-pressed="false">
+              <span id="agent-pause-standby-label" data-i18n="coop.agent_pause">暂停 Agent</span>
+            </button>
             <button type="button" id="btn-revoke" class="console-btn console-btn-danger" data-i18n="aux.stop">
               急停
             </button>
@@ -72,6 +113,7 @@
           <div id="stage-wrap" class="stage-wrap" tabindex="0" role="button" data-i18n-aria="aux.stage_expand_aria" aria-label="点击放大实时画面">
             <canvas id="preview-canvas" class="preview-canvas"></canvas>
             <div id="stage-cursor-layer" class="vcursor-layer" aria-hidden="true"></div>
+            <div id="stage-annotations-layer" class="annotations-layer hidden" aria-hidden="true"></div>
             <div id="stage-empty" class="stage-empty">
               <div class="shimmer-ring"></div>
               <p id="stage-empty-text" data-i18n="aux.stage_waiting">等待可监控的后台窗口…</p>
@@ -128,6 +170,12 @@
             </button>
             <button type="button" id="btn-autofollow" class="console-btn console-btn-sm active" data-i18n="aux.follow_agent">
               自动跟随
+            </button>
+            <button type="button" id="btn-agent-pause-inline" class="console-btn console-btn-sm console-btn-agent" data-i18n-title="coop.agent_pause_tip" aria-pressed="false">
+              <span id="agent-pause-inline-label" data-i18n="coop.agent_pause">暂停 Agent</span>
+            </button>
+            <button type="button" id="btn-clear-annotations" class="console-btn console-btn-sm hidden" data-i18n="coop.annotations.clear">
+              清除标注
             </button>
             <button type="button" id="btn-revoke-inline" class="console-btn console-btn-sm console-btn-danger" data-i18n="aux.stop">
               急停
@@ -217,6 +265,14 @@
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3.5v9M3.5 8h9"/></svg>
           </button>
           <button id="lb-zoom-reset" class="glass-btn" data-i18n="common.reset">重置</button>
+          <button id="lb-takeover-toggle" class="glass-btn glass-btn-takeover" type="button" aria-pressed="false" data-i18n-title="coop.takeover.tip" title="接管操控">
+            <span id="lb-takeover-icon" class="svg-glyph" aria-hidden="true"></span>
+            <span id="lb-takeover-label" data-i18n="coop.takeover.toggle">接管操控</span>
+          </button>
+          <button id="lb-clear-annotations" class="glass-btn glass-btn-ann hidden" type="button" data-i18n-title="coop.annotations.clear" title="清除标注">
+            <span id="lb-clear-ann-icon" class="svg-glyph" aria-hidden="true"></span>
+            <span id="lb-clear-ann-label" data-i18n="coop.annotations.clear">清除标注</span>
+          </button>
           <button id="lb-xray-toggle" class="glass-btn glass-btn-xray" type="button" aria-pressed="false" data-i18n-title="aux.xray.toggle" title="X-Ray">
             <span id="lb-xray-icon" class="svg-glyph" aria-hidden="true">
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="4.5"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2"/></svg>
@@ -240,7 +296,12 @@
       <div id="lb-viewport" class="lb-viewport">
         <canvas id="lb-canvas" class="lb-canvas"></canvas>
         <div id="lb-cursor-layer" class="vcursor-layer" aria-hidden="true"></div>
+        <div id="lb-annotations-layer" class="annotations-layer hidden" aria-hidden="true"></div>
         <div id="lb-xray-layer" class="xray-layer hidden" aria-hidden="true"></div>
+        <div id="lb-takeover-layer" class="takeover-layer hidden" aria-hidden="true">
+          <div id="lb-takeover-badge" class="takeover-badge" data-i18n="coop.takeover.hint">接管操控中 · 点击/右键/滚轮/键入直达目标窗 · Esc 退出</div>
+          <div id="lb-takeover-ripple" class="takeover-ripple" aria-hidden="true"></div>
+        </div>
       </div>
       <div class="lightbox-foot">
         <span data-i18n="aux.lb_foot">滚轮缩放 · 按住拖拽平移 · 双击重置 · Esc 退出</span>

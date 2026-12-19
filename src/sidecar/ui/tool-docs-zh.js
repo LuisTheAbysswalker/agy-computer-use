@@ -22,6 +22,11 @@
       description:
         '在有界超时时间内对单个目标窗口验证一组结构化断言（expect，例如文本出现、控件属性变化或状态稳定），支持配置 stable_samples 连续稳定采样次数，确保在动画或异步渲染完成后才确认操作真正生效，避免仅凭点击成功就误判结果。',
     },
+    annotate_screen: {
+      summary: '在桌面或目标窗口绘制穿透式高亮框、箭头、脉冲圆点与步骤气泡（只指路不代点）。',
+      description:
+        '由 AGY Sidecar 提供的本地合成人机协同工具：在 macOS 原生鼠标穿透透明覆盖层（或跨平台预览叠层）上展示高亮矩形框、指向箭头、脉冲圆点与圆角文字步骤气泡，支持自动淡出与按 Esc 一键清场，非常适合「指给我看 / 告诉我点哪里」的教学引导场景。',
+    },
     launch_app: {
       summary: '纯后台静默启动指定桌面应用（绝不抢占当前键鼠焦点），并直接返回其窗口列表。',
       description:
@@ -385,6 +390,8 @@
     additional_arguments: '启动应用时追加在 --args 之后的额外命令行参数。',
     webkit_inspector_port: '为 Tauri / WebKit 应用开启 WebKit 调试器监听端口。',
     display_id: '目标虚拟显示器的 ID（创建后由 agent_display 返回）。',
+    annotations: '要绘制的屏幕标注列表（最多 12 条，每条支持 type: box/arrow/dot/label、坐标与文字标签）。',
+    duration_ms: '标注自动淡出时间（毫秒，默认 8000，范围 1000..60000）。',
     width: '宽度（像素/逻辑点）。',
     height: '高度（像素/逻辑点）。',
     expect: '期望验证的断言条件列表（如某文本出现、控件启用或属性值匹配）。',

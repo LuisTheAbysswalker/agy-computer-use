@@ -356,6 +356,7 @@ test('#9 MCP proxy emits isError, errorCode, and durationMs on tool errors and R
     outStream: clientOut,
     errStream: clientErr,
     onToolActivity: (ev) => activities.push(ev),
+    onPreflight: async () => ({ allow: true }),
     spawnFn: () =>
       createFakeProcess((msg, proc) => {
         if (msg.method === 'initialize') {
