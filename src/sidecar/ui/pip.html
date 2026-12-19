@@ -38,36 +38,82 @@
         <div id="pip-takeover-ripple" class="pip-takeover-ripple" aria-hidden="true"></div>
       </div>
 
-      <!-- Sensitive action guardrail 1-row confirmation capsule (Admin PiP only) -->
-      <div id="pip-guardrail-capsule" class="pip-guardrail-capsule hidden" role="alertdialog" aria-live="assertive">
-        <span id="pip-gr-icon" class="pip-gr-icon" aria-hidden="true"></span>
-        <span id="pip-gr-summary" class="pip-gr-summary"></span>
-        <span id="pip-gr-timer" class="pip-gr-timer">20s</span>
-        <div class="pip-gr-actions">
-          <button type="button" id="pip-gr-once" class="pip-gr-btn pip-gr-allow" data-i18n="coop.guardrail.allow_once">允许一次</button>
-          <button type="button" id="pip-gr-session" class="pip-gr-btn pip-gr-session" data-i18n="coop.guardrail.allow_session">本会话放行</button>
-          <button type="button" id="pip-gr-deny" class="pip-gr-btn pip-gr-deny" data-i18n="coop.guardrail.deny">拦截</button>
+      <!-- Top coop capsules stack (Admin PiP only: Guardrail, Guided Step, Watchdog) -->
+      <div class="pip-top-capsules">
+        <!-- Sensitive action guardrail 1-row confirmation capsule (Admin PiP only) -->
+        <div id="pip-guardrail-capsule" class="pip-guardrail-capsule hidden" role="alertdialog" aria-live="assertive">
+          <span id="pip-gr-icon" class="pip-gr-icon" aria-hidden="true"></span>
+          <span id="pip-gr-summary" class="pip-gr-summary"></span>
+          <span id="pip-gr-timer" class="pip-gr-timer">20s</span>
+          <div class="pip-gr-actions">
+            <button type="button" id="pip-gr-once" class="pip-gr-btn pip-gr-allow" data-i18n="coop.guardrail.allow_once">允许一次</button>
+            <button type="button" id="pip-gr-session" class="pip-gr-btn pip-gr-session" data-i18n="coop.guardrail.allow_session">本会话放行</button>
+            <button type="button" id="pip-gr-deny" class="pip-gr-btn pip-gr-deny" data-i18n="coop.guardrail.deny">拦截</button>
+          </div>
+        </div>
+
+        <!-- Step-by-step guided coaching 1-row capsule -->
+        <div id="pip-guided-capsule" class="pip-guided-capsule hidden" role="region" aria-live="polite">
+          <span id="pip-guided-icon" class="pip-guided-icon" aria-hidden="true"></span>
+          <span id="pip-guided-step" class="pip-guided-step">Step 1/1</span>
+          <span id="pip-guided-text" class="pip-guided-text"></span>
+          <div class="pip-gr-actions">
+            <button type="button" id="pip-guided-next" class="pip-gr-btn pip-guided-next" data-i18n="coop.step.next">下一步</button>
+            <button type="button" id="pip-guided-skip" class="pip-gr-btn pip-guided-skip" data-i18n="coop.step.skip">跳过</button>
+            <button type="button" id="pip-guided-cancel" class="pip-gr-btn pip-gr-deny" data-i18n="coop.step.cancel">取消</button>
+          </div>
+        </div>
+
+        <!-- Background watchdog 1-row alert capsule -->
+        <div id="pip-watchdog-capsule" class="pip-watchdog-capsule hidden" role="alertdialog" aria-live="polite">
+          <span id="pip-wd-icon" class="pip-wd-icon" aria-hidden="true"></span>
+          <span id="pip-wd-summary" class="pip-wd-summary"></span>
+          <div class="pip-gr-actions">
+            <button type="button" id="pip-wd-takeover" class="pip-gr-btn pip-wd-takeover" data-i18n="coop.watchdog.takeover">一键接管</button>
+            <button type="button" id="pip-wd-pause" class="pip-gr-btn pip-wd-pause" data-i18n="coop.watchdog.pause">暂停</button>
+            <button type="button" id="pip-wd-dismiss" class="pip-gr-btn pip-wd-dismiss" data-i18n="coop.watchdog.dismiss">忽略</button>
+          </div>
         </div>
       </div>
 
-      <!-- Agent paused floating bar (distinct from preview frame pause) -->
-      <div id="pip-paused-bar" class="pip-paused-bar hidden" role="region" aria-live="polite">
-        <div class="pip-paused-top">
-          <span class="pip-paused-dot" aria-hidden="true"></span>
-          <span id="pip-paused-reason" class="pip-paused-reason" data-i18n="coop.paused_reason_manual">手动暂停</span>
+      <!-- Bottom coop bars stack (Agent paused bar + Takeover hand-back bar) -->
+      <div class="pip-bottom-bars">
+        <!-- Agent paused floating bar (distinct from preview frame pause) -->
+        <div id="pip-paused-bar" class="pip-paused-bar hidden" role="region" aria-live="polite">
+          <div class="pip-paused-top">
+            <span class="pip-paused-dot" aria-hidden="true"></span>
+            <span id="pip-paused-reason" class="pip-paused-reason" data-i18n="coop.paused_reason_manual">手动暂停</span>
+          </div>
+          <div class="pip-paused-controls">
+            <input
+              type="text"
+              id="pip-paused-note"
+              class="pip-paused-note hidden"
+              maxlength="240"
+              data-i18n-placeholder="coop.paused_note_placeholder"
+              placeholder="可选：输入简短纠偏备注后点继续…"
+              aria-label="Steering note"
+            />
+            <button type="button" id="pip-paused-resume" class="pip-paused-btn pip-paused-resume" data-i18n="coop.btn_resume">继续</button>
+            <button type="button" id="pip-paused-abort" class="pip-paused-btn pip-paused-abort" data-i18n="coop.btn_abort">中止任务</button>
+          </div>
         </div>
-        <div class="pip-paused-controls">
+
+        <!-- Takeover Hand-Back 1-line bar -->
+        <div id="pip-handback-bar" class="pip-handback-bar hidden" role="region" aria-live="polite">
           <input
             type="text"
-            id="pip-paused-note"
-            class="pip-paused-note"
+            id="pip-handback-note"
+            class="pip-paused-note pip-handback-note hidden"
             maxlength="240"
-            data-i18n-placeholder="coop.paused_note_placeholder"
-            placeholder="可选：输入简短纠偏备注后点继续…"
-            aria-label="Steering note"
+            data-i18n-placeholder="coop.handback.note_placeholder"
+            placeholder="可选：告诉 Agent 你刚完成了什么…"
+            aria-label="Hand-back note"
           />
-          <button type="button" id="pip-paused-resume" class="pip-paused-btn pip-paused-resume" data-i18n="coop.btn_resume">继续</button>
-          <button type="button" id="pip-paused-abort" class="pip-paused-btn pip-paused-abort" data-i18n="coop.btn_abort">中止任务</button>
+          <button type="button" id="pip-handback-btn" class="pip-paused-btn pip-handback-btn">
+            <span id="pip-handback-icon" class="pip-handback-icon" aria-hidden="true"></span>
+            <span id="pip-handback-label" data-i18n="coop.handback.btn">交还 Agent</span>
+          </button>
         </div>
       </div>
 

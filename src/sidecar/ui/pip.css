@@ -1006,12 +1006,20 @@ html:not(.native-host) .pip-resize-grip:hover,
   animation: agentRipple 0.42s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
-.pip-guardrail-capsule {
+.pip-top-capsules {
   position: absolute;
   top: 8px;
   left: 8px;
   right: 8px;
   z-index: 38;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  pointer-events: none;
+}
+
+.pip-guardrail-capsule {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 5px;
@@ -1128,12 +1136,20 @@ html:not(.native-host) .pip-gr-btn.pip-gr-deny:hover:not(:disabled),
   color: #ffffff;
 }
 
-.pip-paused-bar {
+.pip-bottom-bars {
   position: absolute;
   left: 8px;
   right: 8px;
   bottom: 44px;
   z-index: 34;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  pointer-events: none;
+}
+
+.pip-paused-bar {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 5px;
@@ -1202,6 +1218,21 @@ html:not(.native-host) .pip-gr-btn.pip-gr-deny:hover:not(:disabled),
   border-color: rgba(251, 191, 36, 0.72);
 }
 
+.pip-shell:not(.expanded) .pip-paused-note,
+.pip-shell:not(.expanded) .pip-handback-note,
+.pip-paused-note.hidden,
+.pip-handback-note.hidden {
+  display: none;
+}
+
+.pip-shell:not(.expanded) .pip-paused-controls {
+  justify-content: flex-end;
+}
+
+.pip-shell:not(.expanded) .pip-handback-bar {
+  justify-content: center;
+}
+
 .pip-paused-btn {
   appearance: none;
   -webkit-appearance: none;
@@ -1235,4 +1266,182 @@ html:not(.native-host) .pip-gr-btn.pip-gr-deny:hover:not(:disabled),
   border-color: rgba(248, 113, 113, 0.56);
   background: rgba(239, 68, 68, 0.24);
   color: #fecaca;
+}
+
+/* v0.5.0 PiP Guided Step Capsule, Watchdog Alert Capsule, Drag Preview & Hand-Back Bar */
+.pip-guided-capsule,
+.pip-watchdog-capsule {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 3px 6px;
+  border-radius: 999px;
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.54);
+  font-size: 10.5px;
+  pointer-events: auto;
+}
+
+.pip-guided-capsule {
+  background: rgba(11, 20, 34, 0.94);
+  border: 1px solid rgba(56, 189, 248, 0.62);
+  color: #e0f2fe;
+}
+
+.pip-watchdog-capsule {
+  background: rgba(28, 20, 10, 0.94);
+  border: 1px solid rgba(251, 191, 36, 0.62);
+  color: #fef3c7;
+}
+
+.pip-guided-capsule.hidden,
+.pip-watchdog-capsule.hidden,
+.pip-handback-bar.hidden {
+  display: none;
+}
+
+.pip-guided-icon,
+.pip-wd-icon {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.pip-guided-icon {
+  color: #38bdf8;
+}
+
+.pip-wd-icon {
+  color: #fbbf24;
+}
+
+.pip-guided-icon svg,
+.pip-wd-icon svg {
+  width: 12px;
+  height: 12px;
+}
+
+.pip-guided-step {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 9.5px;
+  font-weight: 650;
+  color: #7dd3fc;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.18);
+  border: 1px solid rgba(56, 189, 248, 0.36);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.pip-guided-text,
+.pip-wd-summary {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 550;
+}
+
+.pip-gr-btn.pip-guided-next {
+  border-color: rgba(52, 211, 153, 0.56);
+  background: rgba(16, 185, 129, 0.24);
+  color: #a7f3d0;
+}
+
+.pip-gr-btn.pip-guided-skip {
+  border-color: rgba(56, 189, 248, 0.52);
+  background: rgba(56, 189, 248, 0.2);
+  color: #bae6fd;
+}
+
+.pip-gr-btn.pip-wd-takeover {
+  border-color: rgba(56, 189, 248, 0.62);
+  background: rgba(56, 189, 248, 0.28);
+  color: #e0f2fe;
+}
+
+.pip-gr-btn.pip-wd-pause {
+  border-color: rgba(251, 191, 36, 0.56);
+  background: rgba(251, 191, 36, 0.22);
+  color: #fde68a;
+}
+
+.pip-gr-btn.pip-wd-dismiss {
+  border-color: rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.08);
+  color: #cbd5e1;
+}
+
+.pip-handback-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 7px;
+  border-radius: 10px;
+  background: rgba(11, 20, 34, 0.92);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(56, 189, 248, 0.52);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.48);
+  pointer-events: auto;
+}
+
+.pip-handback-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-color: rgba(56, 189, 248, 0.6);
+  background: rgba(56, 189, 248, 0.26);
+  color: #e0f2fe;
+}
+
+.pip-handback-icon {
+  display: inline-flex;
+  align-items: center;
+}
+
+.pip-handback-icon svg {
+  width: 11px;
+  height: 11px;
+}
+
+.takeover-drag-preview {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 15;
+  overflow: visible;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.1s ease;
+}
+
+.takeover-drag-preview.visible {
+  opacity: 1;
+}
+
+.takeover-drag-line {
+  stroke: rgba(56, 189, 248, 0.92);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-dasharray: 5 4;
+  filter: drop-shadow(0 0 4px rgba(56, 189, 248, 0.65));
+}
+
+.takeover-drag-dot {
+  fill: rgba(56, 189, 248, 0.95);
+  stroke: rgba(15, 23, 42, 0.9);
+  stroke-width: 1.25;
+}
+
+.takeover-drag-dot-end {
+  fill: #e0f2fe;
 }

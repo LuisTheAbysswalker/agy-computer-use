@@ -22,13 +22,14 @@ import {
   parseElementsFromTreeMarkdown,
   preflightSidecarAction,
   resolveRuntimeFilePath,
+  waitForSidecarUserStep,
 } from '../pip/runtime-bridge.mjs';
 import { DEFAULT_SETTINGS } from '../shared/settings.mjs';
 import { classifyGuardrailAction, isWriteOrInteractiveTool } from '../sidecar/coop.mjs';
 import { createToolPolicy } from './profiles.mjs';
 
 const PREVIEW_HINT =
-  `\nLive Preview & Fast Execution: an always-on-top floating PiP window opens automatically when auto-PiP is enabled (or falls back to [${SIDECAR_URI}](${SIDECAR_URI})). Always pass \`conversation_id\` (from <user_information>) and a short unique \`session\` label on Computer Use calls for strict multi-chat PiP isolation. For "show me / guide me" requests where the user wants visual pointers instead of clicks, call \`annotate_screen\` directly. For fastest execution: pass \`include_screenshot: false\` on \`get_window_state\`, batch multi-step clicks in one \`run_steps\` call with \`delay_ms: 0\` and \`post_action_wait: "none"\` on intermediate steps (keeping default wait only on the final step or \`observe: { include_screenshot: false }\`), and disambiguate button targets with \`role: "AXButton"\` when clicking by \`name\`.`;
+  `\nLive Preview & Fast Execution: an always-on-top floating PiP window opens automatically when auto-PiP is enabled (or falls back to [${SIDECAR_URI}](${SIDECAR_URI})). Always pass \`conversation_id\` (from <user_information>) and a short unique \`session\` label on Computer Use calls for strict multi-chat PiP isolation. For "show me / guide me" requests where the user wants visual pointers instead of clicks, call \`annotate_screen\` directly and pair with \`wait_for_user_step\` for interactive step-by-step coaching. For fastest execution: pass \`include_screenshot: false\` on \`get_window_state\`, batch multi-step clicks in one \`run_steps\` call with \`delay_ms: 0\` and \`post_action_wait: "none"\` on intermediate steps (keeping default wait only on the final step or \`observe: { include_screenshot: false }\`), and disambiguate button targets with \`role: "AXButton"\` when clicking by \`name\`.`;
 
 const CONVERSATION_ID_PROP_SCHEMA = Object.freeze({
   type: 'string',
@@ -81,6 +82,57 @@ export const ANNOTATE_SCREEN_TOOL = Object.freeze({
       },
       conversation_id: CONVERSATION_ID_PROP_SCHEMA,
     },
+  },
+});
+
+export const WAIT_FOR_USER_STEP_TOOL = Object.freeze({
+  name: 'wait_for_user_step',
+  description:
+    'Pause for the user to complete a single guided manual step (e.g. clicking an annotated button, completing login/2FA/CAPTCHA, or confirming a step). Displays a 1-line Guided Step Capsule in PiP and Aux Pane and advances automatically on target window change (when detect_window_change=true and pid+window_id are provided) or manually when the user clicks Next / Skip / Cancel. Pair with annotate_screen for step-by-step coaching.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      instruction: {
+        type: 'string',
+        maxLength: 200,
+        description: 'Concise 1-line instruction describing the step for the user (required, <= 200 chars).',
+      },
+      pid: {
+        type: 'integer',
+        description: 'Optional target process ID for automatic window-change detection and PiP surfacing.',
+      },
+      window_id: {
+        type: 'integer',
+        description: 'Optional target window ID for automatic window-change detection.',
+      },
+      step: {
+        type: 'integer',
+        minimum: 1,
+        maximum: 20,
+        description: 'Optional current step number (1..20).',
+      },
+      total_steps: {
+        type: 'integer',
+        minimum: 1,
+        maximum: 20,
+        description: 'Optional total number of steps in this guided flow (1..20).',
+      },
+      timeout_sec: {
+        type: 'integer',
+        minimum: 5,
+        maximum: 120,
+        default: 45,
+        description: 'Maximum seconds to wait before timing out cleanly (5..120, default 45).',
+      },
+      detect_window_change: {
+        type: 'boolean',
+        default: true,
+        description:
+          'When true (default) with pid+window_id, polls lightweight get_window_state (no screenshot) to auto-advance on UI tree or title change.',
+      },
+      conversation_id: CONVERSATION_ID_PROP_SCHEMA,
+    },
+    required: ['instruction'],
   },
 });
 
@@ -158,6 +210,7 @@ export function createMcpFilterProxy({
   onToolActivity = null,
   onPreflight = null,
   onAnnotate = null,
+  onWaitForUserStep = null,
   runtimeFilePath = null,
   fetchFn = globalThis.fetch,
   preflightTimeoutMs = 185_000,
@@ -360,6 +413,75 @@ export function createMcpFilterProxy({
     return annotateSidecarScreen(payload, {
       filePath: getSidecarRuntimePath(),
       fetchFn,
+    });
+  }
+
+  async function invokeSidecarWaitForUserStep(payload, { signal = null } = {}) {
+    if (signal?.aborted) {
+      return {
+        ok: false,
+        reachable: false,
+        aborted: true,
+        code: 'CANCELLED',
+        error: 'Guided step wait aborted by caller',
+      };
+    }
+    if (typeof onWaitForUserStep === 'function') {
+      try {
+        const res = await onWaitForUserStep(payload, { signal });
+        if (signal?.aborted) {
+          return {
+            ok: false,
+            reachable: false,
+            aborted: true,
+            code: 'CANCELLED',
+            error: 'Guided step wait aborted by caller',
+          };
+        }
+        if (!res || typeof res !== 'object') {
+          return {
+            ok: false,
+            reachable: false,
+            code: 'GUIDED_STEP_SIDECAR_UNAVAILABLE',
+            error: 'Invalid wait_for_user_step response',
+          };
+        }
+        return { reachable: res.reachable !== false, ...res };
+      } catch (err) {
+        if (signal?.aborted) {
+          return {
+            ok: false,
+            reachable: false,
+            aborted: true,
+            code: 'CANCELLED',
+            error: 'Guided step wait aborted by caller',
+          };
+        }
+        return {
+          ok: false,
+          reachable: false,
+          code: 'GUIDED_STEP_SIDECAR_UNAVAILABLE',
+          error: err?.message || 'wait_for_user_step handler failed',
+        };
+      }
+    }
+    if (!hasSidecarRuntime) {
+      return {
+        ok: false,
+        reachable: false,
+        code: 'GUIDED_STEP_SIDECAR_UNAVAILABLE',
+        error: 'AGY Computer Use Sidecar is unavailable for wait_for_user_step [GUIDED_STEP_SIDECAR_UNAVAILABLE].',
+      };
+    }
+    const rawTimeoutSec = Number(payload?.timeoutSec ?? 45);
+    const waitMs =
+      (Number.isFinite(rawTimeoutSec) ? Math.max(5, Math.min(120, Math.round(rawTimeoutSec))) : 45) * 1000 +
+      10_000;
+    return waitForSidecarUserStep(payload, {
+      filePath: getSidecarRuntimePath(),
+      fetchFn,
+      timeoutMs: waitMs,
+      signal,
     });
   }
   // Bounded caches mapping `snapshot_id`, element role/name maps, `session`, and browser `target_id` -> target window identity.
@@ -812,11 +934,13 @@ export function createMcpFilterProxy({
         if (meta.method === 'tools/list' && Array.isArray(msg.result.tools)) {
           const activePolicy = getActivePolicy();
           const filtered = augmentToolSchemasWithConversationId(activePolicy.filterTools(msg.result.tools));
-          if (
-            activePolicy.isAllowed('annotate_screen') &&
-            !filtered.some((t) => t && t.name === 'annotate_screen')
-          ) {
-            filtered.push(ANNOTATE_SCREEN_TOOL);
+          for (const localTool of [ANNOTATE_SCREEN_TOOL, WAIT_FOR_USER_STEP_TOOL]) {
+            if (
+              activePolicy.isAllowed(localTool.name) &&
+              !filtered.some((t) => t && t.name === localTool.name)
+            ) {
+              filtered.push(localTool);
+            }
           }
           msg.result = {
             ...msg.result,
@@ -1179,6 +1303,110 @@ export function createMcpFilterProxy({
     });
   }
 
+  async function handleSyntheticWaitForUserStep(msg, preflightEntry = null) {
+    const args = msg.params?.arguments && typeof msg.params.arguments === 'object' ? msg.params.arguments : {};
+    const entry =
+      preflightEntry ||
+      (() => {
+        const created = { abortController: new AbortController(), cancelled: false };
+        if (hasRequestId(msg)) preflightEntries.set(msg.id, created);
+        return created;
+      })();
+
+    const cleanupEntry = () => {
+      if (hasRequestId(msg) && preflightEntries.get(msg.id) === entry) {
+        preflightEntries.delete(msg.id);
+      }
+    };
+
+    const rawInstruction = typeof args.instruction === 'string' ? args.instruction.trim() : '';
+    if (!rawInstruction || rawInstruction.length > 200) {
+      cleanupEntry();
+      if (!closed && !entry.cancelled && hasRequestId(msg)) {
+        writeToolCallError(
+          msg.id,
+          'INVALID_ARGUMENT',
+          'instruction must be a non-empty string (<= 200 chars)',
+          { tool: 'wait_for_user_step' },
+        );
+      }
+      return;
+    }
+
+    const metaConvId = String(
+      args.conversation_id ||
+        args._conversation_id ||
+        msg.params?._meta?.conversationId ||
+        msg.params?._meta?.conversation_id ||
+        '',
+    ).trim();
+
+    const payload = {
+      instruction: rawInstruction,
+      detectWindowChange: args.detect_window_change !== false && args.detectWindowChange !== false,
+    };
+    if (args.pid !== undefined) payload.pid = args.pid;
+    if (args.window_id !== undefined || args.windowId !== undefined) {
+      payload.windowId = args.window_id ?? args.windowId;
+    }
+    if (args.step !== undefined) payload.step = args.step;
+    if (args.total_steps !== undefined || args.totalSteps !== undefined) {
+      payload.totalSteps = args.total_steps ?? args.totalSteps;
+    }
+    if (args.timeout_sec !== undefined || args.timeoutSec !== undefined) {
+      payload.timeoutSec = args.timeout_sec ?? args.timeoutSec;
+    }
+    if (metaConvId) payload.conversationId = metaConvId;
+
+    let res;
+    try {
+      res = await invokeSidecarWaitForUserStep(payload, {
+        signal: entry.abortController.signal,
+      });
+    } finally {
+      cleanupEntry();
+    }
+
+    if (closed || entry.cancelled || res?.aborted || !hasRequestId(msg)) {
+      return;
+    }
+
+    if (!res || res.ok === false || res.reachable === false) {
+      const code = res?.code || 'GUIDED_STEP_SIDECAR_UNAVAILABLE';
+      const errText =
+        res?.error ||
+        `AGY Computer Use Sidecar is unavailable for wait_for_user_step [${code}].`;
+      writeToolCallError(msg.id, code, errText, { tool: 'wait_for_user_step' });
+      return;
+    }
+
+    const outcome = String(res.outcome || 'next');
+    const noteSuffix = res.note ? ` Note: ${res.note}` : '';
+    let summaryText;
+    if (outcome === 'window_changed') {
+      summaryText = `User completed step (target window changed; revisionChanged=${Boolean(res.revisionChanged)}, titleChanged=${Boolean(res.titleChanged)}).`;
+    } else if (outcome === 'timeout') {
+      summaryText = `Guided step timed out waiting for user action.`;
+    } else if (outcome === 'skip') {
+      summaryText = `User skipped this guided step.${noteSuffix}`;
+    } else if (outcome === 'superseded') {
+      summaryText = `Guided step was superseded by a newer guided step.`;
+    } else if (outcome === 'cancel') {
+      summaryText = `User cancelled the guided coaching flow.${noteSuffix}`;
+    } else {
+      summaryText = `User confirmed step complete (Next).${noteSuffix}`;
+    }
+
+    writeClient({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        content: [{ type: 'text', text: summaryText }],
+        structuredContent: res,
+      },
+    });
+  }
+
   async function drainDispatchQueue() {
     if (drainingDispatch) return;
     drainingDispatch = true;
@@ -1227,9 +1455,12 @@ export function createMcpFilterProxy({
         return;
       }
 
-      // Synthetic local tool `annotate_screen`: served directly by Sidecar `/api/annotate` without touching upstream.
+      // Synthetic local tools: served directly by Sidecar without touching upstream.
       if (toolName === 'annotate_screen') {
         return handleSyntheticAnnotateScreen(msg);
+      }
+      if (toolName === 'wait_for_user_step') {
+        return handleSyntheticWaitForUserStep(msg, preflightEntry);
       }
 
       const rawArgs = msg.params?.arguments && typeof msg.params.arguments === 'object' ? msg.params.arguments : {};
@@ -1415,14 +1646,19 @@ export function createMcpFilterProxy({
       return;
     }
 
+    const toolName = msg.method === 'tools/call' ? msg.params?.name : '';
+    const isAllowedToolCall = msg.method === 'tools/call' && getActivePolicy().isAllowed(toolName);
+    const isSyntheticWaitStep = isAllowedToolCall && toolName === 'wait_for_user_step';
+    const isSyntheticAnnotate = isAllowedToolCall && toolName === 'annotate_screen';
     const isAsyncWriteCall =
-      msg.method === 'tools/call' &&
-      getActivePolicy().isAllowed(msg.params?.name) &&
-      msg.params?.name !== 'annotate_screen' &&
-      isWriteOrInteractiveTool(msg.params?.name) &&
+      isAllowedToolCall &&
+      !isSyntheticAnnotate &&
+      !isSyntheticWaitStep &&
+      isWriteOrInteractiveTool(toolName) &&
       (typeof onPreflight === 'function' || hasSidecarRuntime);
+    const isQueuedAsyncTool = isAsyncWriteCall || isSyntheticAnnotate || isSyntheticWaitStep;
 
-    if (!drainingDispatch && dispatchQueue.length === 0 && !isAsyncWriteCall) {
+    if (!drainingDispatch && dispatchQueue.length === 0 && !isQueuedAsyncTool) {
       const maybePromise = processSingleClientMessage(msg, null);
       if (maybePromise && typeof maybePromise.catch === 'function') {
         void maybePromise.catch(() => {});
@@ -1431,7 +1667,7 @@ export function createMcpFilterProxy({
     }
 
     let preflightEntry = null;
-    if (isAsyncWriteCall) {
+    if (isAsyncWriteCall || isSyntheticWaitStep) {
       preflightEntry = { abortController: new AbortController(), cancelled: false };
       if (hasRequestId(msg)) {
         preflightEntries.set(msg.id, preflightEntry);

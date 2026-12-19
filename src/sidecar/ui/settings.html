@@ -17,7 +17,7 @@
             <div class="cu-brand">
               <img class="cu-brand-logo" src="/assets/logo.svg" alt="AGY Computer Use" />
               <h1 class="cu-brand-title">Computer Use</h1>
-              <span id="nav-version" class="cu-version-text">v0.4.1</span>
+              <span id="nav-version" class="cu-version-text">v0.5.0</span>
               <button type="button" id="nav-update-pill" class="cu-update-pill hidden"></button>
             </div>
 
@@ -459,7 +459,7 @@
                           <path d="M9.5 2.5h4v4M13.5 2.5L7.5 8.5M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3" />
                         </svg>
                       </button>
-                      <span id="about-version" class="about-ver-pill">v0.4.1</span>
+                      <span id="about-version" class="about-ver-pill">v0.5.0</span>
                     </div>
                     <div id="update-detail" class="row-desc" data-i18n="ops.update.idle">
                       点击检查 GitHub 最新版本，更新完成后自动刷新 Antigravity。
@@ -721,6 +721,40 @@
                         保存列表
                       </button>
                     </div>
+                  </div>
+                </div>
+
+                <div class="row-item">
+                  <div class="row-info">
+                    <div class="row-title" data-i18n="settings.coop.watchdog_title">后台卡顿与授权弹窗守护（Watchdog）</div>
+                    <div class="row-desc" data-i18n="settings.coop.watchdog_desc">
+                      零截图、零 API Key：Agent 运行中检测新增系统授权/登录/验证码弹窗或长时间停滞，自动提醒并支持一键接管。
+                    </div>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="set-watchdog-enabled" checked />
+                    <span class="slider"></span>
+                  </label>
+                </div>
+
+                <div id="row-watchdog-stall" class="row-item">
+                  <div class="row-info">
+                    <div class="row-title" data-i18n="settings.coop.watchdog_stall_title">停滞判定阈值（10–120 秒）</div>
+                    <div class="row-desc" data-i18n="settings.coop.watchdog_stall_desc">
+                      Agent 连续无新进展达到该秒数后触发守护提醒（暂停、审批或引导等待期间自动静默）。
+                    </div>
+                  </div>
+                  <div class="coop-timeout-wrap">
+                    <input
+                      type="number"
+                      id="set-watchdog-stall-sec"
+                      class="text-input coop-timeout-input mono"
+                      min="10"
+                      max="120"
+                      step="1"
+                      value="25"
+                    />
+                    <span class="coop-timeout-unit" data-i18n="settings.coop.timeout_unit">秒</span>
                   </div>
                 </div>
               </div>
@@ -1046,19 +1080,19 @@
               <div class="segmented" id="profile-segmented">
                 <button type="button" class="seg-btn" data-profile="minimal">
                   <strong data-i18n="mcp.profile.minimal.name">极简省流</strong>
-                  <span data-i18n="mcp.profile.minimal.meta">17 工具 · -70%</span>
+                  <span data-i18n="mcp.profile.minimal.meta">18 工具 · -70%</span>
                 </button>
                 <button type="button" class="seg-btn active" data-profile="desktop">
                   <strong data-i18n="mcp.profile.desktop.name">桌面精选 (推荐)</strong>
-                  <span data-i18n="mcp.profile.desktop.meta">34 工具 · -37%</span>
+                  <span data-i18n="mcp.profile.desktop.meta">35 工具 · -37%</span>
                 </button>
                 <button type="button" class="seg-btn" data-profile="desktop+browser">
                   <strong data-i18n="mcp.profile.desktop_browser.name">桌面 + 浏览器</strong>
-                  <span data-i18n="mcp.profile.desktop_browser.meta">46 工具 · 含浏览器</span>
+                  <span data-i18n="mcp.profile.desktop_browser.meta">47 工具 · 含浏览器</span>
                 </button>
                 <button type="button" class="seg-btn" data-profile="full">
                   <strong data-i18n="mcp.profile.full.name">上游全量</strong>
-                  <span data-i18n="mcp.profile.full.meta">64 工具 · 0%</span>
+                  <span data-i18n="mcp.profile.full.meta">65 工具 · 0%</span>
                 </button>
               </div>
               <div class="budget-bar-wrap">

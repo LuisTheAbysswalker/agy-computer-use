@@ -67,6 +67,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
     'System Settings',
     'Bitwarden',
   ]),
+  // Lightweight Background Watchdog (v0.5.0, zero external API keys)
+  watchdogEnabled: true,
+  watchdogStallSec: 25,
 });
 
 export function resolvePluginDataDir({ env = process.env, home = homedir() } = {}) {
@@ -344,6 +347,16 @@ export function sanitizeSettings(patch = {}, base = DEFAULT_SETTINGS) {
       input.guardrailsProtectedApps !== undefined
         ? sanitizeProtectedAppsArray(input.guardrailsProtectedApps)
         : sanitizeProtectedAppsArray(current.guardrailsProtectedApps),
+    watchdogEnabled:
+      typeof input.watchdogEnabled === 'boolean'
+        ? input.watchdogEnabled
+        : Boolean(current.watchdogEnabled ?? DEFAULT_SETTINGS.watchdogEnabled),
+    watchdogStallSec: clampInt(
+      input.watchdogStallSec ?? current.watchdogStallSec,
+      10,
+      120,
+      DEFAULT_SETTINGS.watchdogStallSec,
+    ),
   };
 }
 

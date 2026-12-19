@@ -160,7 +160,7 @@
     if (/^(list_apps|list_windows|launch_app|kill_app|bring_to_front|set_window_frame|agent_display)$/.test(name)) {
       return t('mcp.cat.windows');
     }
-    if (/^(get_window_state|get_desktop_state|verify_state|zoom|get_screen_size|get_accessibility_tree|parse_visual_regions|annotate_screen)$/.test(name)) {
+    if (/^(get_window_state|get_desktop_state|verify_state|zoom|get_screen_size|get_accessibility_tree|parse_visual_regions|annotate_screen|wait_for_user_step)$/.test(name)) {
       return t('mcp.cat.observe');
     }
     if (/^(run_steps|run_script|click|double_click|right_click|drag|type_text|press_key|hotkey|set_value|scroll|invoke_menu|move_cursor|get_cursor_position)$/.test(name)) {
@@ -659,6 +659,14 @@
     if ($('guardrails-apps-count')) {
       $('guardrails-apps-count').textContent = t('settings.coop.apps_count', { count: protectedApps.length });
     }
+    const watchdogEnabled = s.watchdogEnabled !== false;
+    const watchdogStallSec = Math.max(10, Math.min(120, Math.round(Number(s.watchdogStallSec ?? 25) || 25)));
+    if ($('set-watchdog-enabled')) $('set-watchdog-enabled').checked = watchdogEnabled;
+    if ($('set-watchdog-stall-sec')) {
+      $('set-watchdog-stall-sec').value = String(watchdogStallSec);
+      $('set-watchdog-stall-sec').disabled = !watchdogEnabled;
+    }
+    $('row-watchdog-stall')?.classList.toggle('row-disabled', !watchdogEnabled);
     const coopPill = $('coop-status-pill');
     if (coopPill) {
       coopPill.textContent = guardrailsEnabled
@@ -677,7 +685,7 @@
     const d = state.diagnostics;
     if (!d) return;
 
-    const verText = `v${d.version || BOOT.version || '0.4.1'}`;
+    const verText = `v${d.version || BOOT.version || '0.5.0'}`;
     if ($('nav-version')) $('nav-version').textContent = verText;
     if ($('about-version')) $('about-version').textContent = verText;
 
@@ -2530,6 +2538,20 @@
       savePatch({ guardrailsProtectedApps: list }, t('settings.coop.apps_saved', { count: list.length }));
     };
     $('btn-save-guardrails-apps')?.addEventListener('click', saveProtectedApps);
+    $('set-watchdog-enabled')?.addEventListener('change', (ev) => {
+      savePatch({ watchdogEnabled: Boolean(ev.target.checked) });
+    });
+    $('set-watchdog-stall-sec')?.addEventListener('change', (ev) => {
+      const raw = Number(ev.target.value);
+      if (!Number.isFinite(raw)) {
+        renderSettingsControls();
+        showToast(t('settings.coop.watchdog_stall_invalid'), { error: true });
+        return;
+      }
+      const clamped = Math.max(10, Math.min(120, Math.round(raw)));
+      ev.target.value = String(clamped);
+      savePatch({ watchdogStallSec: clamped });
+    });
 
     $('set-fps')?.addEventListener('change', (ev) => {
       const v = ev.target.value;
@@ -2579,7 +2601,7 @@
       const blobUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = blobUrl;
-      a.download = `agy-computer-use-settings-v${BOOT.version || '0.4.1'}.json`;
+      a.download = `agy-computer-use-settings-v${BOOT.version || '0.5.0'}.json`;
       document.body.append(a);
       a.click();
       a.remove();

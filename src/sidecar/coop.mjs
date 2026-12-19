@@ -12,6 +12,11 @@ export const ACTION_BUBBLE_DURATION_MS = 1_800;
 export const MIN_ANNOTATION_DURATION_MS = 1_000;
 export const MAX_ANNOTATION_DURATION_MS = 60_000;
 export const MAX_ANNOTATIONS = 12;
+export const MAX_TAKEOVER_LOG = 24;
+export const DEFAULT_GUIDED_STEP_TIMEOUT_SEC = 45;
+export const MIN_GUIDED_STEP_TIMEOUT_SEC = 5;
+export const MAX_GUIDED_STEP_TIMEOUT_SEC = 120;
+export const DEFAULT_GUIDED_STEP_POLL_MS = 1_000;
 
 const MAX_PAUSE_WAITERS = 32;
 const MAX_GUARDRAIL_QUEUE = 16;
@@ -19,6 +24,17 @@ const MAX_SESSION_WHITELIST = 128;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/g;
 const VALID_ANNOTATION_TYPES = new Set(['box', 'arrow', 'dot', 'label']);
 const VALID_GUARDRAIL_DECISIONS = new Set(['allow_once', 'allow_session', 'deny']);
+const VALID_GUIDED_STEP_ACTIONS = new Set(['next', 'skip', 'cancel']);
+const VALID_TAKEOVER_LOG_ACTIONS = new Set([
+  'click',
+  'double_click',
+  'right_click',
+  'drag',
+  'scroll',
+  'type_text',
+  'press_key',
+  'hotkey',
+]);
 
 export const WRITE_OR_INTERACTIVE_TOOLS = new Set([
   // Desktop write & interactive tools
@@ -70,7 +86,7 @@ function cleanText(raw, maxLen = 160) {
   return raw.replace(CONTROL_CHAR_RE, ' ').trim().slice(0, maxLen);
 }
 
-function normalizeKeyToken(raw) {
+export function normalizeKeyToken(raw) {
   const s = String(raw || '').trim().toLowerCase();
   if (!s) return '';
   if (s === 'command' || s === 'cmd' || s === 'meta' || s === 'super' || s === 'win' || s === '⌘') return 'cmd';
@@ -492,16 +508,61 @@ export function formatActionBubbleLabel(toolName, args = {}) {
   return cleanTool || 'Action';
 }
 
+export function formatTakeoverSummaryText(items = [], userNote = '') {
+  const cleanNote = cleanText(userNote, 180);
+  const safeItems = Array.isArray(items) ? items : [];
+  if (safeItems.length === 0) {
+    return cleanNote || 'User handed control back to Agent';
+  }
+
+  const latest = safeItems[safeItems.length - 1] || {};
+  const app = cleanText(latest.app || '', 48);
+  const counts = new Map();
+  let typedChars = 0;
+  const hotkeys = [];
+
+  for (const item of safeItems) {
+    const act = String(item?.action || '').trim();
+    if (!act) continue;
+    counts.set(act, (counts.get(act) || 0) + 1);
+    if (act === 'type_text') {
+      const n = Number(item.charCount);
+      if (Number.isFinite(n) && n > 0) typedChars += Math.round(n);
+    } else if (act === 'hotkey' && Array.isArray(item.keys) && item.keys.length > 0 && hotkeys.length < 3) {
+      hotkeys.push(item.keys.join('+'));
+    }
+  }
+
+  const parts = [];
+  for (const [act, count] of counts.entries()) {
+    if (act === 'type_text') {
+      parts.push(typedChars > 0 ? `type_text(${typedChars} chars)` : `type_text x${count}`);
+    } else if (act === 'hotkey' && hotkeys.length > 0) {
+      parts.push(`hotkey(${hotkeys.join(', ')})`);
+    } else {
+      parts.push(count > 1 ? `${act} x${count}` : act);
+    }
+  }
+
+  const targetPart = app ? ` on ${app}` : '';
+  const summary = `User performed ${safeItems.length} takeover action(s)${targetPart}: ${parts.join(', ')}`;
+  const combined = cleanNote ? `${summary}. User note: ${cleanNote}` : summary;
+  return cleanText(combined, 240);
+}
+
 export function createCoopCoordinator({
   settingsStore,
   onEvent = null,
   onSyncCoopConfig = null,
   onGuardrailRequested = null,
+  onCoopAttention = null,
   onActionAnnotate = null,
   onClearAnnotations = null,
   pauseWaitTimeoutMs = DEFAULT_PAUSE_WAIT_TIMEOUT_MS,
   mainDisplayIdleMs = DEFAULT_MAIN_DISPLAY_IDLE_MS,
   guardrailTimeoutOverrideMs = null,
+  guidedStepPollIntervalMs = DEFAULT_GUIDED_STEP_POLL_MS,
+  guidedStepTimeoutOverrideMs = null,
 } = {}) {
   const safePauseTimeoutMs =
     Number.isFinite(Number(pauseWaitTimeoutMs)) && Number(pauseWaitTimeoutMs) > 0
@@ -517,6 +578,17 @@ export function createCoopCoordinator({
     Number.isFinite(Number(guardrailTimeoutOverrideMs)) &&
     Number(guardrailTimeoutOverrideMs) > 0
       ? Number(guardrailTimeoutOverrideMs)
+      : null;
+  const safeGuidedPollMs =
+    Number.isFinite(Number(guidedStepPollIntervalMs)) && Number(guidedStepPollIntervalMs) >= 20
+      ? Math.round(Number(guidedStepPollIntervalMs))
+      : DEFAULT_GUIDED_STEP_POLL_MS;
+  const overrideGuidedTimeoutMs =
+    guidedStepTimeoutOverrideMs !== null &&
+    guidedStepTimeoutOverrideMs !== undefined &&
+    Number.isFinite(Number(guidedStepTimeoutOverrideMs)) &&
+    Number(guidedStepTimeoutOverrideMs) > 0
+      ? Number(guidedStepTimeoutOverrideMs)
       : null;
 
   let destroyed = false;
@@ -537,6 +609,10 @@ export function createCoopCoordinator({
 
   let activeAnnotations = null;
   let annotationTimer = null;
+
+  let activeGuidedStep = null;
+  let watchdogAlert = null;
+  const takeoverLog = []; // bounded ring buffer (MAX_TAKEOVER_LOG), strictly privacy-safe (no typed text)
 
   function emit(type, payload) {
     if (destroyed || typeof onEvent !== 'function') return;
@@ -580,6 +656,50 @@ export function createCoopCoordinator({
     };
   }
 
+  function formatPublicGuidedStep(entry) {
+    if (!entry) return null;
+    return {
+      id: entry.id,
+      step: entry.step,
+      totalSteps: entry.totalSteps,
+      instruction: entry.instruction,
+      pid: entry.pid,
+      windowId: entry.windowId,
+      conversationId: entry.conversationId,
+      detectWindowChange: entry.detectWindowChange,
+      createdAt: entry.createdAt,
+      expiresAt: entry.expiresAt,
+      timeoutSec: entry.timeoutSec,
+    };
+  }
+
+  function getTakeoverSummary() {
+    if (takeoverLog.length === 0) return null;
+    const latest = takeoverLog[takeoverLog.length - 1];
+    return {
+      count: takeoverLog.length,
+      lastActionAt: latest.ts,
+      app: latest.app || '',
+      pid: latest.pid || null,
+      windowId: latest.windowId || null,
+      items: takeoverLog.map((item) => ({
+        ...item,
+        ...(Array.isArray(item.keys) ? { keys: [...item.keys] } : {}),
+        ...(Array.isArray(item.modifiers) ? { modifiers: [...item.modifiers] } : {}),
+      })),
+    };
+  }
+
+  function notifyAttentionSurface(payload) {
+    const cb = typeof onCoopAttention === 'function' ? onCoopAttention : onGuardrailRequested;
+    if (typeof cb !== 'function' || destroyed) return;
+    try {
+      void Promise.resolve(cb(payload)).catch(() => {});
+    } catch {
+      // Best-effort non-activating PiP surface wake.
+    }
+  }
+
   function getState() {
     return {
       paused,
@@ -595,6 +715,9 @@ export function createCoopCoordinator({
             annotations: activeAnnotations.annotations.map((item) => ({ ...item })),
           }
         : null,
+      guidedStep: formatPublicGuidedStep(activeGuidedStep),
+      watchdogAlert: watchdogAlert ? { ...watchdogAlert } : null,
+      takeoverSummary: getTakeoverSummary(),
     };
   }
 
@@ -1188,13 +1311,417 @@ export function createCoopCoordinator({
     }
   }
 
+  function settleGuidedStepEntry(entry, outcome) {
+    if (!entry || entry.settled) return;
+    entry.settled = true;
+    if (entry.timeoutTimer) {
+      clearTimeout(entry.timeoutTimer);
+      entry.timeoutTimer = null;
+    }
+    if (entry.pollTimer) {
+      clearTimeout(entry.pollTimer);
+      entry.pollTimer = null;
+    }
+    entry.cleanupSignal?.();
+    if (activeGuidedStep === entry) {
+      activeGuidedStep = null;
+      broadcastCoopState();
+    }
+    entry.resolve(outcome);
+  }
+
+  function extractSnapshotFingerprint(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const revRaw = raw.ui_tree_revision ?? raw.uiTreeRevision ?? raw.revision;
+    const rev = Number.isFinite(Number(revRaw)) ? Number(revRaw) : null;
+    const title = cleanText(String(raw.window_title ?? raw.title ?? ''), 160);
+    const treeText = typeof raw.tree_markdown === 'string'
+      ? raw.tree_markdown
+      : typeof raw.treeMarkdown === 'string'
+        ? raw.treeMarkdown
+        : typeof raw.text === 'string'
+          ? raw.text
+          : '';
+    return {
+      revision: rev,
+      title,
+      length: treeText.length,
+      text: treeText,
+      snippet: treeText.slice(0, 600),
+    };
+  }
+
+  function waitForUserStep({
+    instruction = '',
+    pid = null,
+    windowId = null,
+    step = null,
+    totalSteps = null,
+    timeoutSec = DEFAULT_GUIDED_STEP_TIMEOUT_SEC,
+    detectWindowChange = true,
+    conversationId = '',
+    signal = null,
+    readWindowSnapshot = null,
+  } = {}) {
+    const cleanInstruction = cleanText(instruction, 200);
+    if (!cleanInstruction) {
+      throw new CuaError('INVALID_ARGUMENT', 'instruction must be a non-empty string (<= 200 chars)');
+    }
+
+    let safeStep = null;
+    if (step !== undefined && step !== null && step !== '') {
+      const n = Number(step);
+      if (!Number.isInteger(n) || n < 1 || n > 20) {
+        throw new CuaError('INVALID_ARGUMENT', 'step must be an integer between 1 and 20');
+      }
+      safeStep = n;
+    }
+
+    let safeTotalSteps = null;
+    if (totalSteps !== undefined && totalSteps !== null && totalSteps !== '') {
+      const n = Number(totalSteps);
+      if (!Number.isInteger(n) || n < 1 || n > 20) {
+        throw new CuaError('INVALID_ARGUMENT', 'totalSteps must be an integer between 1 and 20');
+      }
+      safeTotalSteps = n;
+    }
+
+    const rawTimeout = timeoutSec === undefined || timeoutSec === null || timeoutSec === ''
+      ? DEFAULT_GUIDED_STEP_TIMEOUT_SEC
+      : Number(timeoutSec);
+    const safeTimeoutSec = Number.isFinite(rawTimeout)
+      ? Math.max(MIN_GUIDED_STEP_TIMEOUT_SEC, Math.min(MAX_GUIDED_STEP_TIMEOUT_SEC, Math.round(rawTimeout)))
+      : DEFAULT_GUIDED_STEP_TIMEOUT_SEC;
+    const effectiveTimeoutMs =
+      overrideGuidedTimeoutMs !== null ? overrideGuidedTimeoutMs : safeTimeoutSec * 1000;
+
+    const safePid = Number.isInteger(Number(pid)) && Number(pid) > 0 ? Number(pid) : null;
+    const safeWid = Number.isInteger(Number(windowId)) && Number(windowId) > 0 ? Number(windowId) : null;
+    const safeDetect = detectWindowChange !== false;
+    const cleanConv = cleanText(conversationId, 128);
+
+    if (destroyed) {
+      return Promise.resolve({
+        ok: false,
+        code: 'GUIDED_STEP_CANCELLED',
+        outcome: 'cancelled',
+        error: 'Sidecar shutting down',
+      });
+    }
+    if (signal?.aborted) {
+      return Promise.resolve({
+        ok: false,
+        code: 'CANCELLED',
+        outcome: 'cancelled',
+        error: 'Guided step wait aborted by caller',
+      });
+    }
+
+    // Supersede any lingering active step cleanly so only one step capsule is active at a time.
+    if (activeGuidedStep) {
+      settleGuidedStepEntry(activeGuidedStep, {
+        ok: true,
+        id: activeGuidedStep.id,
+        outcome: 'superseded',
+        action: 'superseded',
+        reason: 'superseded',
+        elapsedMs: Math.max(0, Date.now() - activeGuidedStep.createdAt),
+      });
+    }
+
+    const now = Date.now();
+    const id = `gs_${now.toString(36)}_${randomBytes(4).toString('hex')}`;
+
+    return new Promise((resolvePromise) => {
+      const entry = {
+        id,
+        step: safeStep,
+        totalSteps: safeTotalSteps,
+        instruction: cleanInstruction,
+        pid: safePid,
+        windowId: safeWid,
+        conversationId: cleanConv,
+        detectWindowChange: safeDetect,
+        createdAt: now,
+        expiresAt: now + effectiveTimeoutMs,
+        timeoutSec: safeTimeoutSec,
+        settled: false,
+        timeoutTimer: null,
+        pollTimer: null,
+        cleanupSignal: null,
+        resolve: resolvePromise,
+      };
+
+      const onAbort = () => {
+        settleGuidedStepEntry(entry, {
+          ok: false,
+          id,
+          outcome: 'cancelled',
+          code: 'CANCELLED',
+          error: 'Guided step wait aborted by caller disconnect',
+          elapsedMs: Math.max(0, Date.now() - now),
+        });
+      };
+
+      entry.timeoutTimer = setTimeout(() => {
+        settleGuidedStepEntry(entry, {
+          ok: true,
+          id,
+          outcome: 'timeout',
+          elapsedMs: Math.max(0, Date.now() - now),
+        });
+      }, effectiveTimeoutMs);
+      entry.timeoutTimer.unref?.();
+
+      entry.cleanupSignal = () => {
+        signal?.removeEventListener?.('abort', onAbort);
+      };
+      if (signal) {
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+
+      activeGuidedStep = entry;
+      const publicStep = formatPublicGuidedStep(entry);
+      broadcastCoopState();
+      notifyAttentionSurface({
+        kind: 'guided_step',
+        pid: safePid,
+        windowId: safeWid,
+        conversationId: cleanConv,
+        item: publicStep,
+      });
+
+      if (safeDetect && safePid && safeWid && typeof readWindowSnapshot === 'function') {
+        let baseline = null;
+
+        const schedulePoll = () => {
+          if (entry.settled || destroyed) return;
+          entry.pollTimer = setTimeout(async () => {
+            entry.pollTimer = null;
+            if (entry.settled || destroyed) return;
+            try {
+              const currRaw = await readWindowSnapshot({ pid: safePid, windowId: safeWid });
+              if (entry.settled || destroyed) return;
+              const curr = extractSnapshotFingerprint(currRaw);
+              if (curr) {
+                if (!baseline) {
+                  baseline = curr;
+                } else {
+                  const revisionChanged =
+                    baseline.revision !== null &&
+                    curr.revision !== null &&
+                    curr.revision !== baseline.revision;
+                  const titleChanged = Boolean(
+                    (baseline.title || curr.title) && curr.title !== baseline.title,
+                  );
+                  const lengthChanged =
+                    curr.length !== baseline.length ||
+                    (baseline.revision === null && curr.text !== baseline.text);
+                  if (revisionChanged || titleChanged || lengthChanged) {
+                    settleGuidedStepEntry(entry, {
+                      ok: true,
+                      id,
+                      outcome: 'window_changed',
+                      revisionChanged,
+                      titleChanged,
+                      treeSnippet: curr.snippet,
+                      elapsedMs: Math.max(0, Date.now() - now),
+                    });
+                    return;
+                  }
+                }
+              }
+            } catch {
+              // Transient AX poll error: keep waiting until next tick or manual resolve.
+            }
+            schedulePoll();
+          }, safeGuidedPollMs);
+          entry.pollTimer.unref?.();
+        };
+
+        // Capture baseline snapshot before starting non-overlapping ~1000ms polls.
+        void (async () => {
+          try {
+            const baseRaw = await readWindowSnapshot({ pid: safePid, windowId: safeWid });
+            if (entry.settled || destroyed) return;
+            baseline = extractSnapshotFingerprint(baseRaw);
+          } catch {
+            baseline = null;
+          }
+          schedulePoll();
+        })();
+      }
+    });
+  }
+
+  function resolveUserStep({ id, action, note = '' } = {}) {
+    const cleanId = typeof id === 'string' ? id.trim() : '';
+    const cleanAction = typeof action === 'string' ? action.trim().toLowerCase() : '';
+    if (!cleanId) {
+      throw new CuaError('INVALID_ARGUMENT', 'guided step id must be a non-empty string');
+    }
+    if (!VALID_GUIDED_STEP_ACTIONS.has(cleanAction)) {
+      throw new CuaError('INVALID_ARGUMENT', 'action must be one of next, skip, cancel');
+    }
+    if (!activeGuidedStep || activeGuidedStep.id !== cleanId) {
+      return { found: false, resolved: null, coop: getState() };
+    }
+
+    const cleanNote = cleanText(note, 240);
+    const entry = activeGuidedStep;
+    if (cleanAction === 'skip' || cleanAction === 'cancel') {
+      clearAnnotations({ reason: cleanAction });
+    }
+    settleGuidedStepEntry(entry, {
+      ok: true,
+      id: entry.id,
+      outcome: cleanAction,
+      action: cleanAction,
+      note: cleanNote,
+      elapsedMs: Math.max(0, Date.now() - entry.createdAt),
+    });
+
+    return {
+      found: true,
+      resolved: {
+        id: entry.id,
+        action: cleanAction,
+        note: cleanNote,
+      },
+      coop: getState(),
+    };
+  }
+
+  function setWatchdogAlert(alert, { surfacePip = false } = {}) {
+    if (destroyed) return getState();
+    const prevId = watchdogAlert?.id || '';
+    watchdogAlert = alert && typeof alert === 'object' ? { ...alert } : null;
+    const nextId = watchdogAlert?.id || '';
+    if (prevId !== nextId || alert !== null) {
+      broadcastCoopState();
+    }
+    if (watchdogAlert && surfacePip) {
+      notifyAttentionSurface({
+        kind: 'watchdog',
+        pid: watchdogAlert.pid || null,
+        windowId: watchdogAlert.windowId || null,
+        app: watchdogAlert.app || '',
+        item: { ...watchdogAlert },
+      });
+    }
+    return getState();
+  }
+
+  function getWatchdogAlert() {
+    return watchdogAlert ? { ...watchdogAlert } : null;
+  }
+
+  function recordTakeoverAction(input = {}) {
+    if (destroyed || !input || typeof input !== 'object') return getTakeoverSummary();
+    const action = typeof input.action === 'string' ? input.action.trim().toLowerCase() : '';
+    if (!VALID_TAKEOVER_LOG_ACTIONS.has(action)) return getTakeoverSummary();
+
+    const pid = Number.isInteger(Number(input.pid)) && Number(input.pid) > 0 ? Number(input.pid) : null;
+    const windowId =
+      Number.isInteger(Number(input.windowId)) && Number(input.windowId) > 0 ? Number(input.windowId) : null;
+    const app = cleanText(input.app || '', 96);
+
+    // Strictly privacy-safe record: NEVER store raw typed text!
+    const record = {
+      ts: Date.now(),
+      action,
+      pid,
+      windowId,
+      app,
+    };
+
+    if (action === 'type_text') {
+      const n = Number(input.charCount);
+      record.charCount = Number.isFinite(n) && n >= 0 ? Math.round(n) : 0;
+    } else if (action === 'drag') {
+      if (Number.isFinite(Number(input.fromX))) record.fromX = Math.round(Number(input.fromX));
+      if (Number.isFinite(Number(input.fromY))) record.fromY = Math.round(Number(input.fromY));
+      if (Number.isFinite(Number(input.toX))) record.toX = Math.round(Number(input.toX));
+      if (Number.isFinite(Number(input.toY))) record.toY = Math.round(Number(input.toY));
+      if (typeof input.button === 'string' && input.button) record.button = cleanText(input.button, 16);
+      if (Array.isArray(input.modifiers) && input.modifiers.length > 0) {
+        record.modifiers = input.modifiers.map((m) => cleanText(String(m), 16)).filter(Boolean).slice(0, 4);
+      }
+    } else if (action === 'hotkey') {
+      if (Array.isArray(input.keys) && input.keys.length > 0) {
+        record.keys = input.keys.map((k) => cleanText(String(k), 32)).filter(Boolean).slice(0, 5);
+      }
+    } else if (action === 'press_key') {
+      if (typeof input.key === 'string' && input.key) record.key = cleanText(input.key, 32);
+      if (Array.isArray(input.modifiers) && input.modifiers.length > 0) {
+        record.modifiers = input.modifiers.map((m) => cleanText(String(m), 16)).filter(Boolean).slice(0, 4);
+      }
+    } else if (action === 'scroll') {
+      if (typeof input.direction === 'string' && input.direction) record.direction = cleanText(input.direction, 16);
+      if (Number.isFinite(Number(input.amount))) record.amount = Math.round(Number(input.amount));
+    } else {
+      if (Number.isFinite(Number(input.x))) record.x = Math.round(Number(input.x));
+      if (Number.isFinite(Number(input.y))) record.y = Math.round(Number(input.y));
+    }
+
+    takeoverLog.push(record);
+    while (takeoverLog.length > MAX_TAKEOVER_LOG) {
+      takeoverLog.shift();
+    }
+    broadcastCoopState();
+    return getTakeoverSummary();
+  }
+
+  function handbackTakeover({ note = '', resumeAgent = true } = {}) {
+    if (destroyed) {
+      return { ok: true, handbackNote: '', resumed: false, actionCount: 0, coop: getState() };
+    }
+    const items = takeoverLog.splice(0, takeoverLog.length);
+    const handbackNote = formatTakeoverSummaryText(items, note);
+    const shouldResume = resumeAgent !== false && paused;
+    let state;
+    if (shouldResume) {
+      state = resume({ note: handbackNote, abort: false });
+    } else {
+      broadcastCoopState();
+      state = getState();
+    }
+    return {
+      ok: true,
+      handbackNote,
+      resumed: shouldResume,
+      actionCount: items.length,
+      coop: state,
+    };
+  }
+
   function destroy() {
     destroyed = true;
     clearMainDisplayActionTimer();
     clearAnnotationTimer();
     mainDisplayActionActive = false;
     activeAnnotations = null;
+    watchdogAlert = null;
+    takeoverLog.length = 0;
     sessionWhitelist.clear();
+
+    if (activeGuidedStep) {
+      const stepEntry = activeGuidedStep;
+      activeGuidedStep = null;
+      if (stepEntry.timeoutTimer) clearTimeout(stepEntry.timeoutTimer);
+      if (stepEntry.pollTimer) clearTimeout(stepEntry.pollTimer);
+      stepEntry.cleanupSignal?.();
+      if (!stepEntry.settled) {
+        stepEntry.settled = true;
+        stepEntry.resolve({
+          ok: false,
+          id: stepEntry.id,
+          outcome: 'cancelled',
+          code: 'GUIDED_STEP_CANCELLED',
+          error: 'Sidecar shutting down',
+        });
+      }
+    }
 
     for (const w of [...pauseWaiters]) {
       clearTimeout(w.timer);
@@ -1228,6 +1755,13 @@ export function createCoopCoordinator({
     resolveGuardrail,
     setAnnotations,
     clearAnnotations,
+    waitForUserStep,
+    resolveUserStep,
+    setWatchdogAlert,
+    getWatchdogAlert,
+    recordTakeoverAction,
+    getTakeoverSummary,
+    handbackTakeover,
     handleHelperCoopEvent,
     syncHelperConfig,
     destroy,

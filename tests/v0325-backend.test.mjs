@@ -216,8 +216,9 @@ test('1. GET /api/settings?compact=1 skips toolsCatalog and returns <1 KB payloa
     assert.equal(fullRes.status, 200);
     const fullJson = await fullRes.json();
     assert.equal(listToolsCalls, 1);
-    assert.equal(fullJson.toolsCatalog.length, 41);
+    assert.equal(fullJson.toolsCatalog.length, 42);
     assert.ok(fullJson.toolsCatalog.some((t) => t.name === 'annotate_screen'));
+    assert.ok(fullJson.toolsCatalog.some((t) => t.name === 'wait_for_user_step'));
     assert.ok(fullJson.defaults);
     assert.ok(fullJson.profileSets);
 
@@ -527,7 +528,7 @@ test('3a. MCP proxy advertises capabilities.tools.listChanged, emits notificatio
     const listAfter = await client.send('tools/list');
     assert.deepEqual(
       listAfter.result.tools.map((t) => t.name),
-      ['list_windows', 'browser_click', 'annotate_screen'],
+      ['list_windows', 'browser_click', 'annotate_screen', 'wait_for_user_step'],
     );
 
     // Mutate customDriverPath in settings.json -> must cleanly kill old upstream and respawn on new path!

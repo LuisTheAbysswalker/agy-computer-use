@@ -888,3 +888,84 @@ export async function annotateSidecarScreen(
     };
   }
 }
+
+/**
+ * Forward local synthetic `wait_for_user_step` MCP calls directly to Sidecar `POST /api/coop/step/wait`.
+ * Supports AbortSignal so `notifications/cancelled` aborts the long-poll cleanly without forwarding upstream.
+ */
+export async function waitForSidecarUserStep(
+  payload,
+  { filePath = resolveRuntimeFilePath(), fetchFn = globalThis.fetch, timeoutMs = 135_000, signal = null } = {},
+) {
+  if (typeof fetchFn !== 'function') {
+    return {
+      ok: false,
+      reachable: false,
+      code: 'GUIDED_STEP_SIDECAR_UNAVAILABLE',
+      error: 'Fetch implementation unavailable',
+    };
+  }
+  if (signal?.aborted) {
+    return {
+      ok: false,
+      reachable: false,
+      aborted: true,
+      code: 'CANCELLED',
+      error: 'Guided step wait aborted by caller',
+    };
+  }
+  const endpoint = readRuntimeEndpoint(filePath);
+  if (!endpoint) {
+    return {
+      ok: false,
+      reachable: false,
+      code: 'GUIDED_STEP_SIDECAR_UNAVAILABLE',
+      error: 'AGY Computer Use Sidecar is not running; cannot wait for user step [GUIDED_STEP_SIDECAR_UNAVAILABLE].',
+    };
+  }
+  const safeTimeout =
+    Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0 ? Number(timeoutMs) : 135_000;
+  const timeoutSignal = AbortSignal.timeout(safeTimeout);
+  const combinedSignal =
+    signal && typeof AbortSignal.any === 'function'
+      ? AbortSignal.any([signal, timeoutSignal])
+      : signal || timeoutSignal;
+  try {
+    const res = await fetchFn(`${endpoint.origin}/api/coop/step/wait`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Sidecar-Token': endpoint.token,
+      },
+      body: JSON.stringify(payload || {}),
+      signal: combinedSignal,
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data || typeof data !== 'object') {
+      const code = data?.code || 'GUIDED_STEP_SIDECAR_UNAVAILABLE';
+      return {
+        ok: false,
+        reachable: Boolean(data?.code),
+        code,
+        error: data?.error || `Sidecar /api/coop/step/wait returned HTTP ${res.status}`,
+      };
+    }
+    return { reachable: true, ...data };
+  } catch (err) {
+    if (signal?.aborted) {
+      return {
+        ok: false,
+        reachable: false,
+        aborted: true,
+        code: 'CANCELLED',
+        error: 'Guided step wait aborted by caller',
+      };
+    }
+    return {
+      ok: false,
+      reachable: false,
+      code: 'GUIDED_STEP_SIDECAR_UNAVAILABLE',
+      error: err?.message || 'Sidecar /api/coop/step/wait request failed',
+    };
+  }
+}

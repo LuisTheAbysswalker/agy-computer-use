@@ -52,6 +52,30 @@
           </div>
         </section>
 
+        <!-- Admin-only Step-by-Step Guided Coaching 1-row capsule -->
+        <section id="guided-step-capsule" class="guided-step-capsule hidden" role="region" aria-live="polite">
+          <span id="gs-icon" class="gs-icon" aria-hidden="true"></span>
+          <span id="gs-badge" class="gs-badge">Step 1/1</span>
+          <span id="gs-instruction" class="gs-instruction"></span>
+          <div class="gr-actions">
+            <button type="button" id="btn-gs-next" class="gr-btn gr-btn-allow" data-i18n="coop.step.next">下一步</button>
+            <button type="button" id="btn-gs-skip" class="gr-btn gr-btn-session" data-i18n="coop.step.skip">跳过</button>
+            <button type="button" id="btn-gs-cancel" class="gr-btn gr-btn-deny" data-i18n="coop.step.cancel">取消</button>
+          </div>
+        </section>
+
+        <!-- Admin-only Background Watchdog 1-row alert capsule -->
+        <section id="watchdog-capsule" class="watchdog-capsule hidden" role="alertdialog" aria-live="polite">
+          <span id="wd-icon" class="wd-icon" aria-hidden="true"></span>
+          <span id="wd-badge" class="wd-badge"></span>
+          <span id="wd-summary" class="wd-summary"></span>
+          <div class="gr-actions">
+            <button type="button" id="btn-wd-takeover" class="gr-btn gr-btn-session" data-i18n="coop.watchdog.takeover">一键接管</button>
+            <button type="button" id="btn-wd-pause" class="gr-btn gr-btn-warn" data-i18n="coop.watchdog.pause">暂停</button>
+            <button type="button" id="btn-wd-dismiss" class="gr-btn" data-i18n="coop.watchdog.dismiss">忽略</button>
+          </div>
+        </section>
+
         <!-- Admin-only Agent Paused floating bar (strictly separate from preview refresh pause) -->
         <section id="agent-paused-bar" class="agent-paused-bar hidden" role="region" aria-live="polite">
           <div class="agent-paused-head">
@@ -76,6 +100,23 @@
               中止任务
             </button>
           </div>
+        </section>
+
+        <!-- Admin-only Takeover Hand-Back 1-line bar (shown when takeover actions are recorded) -->
+        <section id="handback-bar" class="handback-bar hidden" role="region" aria-live="polite">
+          <span id="handback-icon" class="handback-icon" aria-hidden="true"></span>
+          <input
+            type="text"
+            id="handback-note"
+            class="agent-paused-note handback-note"
+            maxlength="240"
+            data-i18n-placeholder="coop.handback.note_placeholder"
+            placeholder="可选：告诉 Agent 你刚完成了什么…"
+            aria-label="Hand-back note"
+          />
+          <button type="button" id="btn-handback" class="console-btn console-btn-sm console-btn-handback">
+            <span id="handback-label" data-i18n="coop.handback.btn">交还 Agent</span>
+          </button>
         </section>
 
         <!-- State: Onboarding / Error -->
@@ -302,6 +343,21 @@
           <div id="lb-takeover-badge" class="takeover-badge" data-i18n="coop.takeover.hint">接管操控中 · 点击/右键/滚轮/键入直达目标窗 · Esc 退出</div>
           <div id="lb-takeover-ripple" class="takeover-ripple" aria-hidden="true"></div>
         </div>
+      </div>
+      <div id="lb-handback-bar" class="lb-handback-bar hidden" role="region" aria-live="polite">
+        <span id="lb-handback-icon" class="handback-icon" aria-hidden="true"></span>
+        <input
+          type="text"
+          id="lb-handback-note"
+          class="lb-handback-note"
+          maxlength="240"
+          data-i18n-placeholder="coop.handback.note_placeholder"
+          placeholder="可选：告诉 Agent 你刚完成了什么…"
+          aria-label="Hand-back note"
+        />
+        <button type="button" id="btn-lb-handback" class="glass-btn glass-btn-handback">
+          <span id="lb-handback-label" data-i18n="coop.handback.btn">交还 Agent</span>
+        </button>
       </div>
       <div class="lightbox-foot">
         <span data-i18n="aux.lb_foot">滚轮缩放 · 按住拖拽平移 · 双击重置 · Esc 退出</span>

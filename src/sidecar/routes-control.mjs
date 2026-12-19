@@ -13,19 +13,30 @@ import {
   SESSION_LABEL,
 } from '../shared/constants.mjs';
 import { readJsonBody, sendJson } from './http-utils.mjs';
-import { clampAnnotationDurationMs, normalizeAnnotations } from './coop.mjs';
+import { clampAnnotationDurationMs, normalizeAnnotations, normalizeKeyToken } from './coop.mjs';
 
 const TAKEOVER_ACTIONS = new Set([
   'click',
   'double_click',
   'right_click',
+  'drag',
   'scroll',
   'type_text',
   'press_key',
+  'hotkey',
 ]);
 const TAKEOVER_MODIFIERS = new Set(['cmd', 'command', 'ctrl', 'control', 'alt', 'option', 'shift', 'meta', 'fn']);
+const DRAG_MODIFIERS = new Set(['cmd', 'ctrl', 'option', 'shift']);
+const DRAG_BUTTONS = new Set(['left', 'right', 'middle']);
+const HOTKEY_MODIFIERS = new Set(['cmd', 'ctrl', 'option', 'shift']);
 const SCROLL_DIRECTIONS = new Set(['up', 'down', 'left', 'right']);
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+
+function canonicalizeCuaKey(raw) {
+  const norm = normalizeKeyToken(raw);
+  if (!norm) return '';
+  return norm === 'alt' ? 'option' : norm;
+}
 
 function parsePositiveInt(raw) {
   if (raw === null || raw === undefined || raw === '') return null;
@@ -139,6 +150,7 @@ export function createControlRouteHandler({
   hostInjector,
   pipManager,
   coop = null,
+  watchdog = null,
   popoutLauncher,
   pluginUpdater,
   updateCoordinator,
@@ -461,6 +473,9 @@ export function createControlRouteHandler({
           updateCoordinator.clearIdleHotUpdateTimer();
         }
       }
+      if (prev.watchdogEnabled !== next.watchdogEnabled || prev.watchdogStallSec !== next.watchdogStallSec) {
+        watchdog?.onSettingsChanged?.();
+      }
       onStateMutated?.('settings_updated');
       sendJson(res, 200, { ok: true, settings: next, pip: getPipStatus() });
       return;
@@ -487,6 +502,7 @@ export function createControlRouteHandler({
       capture.clearCache();
       clearToolsCatalogCache();
       invalidateDriverStatusCache?.();
+      watchdog?.onSettingsChanged?.();
       onStateMutated?.('settings_reset');
       sendJson(res, 200, { ok: true, settings: next, pip: getPipStatus() });
       return;
@@ -1079,6 +1095,167 @@ export function createControlRouteHandler({
       return;
     }
 
+    if (pathname === '/api/coop/step/wait') {
+      if (!coop) {
+        throw new CuaError('UNSUPPORTED', 'Coop coordinator unavailable');
+      }
+      const body = await readJsonBody(req);
+      const instruction = typeof body.instruction === 'string' ? body.instruction : '';
+      const pid = parsePositiveInt(body.pid);
+      const windowId = parsePositiveInt(body.windowId ?? body.window_id);
+      const step = body.step;
+      const totalSteps = body.totalSteps ?? body.total_steps;
+      const timeoutSec = body.timeoutSec ?? body.timeout_sec;
+      const detectWindowChange =
+        body.detectWindowChange !== undefined
+          ? body.detectWindowChange !== false
+          : body.detect_window_change !== false;
+      const conversationId =
+        typeof body.conversationId === 'string'
+          ? body.conversationId
+          : typeof body.conversation_id === 'string'
+            ? body.conversation_id
+            : '';
+
+      const readWindowSnapshot =
+        pid && windowId && bridge && typeof bridge.callTool === 'function'
+          ? async ({ pid: targetPid, windowId: targetWid }) => {
+              const stateRes = await bridge.callTool(
+                'get_window_state',
+                {
+                  pid: targetPid,
+                  window_id: targetWid,
+                  include_screenshot: false,
+                  tree_format: 'markdown',
+                  timeout_ms: 800,
+                },
+                { timeoutMs: 1_200 },
+              );
+              const sc = extractStructuredContent(stateRes) || {};
+              let treeMarkdown = typeof sc.tree_markdown === 'string' ? sc.tree_markdown : '';
+              if (!treeMarkdown && Array.isArray(stateRes?.content)) {
+                const textItem = stateRes.content.find((c) => c?.type === 'text' && typeof c.text === 'string');
+                if (textItem) treeMarkdown = textItem.text;
+              }
+              return {
+                ui_tree_revision: sc.ui_tree_revision,
+                window_title: sc.window_title ?? sc.title ?? '',
+                tree_markdown: treeMarkdown,
+              };
+            }
+          : null;
+
+      const ac = new AbortController();
+      const onDisconnect = () => {
+        if (!res.writableEnded) ac.abort();
+      };
+      res.once('close', onDisconnect);
+      req.socket?.once('close', onDisconnect);
+      try {
+        const result = await coop.waitForUserStep({
+          instruction,
+          pid,
+          windowId,
+          step,
+          totalSteps,
+          timeoutSec,
+          detectWindowChange,
+          conversationId,
+          signal: ac.signal,
+          readWindowSnapshot,
+        });
+        sendJson(res, 200, { ...result, coop: coop.getState() });
+      } finally {
+        res.off?.('close', onDisconnect);
+        req.socket?.off?.('close', onDisconnect);
+      }
+      return;
+    }
+
+    if (pathname === '/api/coop/step/resolve') {
+      if (!coop) {
+        throw new CuaError('UNSUPPORTED', 'Coop coordinator unavailable');
+      }
+      const body = await readJsonBody(req);
+      const resolvedRes = coop.resolveUserStep({
+        id: body.id,
+        action: body.action,
+        note: typeof body.note === 'string' ? body.note : '',
+      });
+      if (!resolvedRes.found) {
+        sendJson(res, 404, {
+          ok: false,
+          code: 'GUIDED_STEP_NOT_FOUND',
+          error: 'Active guided step not found or already resolved',
+          coop: resolvedRes.coop,
+        });
+        return;
+      }
+      sendJson(res, 200, {
+        ok: true,
+        resolved: resolvedRes.resolved,
+        coop: resolvedRes.coop,
+      });
+      return;
+    }
+
+    if (pathname === '/api/coop/watchdog/dismiss') {
+      if (!coop) {
+        throw new CuaError('UNSUPPORTED', 'Coop coordinator unavailable');
+      }
+      const body = await readJsonBody(req);
+      const cleanId = typeof body.id === 'string' ? body.id.trim() : '';
+      if (!cleanId) {
+        throw new CuaError('INVALID_ARGUMENT', 'watchdog alert id must be a non-empty string');
+      }
+      let dismissRes;
+      if (watchdog && typeof watchdog.dismiss === 'function') {
+        dismissRes = watchdog.dismiss(cleanId);
+      } else {
+        const current = coop.getWatchdogAlert?.();
+        if (current && current.id === cleanId) {
+          coop.setWatchdogAlert?.(null);
+          dismissRes = { found: true, dismissedId: cleanId };
+        } else {
+          dismissRes = { found: false };
+        }
+      }
+      if (!dismissRes?.found) {
+        sendJson(res, 404, {
+          ok: false,
+          code: 'WATCHDOG_ALERT_NOT_FOUND',
+          error: 'Active watchdog alert not found or already dismissed',
+          coop: coop.getState(),
+        });
+        return;
+      }
+      sendJson(res, 200, {
+        ok: true,
+        dismissedId: dismissRes.dismissedId || cleanId,
+        coop: coop.getState(),
+      });
+      return;
+    }
+
+    if (pathname === '/api/takeover/handback') {
+      if (!coop) {
+        throw new CuaError('UNSUPPORTED', 'Coop coordinator unavailable');
+      }
+      const body = await readJsonBody(req);
+      const hb = coop.handbackTakeover({
+        note: typeof body.note === 'string' ? body.note : '',
+        resumeAgent: body.resumeAgent !== false,
+      });
+      sendJson(res, 200, {
+        ok: true,
+        handbackNote: hb.handbackNote,
+        resumed: hb.resumed,
+        actionCount: hb.actionCount,
+        coop: hb.coop,
+      });
+      return;
+    }
+
     if (pathname === '/api/takeover/input') {
       const body = await readJsonBody(req);
       const pid = parsePositiveInt(body.pid);
@@ -1090,7 +1267,7 @@ export function createControlRouteHandler({
       if (!TAKEOVER_ACTIONS.has(action)) {
         throw new CuaError(
           'INVALID_ARGUMENT',
-          'action must be one of click, double_click, right_click, scroll, type_text, press_key',
+          'action must be one of click, double_click, right_click, drag, scroll, type_text, press_key, hotkey',
         );
       }
 
@@ -1108,6 +1285,20 @@ export function createControlRouteHandler({
       const hasRawXY =
         (body.x !== undefined && body.x !== null && body.x !== '') ||
         (body.y !== undefined && body.y !== null && body.y !== '');
+      const hasDragNorm =
+        (body.fromNx !== undefined && body.fromNx !== null && body.fromNx !== '') ||
+        (body.fromNy !== undefined && body.fromNy !== null && body.fromNy !== '') ||
+        (body.toNx !== undefined && body.toNx !== null && body.toNx !== '') ||
+        (body.toNy !== undefined && body.toNy !== null && body.toNy !== '');
+      const rawFromX = body.fromX ?? body.from_x;
+      const rawFromY = body.fromY ?? body.from_y;
+      const rawToX = body.toX ?? body.to_x;
+      const rawToY = body.toY ?? body.to_y;
+      const hasDragRaw =
+        (rawFromX !== undefined && rawFromX !== null && rawFromX !== '') ||
+        (rawFromY !== undefined && rawFromY !== null && rawFromY !== '') ||
+        (rawToX !== undefined && rawToX !== null && rawToX !== '') ||
+        (rawToY !== undefined && rawToY !== null && rawToY !== '');
 
       const isScreenshotContextMissingError = (err) => {
         if (!err || typeof err !== 'object') return false;
@@ -1147,10 +1338,96 @@ export function createControlRouteHandler({
         };
       };
 
+      const resolveTakeoverDrag = async ({ force = false } = {}) => {
+        if (hasDragNorm) {
+          const fromNx = parseNormalizedUnitCoord(body.fromNx, 'fromNx');
+          const fromNy = parseNormalizedUnitCoord(body.fromNy, 'fromNy');
+          const toNx = parseNormalizedUnitCoord(body.toNx, 'toNx');
+          const toNy = parseNormalizedUnitCoord(body.toNy, 'toNy');
+          const space =
+            typeof resolveWindowCoordinateSpace === 'function'
+              ? await resolveWindowCoordinateSpace({ pid, windowId, force, groundInput: true })
+              : null;
+          const sw = Number(space?.screenshotSize?.width || 0);
+          const sh = Number(space?.screenshotSize?.height || 0);
+          if (!Number.isFinite(sw) || sw <= 0 || !Number.isFinite(sh) || sh <= 0) {
+            throw new CuaError(
+              'INVALID_TARGET',
+              'Unable to map normalized takeover drag coordinates: target window screenshot dimensions unavailable',
+            );
+          }
+          return {
+            from_x: Math.max(0, Math.min(sw, Math.round(fromNx * sw))),
+            from_y: Math.max(0, Math.min(sh, Math.round(fromNy * sh))),
+            to_x: Math.max(0, Math.min(sw, Math.round(toNx * sw))),
+            to_y: Math.max(0, Math.min(sh, Math.round(toNy * sh))),
+          };
+        }
+        if (force && typeof resolveWindowCoordinateSpace === 'function') {
+          await resolveWindowCoordinateSpace({ pid, windowId, force: true, groundInput: true });
+        }
+        return {
+          from_x: parseTakeoverCoord(rawFromX, 'fromX'),
+          from_y: parseTakeoverCoord(rawFromY, 'fromY'),
+          to_x: parseTakeoverCoord(rawToX, 'toX'),
+          to_y: parseTakeoverCoord(rawToY, 'toY'),
+        };
+      };
+
       if (action === 'click' || action === 'double_click' || action === 'right_click') {
         const pt = await resolveTakeoverPoint();
         toolArgs.x = pt.x;
         toolArgs.y = pt.y;
+      } else if (action === 'drag') {
+        if (!hasDragNorm && !hasDragRaw) {
+          throw new CuaError(
+            'INVALID_ARGUMENT',
+            'drag requires normalized (fromNx/fromNy/toNx/toNy) or raw (fromX/fromY/toX/toY) coordinates',
+          );
+        }
+        const coords = await resolveTakeoverDrag();
+        toolArgs.from_x = coords.from_x;
+        toolArgs.from_y = coords.from_y;
+        toolArgs.to_x = coords.to_x;
+        toolArgs.to_y = coords.to_y;
+
+        if (body.button !== undefined && body.button !== null && body.button !== '') {
+          const btn = typeof body.button === 'string' ? body.button.trim().toLowerCase() : '';
+          if (!DRAG_BUTTONS.has(btn)) {
+            throw new CuaError('INVALID_ARGUMENT', 'drag button must be one of left, right, middle');
+          }
+          toolArgs.button = btn;
+        }
+
+        const rawDuration = body.durationMs ?? body.duration_ms;
+        if (rawDuration !== undefined && rawDuration !== null && rawDuration !== '') {
+          const dur = Number(rawDuration);
+          if (!Number.isFinite(dur) || dur < 0) {
+            throw new CuaError('INVALID_ARGUMENT', 'durationMs must be a finite non-negative number');
+          }
+          toolArgs.duration_ms = Math.max(50, Math.min(3000, Math.round(dur)));
+        } else {
+          toolArgs.duration_ms = 320;
+        }
+
+        const rawMods = body.modifiers !== undefined ? body.modifiers : body.modifier;
+        if (rawMods !== undefined && rawMods !== null) {
+          if (!Array.isArray(rawMods) || rawMods.length > 4) {
+            throw new CuaError('INVALID_ARGUMENT', 'modifiers must be an array of up to 4 modifier names');
+          }
+          const cleanMods = [];
+          for (const m of rawMods) {
+            const canonical = typeof m === 'string' ? canonicalizeCuaKey(m) : '';
+            if (!DRAG_MODIFIERS.has(canonical)) {
+              throw new CuaError('INVALID_ARGUMENT', `Invalid drag modifier: ${String(m)}`);
+            }
+            if (!cleanMods.includes(canonical)) cleanMods.push(canonical);
+          }
+          if (cleanMods.length > 0) {
+            // Matches real cua-driver `drag` schema: array field named `modifier` (NOT `modifiers`).
+            toolArgs.modifier = cleanMods;
+          }
+        }
       } else if (action === 'scroll') {
         let direction = '';
         let amount = 3;
@@ -1234,13 +1511,57 @@ export function createControlRouteHandler({
             toolArgs.modifiers = cleanMods;
           }
         }
+      } else if (action === 'hotkey') {
+        if (!Array.isArray(body.keys) || body.keys.length < 2 || body.keys.length > 5) {
+          throw new CuaError('INVALID_ARGUMENT', 'hotkey keys must be an array of 2..5 key tokens');
+        }
+        const cleanKeys = [];
+        let nonModifierCount = 0;
+        for (const rawKey of body.keys) {
+          if (typeof rawKey !== 'string') {
+            throw new CuaError('INVALID_ARGUMENT', 'hotkey keys must be non-empty strings');
+          }
+          const trimmed = rawKey.trim();
+          if (!trimmed || trimmed.length > 32 || CONTROL_CHAR_RE.test(trimmed)) {
+            throw new CuaError('INVALID_ARGUMENT', 'each hotkey token must be 1..32 non-control characters');
+          }
+          const canonical = canonicalizeCuaKey(trimmed);
+          if (!canonical) {
+            throw new CuaError('INVALID_ARGUMENT', 'hotkey token cannot be empty');
+          }
+          if (HOTKEY_MODIFIERS.has(canonical)) {
+            if (!cleanKeys.includes(canonical)) cleanKeys.push(canonical);
+          } else {
+            nonModifierCount += 1;
+            cleanKeys.push(canonical);
+          }
+        }
+        if (cleanKeys.length < 2 || cleanKeys.length > 5 || nonModifierCount < 1) {
+          throw new CuaError(
+            'INVALID_ARGUMENT',
+            'hotkey requires 2..5 key tokens including at least one non-modifier key',
+          );
+        }
+        toolArgs.keys = cleanKeys;
+        if (hasNorm || hasRawXY) {
+          const pt = await resolveTakeoverPoint();
+          toolArgs.x = pt.x;
+          toolArgs.y = pt.y;
+        }
       }
 
       let toolRes;
       try {
         toolRes = await bridge.callTool(toolName, toolArgs);
       } catch (err) {
-        if ((hasNorm || hasRawXY) && isScreenshotContextMissingError(err)) {
+        if (action === 'drag' && (hasDragNorm || hasDragRaw) && isScreenshotContextMissingError(err)) {
+          const coords = await resolveTakeoverDrag({ force: true });
+          toolArgs.from_x = coords.from_x;
+          toolArgs.from_y = coords.from_y;
+          toolArgs.to_x = coords.to_x;
+          toolArgs.to_y = coords.to_y;
+          toolRes = await bridge.callTool(toolName, toolArgs);
+        } else if (action !== 'drag' && (hasNorm || hasRawXY) && isScreenshotContextMissingError(err)) {
           const pt = await resolveTakeoverPoint({ force: true });
           toolArgs.x = pt.x;
           toolArgs.y = pt.y;
@@ -1250,12 +1571,45 @@ export function createControlRouteHandler({
         }
       }
       capture.clearCache();
+
+      let targetApp = '';
+      if (typeof findWindowByTarget === 'function') {
+        const win = await findWindowByTarget({ pid, windowId, force: false }).catch(() => null);
+        if (win?.appName) targetApp = String(win.appName);
+      }
+      const takeoverSummary =
+        coop?.recordTakeoverAction?.({
+          action,
+          pid,
+          windowId,
+          app: targetApp,
+          ...(action === 'type_text'
+            ? { charCount: body.text.length }
+            : action === 'drag'
+              ? {
+                  fromX: toolArgs.from_x,
+                  fromY: toolArgs.from_y,
+                  toX: toolArgs.to_x,
+                  toY: toolArgs.to_y,
+                  button: toolArgs.button,
+                  modifiers: toolArgs.modifier,
+                }
+              : action === 'hotkey'
+                ? { keys: toolArgs.keys }
+                : action === 'press_key'
+                  ? { key: toolArgs.key, modifiers: toolArgs.modifiers }
+                  : action === 'scroll'
+                    ? { direction: toolArgs.direction, amount: toolArgs.amount }
+                    : { x: toolArgs.x, y: toolArgs.y }),
+        }) ?? null;
+
       sendJson(res, 200, {
         ok: true,
         action,
         pid,
         windowId,
         result: extractStructuredContent(toolRes),
+        takeoverSummary,
       });
       return;
     }

@@ -184,9 +184,16 @@
       reason: '',
       pausedAt: 0,
       pendingGuardrail: null,
+      guidedStep: null,
+      watchdogAlert: null,
+      takeoverSummary: null,
     },
     coopBusy: false,
     guardrailBusy: false,
+    guidedStepBusy: false,
+    watchdogBusy: false,
+    handbackBusy: false,
+    localTakeoverCount: 0,
     annotations: {
       items: [],
       pid: null,
@@ -210,11 +217,35 @@
     btnGrOnce: document.getElementById('btn-gr-once'),
     btnGrSession: document.getElementById('btn-gr-session'),
     btnGrDeny: document.getElementById('btn-gr-deny'),
+    guidedStepCapsule: document.getElementById('guided-step-capsule'),
+    gsIcon: document.getElementById('gs-icon'),
+    gsBadge: document.getElementById('gs-badge'),
+    gsInstruction: document.getElementById('gs-instruction'),
+    btnGsNext: document.getElementById('btn-gs-next'),
+    btnGsSkip: document.getElementById('btn-gs-skip'),
+    btnGsCancel: document.getElementById('btn-gs-cancel'),
+    watchdogCapsule: document.getElementById('watchdog-capsule'),
+    wdIcon: document.getElementById('wd-icon'),
+    wdBadge: document.getElementById('wd-badge'),
+    wdSummary: document.getElementById('wd-summary'),
+    btnWdTakeover: document.getElementById('btn-wd-takeover'),
+    btnWdPause: document.getElementById('btn-wd-pause'),
+    btnWdDismiss: document.getElementById('btn-wd-dismiss'),
     agentPausedBar: document.getElementById('agent-paused-bar'),
     agentPausedReason: document.getElementById('agent-paused-reason'),
     agentPausedNote: document.getElementById('agent-paused-note'),
     btnAgentResume: document.getElementById('btn-agent-resume'),
     btnAgentAbort: document.getElementById('btn-agent-abort'),
+    handbackBar: document.getElementById('handback-bar'),
+    handbackIcon: document.getElementById('handback-icon'),
+    handbackNote: document.getElementById('handback-note'),
+    btnHandback: document.getElementById('btn-handback'),
+    handbackLabel: document.getElementById('handback-label'),
+    lbHandbackBar: document.getElementById('lb-handback-bar'),
+    lbHandbackIcon: document.getElementById('lb-handback-icon'),
+    lbHandbackNote: document.getElementById('lb-handback-note'),
+    btnLbHandback: document.getElementById('btn-lb-handback'),
+    lbHandbackLabel: document.getElementById('lb-handback-label'),
     btnAgentPauseStandby: document.getElementById('btn-agent-pause-standby'),
     agentPauseStandbyLabel: document.getElementById('agent-pause-standby-label'),
     btnAgentPauseInline: document.getElementById('btn-agent-pause-inline'),
@@ -347,6 +378,7 @@
   let takeoverClickTimer = null;
   let takeoverWheelTimer = null;
   let pendingTakeoverWheel = null;
+  let lbTakeoverDragTracker = null;
   let activityFocusTimer = null;
   let lastSurfacedRecError = '';
   let xrayPointerDown = null;
@@ -2357,6 +2389,107 @@
     }
   }
 
+  function getEffectiveTakeoverCount() {
+    return Math.max(Number(state.coop.takeoverSummary?.count || 0), Number(state.localTakeoverCount || 0));
+  }
+
+  function syncGuidedStepUI() {
+    if (IS_VIEWER) return;
+    const gs = state.coop.guidedStep;
+    const active = Boolean(gs && gs.id);
+    if (el.gsIcon && !el.gsIcon.innerHTML) {
+      el.gsIcon.innerHTML = getIcon('stepNext');
+    }
+    if (el.guidedStepCapsule) {
+      el.guidedStepCapsule.classList.toggle('hidden', !active);
+      el.guidedStepCapsule.classList.toggle('over-lightbox', active && state.expanded);
+    }
+    if (active) {
+      const stepNum = Number(gs.step || 0);
+      const totalNum = Number(gs.totalSteps || 0);
+      if (el.gsBadge) {
+        el.gsBadge.textContent =
+          stepNum > 0 && totalNum > 0
+            ? t('coop.step.badge', { step: stepNum, total: totalNum })
+            : t('coop.step.badge_single');
+      }
+      if (el.gsInstruction) {
+        el.gsInstruction.textContent = String(gs.instruction || '').trim();
+      }
+    }
+    const busy = Boolean(state.guidedStepBusy);
+    for (const btn of [el.btnGsNext, el.btnGsSkip, el.btnGsCancel]) {
+      if (!btn) continue;
+      btn.disabled = !active || busy;
+      btn.classList.toggle('is-busy', busy);
+    }
+  }
+
+  function syncWatchdogUI() {
+    if (IS_VIEWER) return;
+    const wd = state.coop.watchdogAlert;
+    const active = Boolean(wd && wd.id);
+    if (el.wdIcon && !el.wdIcon.innerHTML) {
+      el.wdIcon.innerHTML = getIcon('watchdog');
+    }
+    if (el.watchdogCapsule) {
+      el.watchdogCapsule.classList.toggle('hidden', !active);
+      el.watchdogCapsule.classList.toggle('over-lightbox', active && state.expanded);
+    }
+    if (active) {
+      if (el.wdBadge) {
+        el.wdBadge.textContent =
+          wd.kind === 'dialog' ? t('coop.watchdog.badge_dialog') : t('coop.watchdog.badge_stall');
+      }
+      if (el.wdSummary) {
+        el.wdSummary.textContent = String(wd.summary || wd.title || '').trim();
+      }
+    }
+    const busy = Boolean(state.watchdogBusy || state.coopBusy);
+    for (const btn of [el.btnWdTakeover, el.btnWdPause, el.btnWdDismiss]) {
+      if (!btn) continue;
+      btn.disabled = !active || busy;
+      btn.classList.toggle('is-busy', busy);
+    }
+  }
+
+  function syncHandbackUI() {
+    if (IS_VIEWER) return;
+    const count = getEffectiveTakeoverCount();
+    const showInLightbox = Boolean(state.expanded && (state.takeover || count > 0 || state.coop.paused));
+    const showInAux = Boolean(!state.expanded && count > 0);
+    const labelText =
+      count > 0 ? t('coop.handback.btn_count', { count }) : t('coop.handback.btn');
+    const busy = Boolean(state.handbackBusy);
+
+    if (el.handbackIcon && !el.handbackIcon.innerHTML) {
+      el.handbackIcon.innerHTML = getIcon('handback');
+    }
+    if (el.lbHandbackIcon && !el.lbHandbackIcon.innerHTML) {
+      el.lbHandbackIcon.innerHTML = getIcon('handback');
+    }
+    if (el.handbackBar) {
+      el.handbackBar.classList.toggle('hidden', !showInAux);
+    }
+    if (el.handbackLabel) {
+      el.handbackLabel.textContent = labelText;
+    }
+    if (el.btnHandback) {
+      el.btnHandback.disabled = !showInAux || busy;
+      el.btnHandback.classList.toggle('is-busy', busy);
+    }
+    if (el.lbHandbackBar) {
+      el.lbHandbackBar.classList.toggle('hidden', !showInLightbox);
+    }
+    if (el.lbHandbackLabel) {
+      el.lbHandbackLabel.textContent = labelText;
+    }
+    if (el.btnLbHandback) {
+      el.btnLbHandback.disabled = !showInLightbox || busy;
+      el.btnLbHandback.classList.toggle('is-busy', busy);
+    }
+  }
+
   function applyCoopState(raw, { notifyReasonToast = false } = {}) {
     if (IS_VIEWER || !raw || typeof raw !== 'object') return;
     const src = raw.coop && typeof raw.coop === 'object' ? raw.coop : raw;
@@ -2376,8 +2509,24 @@
     if (src.activeAnnotations !== undefined) {
       applyAnnotationsState(src.activeAnnotations);
     }
+    if (src.guidedStep !== undefined) {
+      state.coop.guidedStep = src.guidedStep && src.guidedStep.id ? src.guidedStep : null;
+    }
+    if (src.watchdogAlert !== undefined) {
+      state.coop.watchdogAlert = src.watchdogAlert && src.watchdogAlert.id ? src.watchdogAlert : null;
+    }
+    if (src.takeoverSummary !== undefined) {
+      state.coop.takeoverSummary =
+        src.takeoverSummary && Number(src.takeoverSummary.count || 0) > 0 ? src.takeoverSummary : null;
+      if (!state.coop.takeoverSummary) {
+        state.localTakeoverCount = 0;
+      }
+    }
     syncAgentPauseUI();
     syncGuardrailUI();
+    syncGuidedStepUI();
+    syncWatchdogUI();
+    syncHandbackUI();
 
     if (notifyReasonToast && !wasPaused && state.coop.paused) {
       const r = String(state.coop.reason || '').toLowerCase();
@@ -2386,6 +2535,133 @@
       } else if (r === 'mouse_override' || r === 'human_mouse_override' || r === 'humanmouseoverride') {
         showToast(t('coop.toast_paused_mouse'));
       }
+    }
+  }
+
+  async function resolveGuidedStep(action) {
+    if (IS_VIEWER || state.guidedStepBusy) return;
+    const gs = state.coop.guidedStep;
+    if (!gs?.id) return;
+    state.guidedStepBusy = true;
+    syncGuidedStepUI();
+    try {
+      const res = await apiFetch('/api/coop/step/resolve', {
+        method: 'POST',
+        body: JSON.stringify({ id: gs.id, action }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.ok === false) {
+        throw new Error(data?.error || `HTTP ${res.status}`);
+      }
+      if (data?.coop) {
+        applyCoopState(data.coop);
+      } else {
+        state.coop.guidedStep = null;
+        syncGuidedStepUI();
+      }
+      const toastKey =
+        action === 'next'
+          ? 'coop.step.toast_next'
+          : action === 'skip'
+            ? 'coop.step.toast_skip'
+            : 'coop.step.toast_cancel';
+      showToast(t(toastKey));
+    } catch (err) {
+      showToast(t('coop.step.toast_fail', { err: err?.message || 'failed' }), { isError: true });
+    } finally {
+      state.guidedStepBusy = false;
+      syncGuidedStepUI();
+    }
+  }
+
+  async function dismissWatchdogAlert() {
+    if (IS_VIEWER || state.watchdogBusy) return;
+    const wd = state.coop.watchdogAlert;
+    if (!wd?.id) return;
+    state.watchdogBusy = true;
+    syncWatchdogUI();
+    try {
+      const res = await apiFetch('/api/coop/watchdog/dismiss', {
+        method: 'POST',
+        body: JSON.stringify({ id: wd.id }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.ok === false) {
+        throw new Error(data?.error || `HTTP ${res.status}`);
+      }
+      if (data?.coop) {
+        applyCoopState(data.coop);
+      } else {
+        state.coop.watchdogAlert = null;
+        syncWatchdogUI();
+      }
+      showToast(t('coop.watchdog.toast_dismissed'));
+    } catch (err) {
+      showToast(t('coop.watchdog.toast_dismiss_fail', { err: err?.message || 'failed' }), { isError: true });
+    } finally {
+      state.watchdogBusy = false;
+      syncWatchdogUI();
+    }
+  }
+
+  function triggerWatchdogTakeover() {
+    if (IS_VIEWER) return;
+    const wd = state.coop.watchdogAlert;
+    const wdPid = Number(wd?.pid || 0);
+    let wdWid = Number(wd?.windowId || 0);
+    if (wdPid > 0 && wdWid <= 0) {
+      const match = (state.windows || []).find((w) => Number(w.pid) === wdPid && Number(w.windowId) > 0);
+      if (match) wdWid = Number(match.windowId);
+    }
+    if (wdPid > 0 && wdWid > 0) {
+      selectWindowForInlinePreview({ pid: wdPid, windowId: wdWid });
+    } else if (state.selected) {
+      state.previewOpen = true;
+      syncControlsUI();
+    } else if (Array.isArray(state.windows) && state.windows[0]?.pid && state.windows[0]?.windowId) {
+      selectWindowForInlinePreview({ pid: state.windows[0].pid, windowId: state.windows[0].windowId });
+    }
+    if (!state.expanded) {
+      openLightbox();
+    }
+    setTakeoverMode(true);
+  }
+
+  async function handBackToAgent(noteInputEl = null) {
+    if (IS_VIEWER || state.handbackBusy) return;
+    const sourceNote =
+      noteInputEl?.value !== undefined
+        ? noteInputEl.value
+        : (state.expanded ? el.lbHandbackNote?.value : el.handbackNote?.value) || '';
+    const note = String(sourceNote || '').trim();
+    state.handbackBusy = true;
+    syncHandbackUI();
+    try {
+      const payload = { resumeAgent: true };
+      if (note) payload.note = note;
+      const res = await apiFetch('/api/takeover/handback', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.ok === false) {
+        throw new Error(data?.error || `HTTP ${res.status}`);
+      }
+      if (el.handbackNote) el.handbackNote.value = '';
+      if (el.lbHandbackNote) el.lbHandbackNote.value = '';
+      state.localTakeoverCount = 0;
+      state.coop.takeoverSummary = null;
+      if (data?.coop) {
+        applyCoopState(data.coop);
+      }
+      setTakeoverMode(false, { silent: true });
+      syncHandbackUI();
+      showToast(data?.resumed ? t('coop.handback.toast_ok_resumed') : t('coop.handback.toast_ok'));
+    } catch (err) {
+      showToast(t('coop.handback.toast_fail', { err: err?.message || 'failed' }), { isError: true });
+    } finally {
+      state.handbackBusy = false;
+      syncHandbackUI();
     }
   }
 
@@ -2542,6 +2818,7 @@
       el.lbTakeoverLayer.classList.toggle('hidden', !active);
       el.lbTakeoverLayer.setAttribute('aria-hidden', active ? 'false' : 'true');
     }
+    syncHandbackUI();
   }
 
   function setTakeoverMode(nextActive, { silent = false, restoreXray = true } = {}) {
@@ -2568,6 +2845,7 @@
     const shouldRestoreXray = restoreXray && state.takeoverPausedXray && state.expanded;
     state.takeover = false;
     state.takeoverPausedXray = false;
+    lbTakeoverDragTracker?.cancel?.();
     clearTimeout(takeoverClickTimer);
     takeoverClickTimer = null;
     clearTimeout(takeoverWheelTimer);
@@ -2641,6 +2919,14 @@
       const data = await res.json().catch(() => ({}));
       if (!res.ok || data?.ok === false) {
         throw new Error(data?.error || `HTTP ${res.status}`);
+      }
+      if (data?.coop) {
+        applyCoopState(data.coop);
+      } else if (data?.takeoverSummary) {
+        applyCoopState({ takeoverSummary: data.takeoverSummary });
+      } else {
+        state.localTakeoverCount += 1;
+        syncHandbackUI();
       }
       state.lastEtag = '';
       if (!state.paused && (IS_VIEWER || state.previewOpen || state.expanded)) {
@@ -2935,6 +3221,9 @@
     syncXrayUI();
     syncTakeoverUI();
     syncGuardrailUI();
+    syncGuidedStepUI();
+    syncWatchdogUI();
+    syncHandbackUI();
     repositionAnnotationsOverlay();
     scheduleNextFrame(10);
   }
@@ -2950,6 +3239,9 @@
     viewport.scheduleRender();
     syncVirtualCursors();
     syncGuardrailUI();
+    syncGuidedStepUI();
+    syncWatchdogUI();
+    syncHandbackUI();
     repositionAnnotationsOverlay();
     scheduleNextFrame(10);
   }
@@ -3924,10 +4216,39 @@
         }
       });
 
-      // v0.4.0 Admin-only Guardrail, Agent Pause/Resume, Annotations Clear & Direct Takeover
+      // v0.4.0 & v0.5.0 Admin-only Guardrail, Guided Step, Watchdog, Agent Pause/Resume, Hand-Back & Direct Takeover
       el.btnGrOnce?.addEventListener('click', () => void resolveGuardrailDecision('allow_once'));
       el.btnGrSession?.addEventListener('click', () => void resolveGuardrailDecision('allow_session'));
       el.btnGrDeny?.addEventListener('click', () => void resolveGuardrailDecision('deny'));
+
+      el.btnGsNext?.addEventListener('click', () => void resolveGuidedStep('next'));
+      el.btnGsSkip?.addEventListener('click', () => void resolveGuidedStep('skip'));
+      el.btnGsCancel?.addEventListener('click', () => void resolveGuidedStep('cancel'));
+
+      el.btnWdTakeover?.addEventListener('click', () => triggerWatchdogTakeover());
+      el.btnWdPause?.addEventListener('click', () => void pauseAgentExecution('manual'));
+      el.btnWdDismiss?.addEventListener('click', () => void dismissWatchdogAlert());
+
+      el.btnHandback?.addEventListener('click', () => void handBackToAgent(el.handbackNote));
+      el.btnLbHandback?.addEventListener('click', () => void handBackToAgent(el.lbHandbackNote));
+      el.handbackNote?.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          void handBackToAgent(el.handbackNote);
+        } else if (ev.key === 'Escape') {
+          ev.preventDefault();
+          el.handbackNote?.blur?.();
+        }
+      });
+      el.lbHandbackNote?.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          void handBackToAgent(el.lbHandbackNote);
+        } else if (ev.key === 'Escape') {
+          ev.preventDefault();
+          el.lbHandbackNote?.blur?.();
+        }
+      });
 
       const onToggleAgentPause = () => {
         if (state.coop.paused) {
@@ -3962,13 +4283,46 @@
       });
 
       if (el.lbTakeoverLayer) {
-        el.lbTakeoverLayer.addEventListener('pointerdown', (ev) => {
-          if (!state.takeover || !state.expanded) return;
-          ev.stopPropagation();
-        });
+        if (typeof SHARED?.createTakeoverDragTracker === 'function') {
+          lbTakeoverDragTracker = SHARED.createTakeoverDragTracker({
+            layerEl: el.lbTakeoverLayer,
+            mapPoint: mapLightboxClientPoint,
+            isEnabled: () => Boolean(!IS_VIEWER && state.takeover && state.expanded),
+            stopPropagation: true,
+            onClick(pt) {
+              clearTimeout(takeoverClickTimer);
+              takeoverClickTimer = setTimeout(() => {
+                takeoverClickTimer = null;
+                void sendTakeoverInput({ action: 'click', nx: pt.nx, ny: pt.ny }, pt);
+              }, 180);
+            },
+            onDrag(drag) {
+              clearTimeout(takeoverClickTimer);
+              takeoverClickTimer = null;
+              const payload = {
+                action: 'drag',
+                fromNx: drag.fromNx,
+                fromNy: drag.fromNy,
+                toNx: drag.toNx,
+                toNy: drag.toNy,
+                durationMs: drag.durationMs,
+              };
+              if (Array.isArray(drag.modifiers) && drag.modifiers.length > 0) {
+                payload.modifiers = drag.modifiers;
+              }
+              void sendTakeoverInput(payload, drag.toPt);
+            },
+          });
+        } else {
+          el.lbTakeoverLayer.addEventListener('pointerdown', (ev) => {
+            if (!state.takeover || !state.expanded) return;
+            ev.stopPropagation();
+          });
+        }
         el.lbTakeoverLayer.addEventListener('click', (ev) => {
           if (!state.takeover || !state.expanded) return;
           ev.stopPropagation();
+          if (lbTakeoverDragTracker?.wasRecentlyHandled?.()) return;
           if (ev.button !== undefined && ev.button !== 0) return;
           const pt = mapLightboxClientPoint(ev.clientX, ev.clientY);
           if (!pt) return;
@@ -3987,6 +4341,7 @@
           if (!state.takeover || !state.expanded) return;
           ev.preventDefault();
           ev.stopPropagation();
+          lbTakeoverDragTracker?.cancel?.();
           clearTimeout(takeoverClickTimer);
           takeoverClickTimer = null;
           const pt = mapLightboxClientPoint(ev.clientX, ev.clientY);
@@ -4518,6 +4873,8 @@
       clearTimeout(takeoverWheelTimer);
       takeoverWheelTimer = null;
       pendingTakeoverWheel = null;
+      lbTakeoverDragTracker?.destroy?.();
+      lbTakeoverDragTracker = null;
       clearXrayOverlay({ disable: true });
       clearTimeout(pollTimer);
       pollTimer = null;
@@ -4627,6 +4984,9 @@
   if (!IS_VIEWER) {
     syncAgentPauseUI();
     syncGuardrailUI();
+    syncGuidedStepUI();
+    syncWatchdogUI();
+    syncHandbackUI();
     syncTakeoverUI();
     syncAnnotationsButtons();
   }
@@ -4639,6 +4999,9 @@
     if (!IS_VIEWER) {
       syncAgentPauseUI();
       syncGuardrailUI();
+      syncGuidedStepUI();
+      syncWatchdogUI();
+      syncHandbackUI();
       syncTakeoverUI();
       syncAnnotationsButtons();
     }

@@ -826,9 +826,8 @@ test('SHARED.mapClientPointToTarget round-trips createVirtualCursorOverlay.mapPo
     modifiers: ['shift'],
   });
   assert.deepEqual(plain(S.mapKeyboardEventToTakeover({ key: 'v', metaKey: true })), {
-    action: 'press_key',
-    key: 'v',
-    modifiers: ['cmd'],
+    action: 'hotkey',
+    keys: ['cmd', 'v'],
   });
   assert.equal(S.mapKeyboardEventToTakeover({ key: 'Escape' }), null);
   assert.equal(S.mapKeyboardEventToTakeover({ key: 'Shift' }), null);

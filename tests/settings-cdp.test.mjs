@@ -182,17 +182,17 @@ test('MCP proxy hot-reloads tool profile changes from shared settingsStore witho
   try {
     await send('initialize', { protocolVersion: '2024-11-05' });
     const list1 = await send('tools/list');
-    assert.deepEqual(list1.result.tools.map((t) => t.name), ['list_windows', 'click', 'annotate_screen']);
+    assert.deepEqual(list1.result.tools.map((t) => t.name), ['list_windows', 'click', 'annotate_screen', 'wait_for_user_step']);
 
     // Mutate settings on disk to enable `start_recording` via extraTools
     settingsStore.update({ extraTools: ['start_recording'] });
     const list2 = await send('tools/list');
-    assert.deepEqual(list2.result.tools.map((t) => t.name), ['list_windows', 'click', 'start_recording', 'annotate_screen']);
+    assert.deepEqual(list2.result.tools.map((t) => t.name), ['list_windows', 'click', 'start_recording', 'annotate_screen', 'wait_for_user_step']);
 
     // Switch to minimal profile -> strips click
     settingsStore.update({ toolProfile: 'minimal', extraTools: [] });
     const list3 = await send('tools/list');
-    assert.deepEqual(list3.result.tools.map((t) => t.name), ['list_windows', 'annotate_screen']);
+    assert.deepEqual(list3.result.tools.map((t) => t.name), ['list_windows', 'annotate_screen', 'wait_for_user_step']);
   } finally {
     proxy.close();
     rmSync(dir, { recursive: true, force: true });
@@ -308,8 +308,9 @@ test('Sidecar exposes /settings, /api/settings, /api/diagnostics, /api/telemetry
       headers: { 'X-Sidecar-Token': 'admin-tok', Origin: 'plugin://agy-computer-use--live_pane-54267' },
     }).then((r) => r.json());
     assert.equal(getSet.ok, true);
-    assert.equal(getSet.toolsCatalog.length, 3);
+    assert.equal(getSet.toolsCatalog.length, 4);
     assert.ok(getSet.toolsCatalog.some((t) => t.name === 'annotate_screen'));
+    assert.ok(getSet.toolsCatalog.some((t) => t.name === 'wait_for_user_step'));
     const listWinTool = getSet.toolsCatalog.find((t) => t.name === 'list_windows');
     assert.equal(listWinTool.summary, 'List visible desktop windows.');
     assert.match(listWinTool.description, /Returns PIDs/);
@@ -538,8 +539,9 @@ test('settings language sanitization and clean UI without trycua/cua noise', asy
       const toolDocsSrc = await toolDocsRes.text();
       const fakeWin = {};
       new Function('window', toolDocsSrc)(fakeWin);
-      assert.equal(Object.keys(fakeWin.AgyCuToolDocsZh.tools).length, 64);
+      assert.equal(Object.keys(fakeWin.AgyCuToolDocsZh.tools).length, 65);
       assert.ok(fakeWin.AgyCuToolDocsZh.tools.annotate_screen);
+      assert.ok(fakeWin.AgyCuToolDocsZh.tools.wait_for_user_step);
       assert.ok(fakeWin.AgyCuToolDocsZh.tools.get_window_state.description.length > 40);
       assert.ok(fakeWin.AgyCuToolDocsZh.params.element_token.length > 10);
 

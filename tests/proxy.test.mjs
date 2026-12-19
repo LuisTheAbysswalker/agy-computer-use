@@ -159,7 +159,7 @@ test('MCP proxy filters tools/list, appends sidecar hint, and fails closed on st
     const list = await client.send('tools/list');
     assert.deepEqual(
       list.result.tools.map((t) => t.name),
-      ['list_windows', 'run_steps', 'annotate_screen'],
+      ['list_windows', 'run_steps', 'annotate_screen', 'wait_for_user_step'],
     );
 
     // Stripped tool fails closed and is NEVER forwarded to upstream
@@ -314,7 +314,7 @@ test('MCP proxy lazily discovers cua-driver if installed after initial startup',
     const liveList = await client.send('tools/list');
     assert.deepEqual(
       liveList.result.tools.map((t) => t.name),
-      ['list_windows', 'annotate_screen'],
+      ['list_windows', 'annotate_screen', 'wait_for_user_step'],
     );
   } finally {
     client.close();
@@ -370,7 +370,7 @@ test('MCP proxy ignores server-initiated requests with colliding IDs and handles
     assert.equal(client.serverRequests[0].method, 'ping');
     assert.deepEqual(
       list.result.tools.map((t) => t.name),
-      ['list_windows', 'annotate_screen'],
+      ['list_windows', 'annotate_screen', 'wait_for_user_step'],
     );
 
     // Crash upstream #0, queue two concurrent calls during stalled re-init on upstream #1,

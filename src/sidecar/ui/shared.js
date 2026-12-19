@@ -56,6 +56,12 @@
       '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.1l4.8 1.9v3.6c0 3.1-2 5.4-4.8 6.3-2.8-.9-4.8-3.2-4.8-6.3V4L8 2.1z"/><path d="M8 5.4v2.9M8 10.6h.01"/></svg>',
     clearAnnotations:
       '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.6" y="3.2" width="10.8" height="7.6" rx="1.5"/><path d="M5.6 13.2h4.8M6.2 5.4l3.6 3.2M9.8 5.4l-3.6 3.2"/></svg>',
+    stepNext:
+      '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.2 3.6L9.4 8l-5.2 4.4M11.6 3.8v8.4"/></svg>',
+    watchdog:
+      '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.4L14 13.2H2L8 2.4z"/><path d="M8 6.4v3.2M8 11.4h.01"/></svg>',
+    handback:
+      '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.2 4.2L2.6 7.8l3.6 3.6"/><path d="M3 7.8h6.4a3.6 3.6 0 0 1 0 7.2H8"/></svg>',
   });
 
   function readAndScrubToken(boot = null) {
@@ -690,18 +696,40 @@
 
   const TAKEOVER_SPECIAL_KEYS = Object.freeze({
     Enter: 'Return',
+    Return: 'Return',
     Backspace: 'Backspace',
     Delete: 'Delete',
     Tab: 'Tab',
     ArrowUp: 'Up',
+    Up: 'Up',
     ArrowDown: 'Down',
+    Down: 'Down',
     ArrowLeft: 'Left',
+    Left: 'Left',
     ArrowRight: 'Right',
+    Right: 'Right',
     Home: 'Home',
     End: 'End',
     PageUp: 'PageUp',
     PageDown: 'PageDown',
     ' ': 'Space',
+    Space: 'Space',
+  });
+
+  const TAKEOVER_HOTKEY_KEY_NAMES = Object.freeze({
+    Return: 'return',
+    Backspace: 'backspace',
+    Delete: 'delete',
+    Tab: 'tab',
+    Up: 'up',
+    Down: 'down',
+    Left: 'left',
+    Right: 'right',
+    Home: 'home',
+    End: 'end',
+    PageUp: 'pageup',
+    PageDown: 'pagedown',
+    Space: 'space',
   });
 
   const TAKEOVER_MODIFIER_ONLY = new Set([
@@ -716,31 +744,69 @@
     'Process',
   ]);
 
+  function extractPointerModifiers(ev) {
+    const mods = [];
+    if (ev?.metaKey || ev?.meta) mods.push('cmd');
+    if (ev?.ctrlKey || ev?.ctrl) mods.push('ctrl');
+    if (ev?.altKey || ev?.alt) mods.push('option');
+    if (ev?.shiftKey || ev?.shift) mods.push('shift');
+    return mods;
+  }
+
+  function resolveKeyFromCode(code) {
+    if (typeof code !== 'string' || !code) return '';
+    const keyMatch = /^Key([A-Z])$/.exec(code);
+    if (keyMatch) return keyMatch[1].toLowerCase();
+    const digitMatch = /^Digit([0-9])$/.exec(code);
+    if (digitMatch) return digitMatch[1];
+    return '';
+  }
+
   /**
-   * Translates a browser KeyboardEvent into a `/api/takeover/input` payload
-   * (`type_text` for printable characters without command/ctrl/alt modifiers,
-   * `press_key` for functional keys or modified shortcuts). Returns `null` for ignored keys.
+   * Translates a browser KeyboardEvent (or Swift performKeyEquivalent payload) into a
+   * `/api/takeover/input` payload:
+   * - `hotkey` (`{ action: 'hotkey', keys: [...] }`) for Cmd/Ctrl/Option modifier chords
+   * - `type_text` for printable characters without command/ctrl/option modifiers
+   * - `press_key` for single functional keys (with optional Shift)
+   * Returns `null` for Escape (which exits Takeover) and modifier-only keys.
    */
   function mapKeyboardEventToTakeover(ev) {
     if (!ev || typeof ev.key !== 'string' || !ev.key) return null;
     const rawKey = ev.key;
     if (TAKEOVER_MODIFIER_ONLY.has(rawKey)) return null;
 
-    const hasCmd = Boolean(ev.metaKey);
-    const hasCtrl = Boolean(ev.ctrlKey);
-    const hasAlt = Boolean(ev.altKey);
-    const hasShift = Boolean(ev.shiftKey);
+    const hasCmd = Boolean(ev.metaKey || ev.meta);
+    const hasCtrl = Boolean(ev.ctrlKey || ev.ctrl);
+    const hasAlt = Boolean(ev.altKey || ev.alt);
+    const hasShift = Boolean(ev.shiftKey || ev.shift);
+    const hasChordModifier = hasCmd || hasCtrl || hasAlt;
 
     const special = TAKEOVER_SPECIAL_KEYS[rawKey] || null;
-    if (!special && rawKey.length === 1 && !hasCmd && !hasCtrl && !hasAlt) {
+    if (!special && rawKey.length === 1 && !hasChordModifier) {
       return { action: 'type_text', text: rawKey };
     }
 
     const modifiers = [];
     if (hasCmd) modifiers.push('cmd');
     if (hasCtrl) modifiers.push('ctrl');
-    if (hasAlt) modifiers.push('alt');
+    if (hasAlt) modifiers.push('option');
     if (hasShift) modifiers.push('shift');
+
+    if (hasChordModifier) {
+      let keyToken = '';
+      if (special) {
+        keyToken = TAKEOVER_HOTKEY_KEY_NAMES[special] || special.toLowerCase();
+      } else if (/^F([1-9]|1[0-2])$/i.test(rawKey)) {
+        keyToken = rawKey.toLowerCase();
+      } else if (rawKey.length === 1) {
+        const ascii = rawKey.charCodeAt(0) >= 32 && rawKey.charCodeAt(0) <= 126;
+        keyToken = ascii ? rawKey.toLowerCase() : resolveKeyFromCode(ev.code) || rawKey.toLowerCase();
+      } else {
+        keyToken = resolveKeyFromCode(ev.code);
+      }
+      if (!keyToken) return null;
+      return { action: 'hotkey', keys: [...modifiers, keyToken] };
+    }
 
     if (special) {
       if (rawKey === ' ' && modifiers.length === 0) {
@@ -751,15 +817,246 @@
         : { action: 'press_key', key: special };
     }
 
-    if (rawKey.length === 1 && (hasCmd || hasCtrl || hasAlt)) {
-      return { action: 'press_key', key: rawKey.toLowerCase(), modifiers };
-    }
     if (/^F([1-9]|1[0-2])$/.test(rawKey)) {
       return modifiers.length > 0
         ? { action: 'press_key', key: rawKey, modifiers }
         : { action: 'press_key', key: rawKey };
     }
     return null;
+  }
+
+  /**
+   * Shared pointer click-vs-drag tracker for Expanded PiP and Lightbox Takeover.
+   * Renders a subtle dashed drag preview line on `layerEl` once movement reaches
+   * `thresholdPx`, invoking `onClick` (< threshold) or `onDrag` (>= threshold),
+   * and cleans up cleanly on pointercancel / cancel / destroy.
+   */
+  function createTakeoverDragTracker({
+    layerEl = null,
+    mapPoint = null,
+    onClick = null,
+    onDrag = null,
+    thresholdPx = 6,
+    isEnabled = null,
+    stopPropagation = false,
+  } = {}) {
+    const threshold = Math.max(2, Number(thresholdPx) || 6);
+    let active = null;
+    let lastHandledAt = 0;
+    let lastHandledKind = '';
+    let destroyed = false;
+    let previewSvg = null;
+    let previewLine = null;
+    let previewStartDot = null;
+    let previewEndDot = null;
+
+    function ensurePreviewNodes() {
+      if (!layerEl) return false;
+      if (previewSvg && previewLine) return true;
+      const doc = layerEl.ownerDocument || (typeof document !== 'undefined' ? document : null);
+      if (!doc) return false;
+      previewSvg = createSvgEl(doc, 'svg');
+      if (!previewSvg) return false;
+      previewSvg.setAttribute?.('class', 'takeover-drag-preview');
+      previewSvg.classList?.add('takeover-drag-preview');
+      previewLine = createSvgEl(doc, 'line');
+      if (previewLine) {
+        previewLine.setAttribute?.('class', 'takeover-drag-line');
+        previewLine.classList?.add('takeover-drag-line');
+        previewSvg.appendChild?.(previewLine);
+      }
+      previewStartDot = createSvgEl(doc, 'circle');
+      if (previewStartDot) {
+        previewStartDot.setAttribute?.('class', 'takeover-drag-dot');
+        previewStartDot.classList?.add('takeover-drag-dot');
+        previewStartDot.setAttribute?.('r', '3.5');
+        previewSvg.appendChild?.(previewStartDot);
+      }
+      previewEndDot = createSvgEl(doc, 'circle');
+      if (previewEndDot) {
+        previewEndDot.setAttribute?.('class', 'takeover-drag-dot takeover-drag-dot-end');
+        previewEndDot.classList?.add('takeover-drag-dot', 'takeover-drag-dot-end');
+        previewEndDot.setAttribute?.('r', '4');
+        previewSvg.appendChild?.(previewEndDot);
+      }
+      layerEl.appendChild?.(previewSvg);
+      return true;
+    }
+
+    function hidePreview() {
+      if (previewSvg) {
+        previewSvg.classList?.remove('visible');
+      }
+    }
+
+    function updatePreview(fromPt, toPt) {
+      if (!fromPt || !toPt || !ensurePreviewNodes()) return;
+      previewLine?.setAttribute?.('x1', String(fromPt.vx));
+      previewLine?.setAttribute?.('y1', String(fromPt.vy));
+      previewLine?.setAttribute?.('x2', String(toPt.vx));
+      previewLine?.setAttribute?.('y2', String(toPt.vy));
+      previewStartDot?.setAttribute?.('cx', String(fromPt.vx));
+      previewStartDot?.setAttribute?.('cy', String(fromPt.vy));
+      previewEndDot?.setAttribute?.('cx', String(toPt.vx));
+      previewEndDot?.setAttribute?.('cy', String(toPt.vy));
+      previewSvg?.classList?.add('visible');
+    }
+
+    function releaseCapture(pointerId) {
+      if (pointerId === undefined || pointerId === null) return;
+      try {
+        layerEl?.releasePointerCapture?.(pointerId);
+      } catch {
+        // Ignore unsupported or already-released pointer capture.
+      }
+    }
+
+    function cancel() {
+      if (active) {
+        releaseCapture(active.pointerId);
+        active = null;
+      }
+      hidePreview();
+    }
+
+    function handlePointerDown(ev) {
+      if (destroyed) return;
+      if (typeof isEnabled === 'function' && !isEnabled(ev)) return;
+      if (ev.button !== undefined && ev.button !== 0) return;
+      if (stopPropagation) {
+        ev.stopPropagation?.();
+      }
+      if (typeof mapPoint !== 'function') return;
+      const startPt = mapPoint(ev.clientX, ev.clientY);
+      if (!startPt) return;
+      active = {
+        pointerId: ev.pointerId,
+        downClientX: Number(ev.clientX),
+        downClientY: Number(ev.clientY),
+        startPt,
+        lastPt: startPt,
+        startedAt: Date.now(),
+        dragging: false,
+      };
+      if (ev.pointerId !== undefined && ev.pointerId !== null) {
+        try {
+          layerEl?.setPointerCapture?.(ev.pointerId);
+        } catch {
+          // Ignore unsupported pointer capture.
+        }
+      }
+    }
+
+    function handlePointerMove(ev) {
+      if (destroyed || !active) return;
+      if (active.pointerId !== undefined && ev.pointerId !== undefined && ev.pointerId !== active.pointerId) {
+        return;
+      }
+      if (stopPropagation) {
+        ev.stopPropagation?.();
+      }
+      const dist = Math.hypot(Number(ev.clientX) - active.downClientX, Number(ev.clientY) - active.downClientY);
+      const curPt = typeof mapPoint === 'function' ? mapPoint(ev.clientX, ev.clientY) : null;
+      if (curPt) active.lastPt = curPt;
+      if (dist >= threshold) {
+        active.dragging = true;
+        updatePreview(active.startPt, curPt || active.lastPt);
+      }
+    }
+
+    function handlePointerUp(ev) {
+      if (destroyed || !active) return;
+      if (active.pointerId !== undefined && ev.pointerId !== undefined && ev.pointerId !== active.pointerId) {
+        return;
+      }
+      if (stopPropagation) {
+        ev.stopPropagation?.();
+      }
+      const cur = active;
+      active = null;
+      releaseCapture(cur.pointerId);
+      hidePreview();
+
+      const cx = Number(ev.clientX);
+      const cy = Number(ev.clientY);
+      const dist =
+        Number.isFinite(cx) && Number.isFinite(cy)
+          ? Math.hypot(cx - cur.downClientX, cy - cur.downClientY)
+          : 0;
+      const modifiers = extractPointerModifiers(ev);
+      const isDrag = cur.dragging || dist >= threshold;
+      lastHandledAt = Date.now();
+      lastHandledKind = isDrag ? 'drag' : 'click';
+
+      if (isDrag) {
+        const endPt = (typeof mapPoint === 'function' ? mapPoint(cx, cy) : null) || cur.lastPt;
+        if (!endPt) return;
+        const durationMs = Math.max(80, Math.min(2000, Date.now() - cur.startedAt));
+        onDrag?.({
+          fromNx: cur.startPt.nx,
+          fromNy: cur.startPt.ny,
+          toNx: endPt.nx,
+          toNy: endPt.ny,
+          durationMs,
+          modifiers,
+          fromPt: cur.startPt,
+          toPt: endPt,
+          event: ev,
+        });
+        return;
+      }
+
+      onClick?.({
+        nx: cur.startPt.nx,
+        ny: cur.startPt.ny,
+        vx: cur.startPt.vx,
+        vy: cur.startPt.vy,
+        modifiers,
+        event: ev,
+      });
+    }
+
+    function handlePointerCancel(ev) {
+      if (!active) return;
+      if (active.pointerId !== undefined && ev?.pointerId !== undefined && ev.pointerId !== active.pointerId) {
+        return;
+      }
+      cancel();
+    }
+
+    layerEl?.addEventListener?.('pointerdown', handlePointerDown);
+    layerEl?.addEventListener?.('pointermove', handlePointerMove);
+    layerEl?.addEventListener?.('pointerup', handlePointerUp);
+    layerEl?.addEventListener?.('pointercancel', handlePointerCancel);
+
+    return {
+      cancel,
+      isActive() {
+        return Boolean(active);
+      },
+      isDragging() {
+        return Boolean(active && active.dragging);
+      },
+      wasRecentlyHandled(windowMs = 280) {
+        return lastHandledAt > 0 && Date.now() - lastHandledAt <= windowMs;
+      },
+      get lastHandledKind() {
+        return lastHandledKind;
+      },
+      destroy() {
+        destroyed = true;
+        cancel();
+        layerEl?.removeEventListener?.('pointerdown', handlePointerDown);
+        layerEl?.removeEventListener?.('pointermove', handlePointerMove);
+        layerEl?.removeEventListener?.('pointerup', handlePointerUp);
+        layerEl?.removeEventListener?.('pointercancel', handlePointerCancel);
+        previewSvg?.remove?.();
+        previewSvg = null;
+        previewLine = null;
+        previewStartDot = null;
+        previewEndDot = null;
+      },
+    };
   }
 
   /**
@@ -796,6 +1093,7 @@
     computeContainRect,
     mapClientPointToTarget,
     mapKeyboardEventToTakeover,
+    createTakeoverDragTracker,
     parseProtectedAppsInput,
     createVirtualCursorOverlay,
   };

@@ -305,8 +305,8 @@ test('1. Settings store validates 6 new coop/guardrail fields and Viewer /api/se
     const diagRes = await fetch(`${srv.origin}/api/diagnostics`, {
       headers: { 'X-Sidecar-Token': 'adm-1' },
     }).then((r) => r.json());
-    assert.equal(diagRes.policySummary.enabledCount, 2);
-    assert.equal(diagRes.policySummary.totalCount, 2);
+    assert.equal(diagRes.policySummary.enabledCount, 3);
+    assert.equal(diagRes.policySummary.totalCount, 3);
   } finally {
     await srv.close();
     rmSync(dir, { recursive: true, force: true });

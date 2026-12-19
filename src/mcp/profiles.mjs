@@ -44,8 +44,9 @@ export const DESKTOP_CORE_TOOLS = Object.freeze([
   'health_report',
   'get_guide',
 
-  // Local Synthetic Guidance Overlay (AGY Computer Use v0.4.0)
+  // Local Synthetic Guidance & Interactive Coaching (AGY Computer Use v0.4.0 / v0.5.0)
   'annotate_screen',
+  'wait_for_user_step',
 ]);
 
 export const DESKTOP_BROWSER_TOOLS = Object.freeze([
@@ -83,6 +84,7 @@ export const MINIMAL_TOOLS = Object.freeze([
   'check_permissions',
   'get_guide',
   'annotate_screen',
+  'wait_for_user_step',
 ]);
 
 const DESKTOP_SET = new Set(DESKTOP_CORE_TOOLS);

@@ -50,8 +50,24 @@ private func enableBackgroundCursorUpdates() {
 // Communicates via newline-delimited JSON on stdin/stdout and WKScriptMessageHandler "pipHost".
 
 final class FloatingPipPanel: NSPanel {
-    override var canBecomeKey: Bool { false }
+    var allowKeyInput: Bool = false
+    var onKeyEquivalent: ((NSEvent) -> Bool)?
+
+    override var canBecomeKey: Bool { allowKeyInput }
     override var canBecomeMain: Bool { false }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard allowKeyInput, event.type == .keyDown else {
+            return super.performKeyEquivalent(with: event)
+        }
+        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if mods.contains(.command) || mods.contains(.control) {
+            if let handler = onKeyEquivalent, handler(event) {
+                return true
+            }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
 }
 
 final class PipHoverContainerView: NSView {
@@ -2454,7 +2470,7 @@ final class GlobalCoopMonitor {
     }
 }
 
-final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate {
+final class PipController: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandler, WKNavigationDelegate {
     private static let ghostModeDefaultsKey = "agyPipGhostMode"
     private static let ghostRestAlpha: CGFloat = 0.55
 
@@ -2863,6 +2879,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
                 activeMenu?.cancelTracking()
                 isMenuOpen = false
             }
+            disableKeyInput()
             // Never tear down SCStream on focus loss while an active recording is running.
             let recordingAlive = isRecorderActive()
             if !recordingAlive {
@@ -2950,6 +2967,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         signal(SIGTERM, SIG_IGN)
         let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
         source.setEventHandler { [weak self] in
+            self?.disableKeyInput(emitIfChanged: false)
             self?.cleanupCoopAndAnnotations()
             self?.stopRecordingSyncIfActive()
             self?.stopNativeStream()
@@ -2960,9 +2978,170 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        disableKeyInput(emitIfChanged: false)
         cleanupCoopAndAnnotations()
         stopRecordingSyncIfActive()
         stopNativeStream()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        disableKeyInput()
+    }
+
+    private static let keyCodeSpecialMap: [UInt16: (key: String, code: String)] = [
+        36: ("Enter", "Enter"),
+        76: ("Enter", "NumpadEnter"),
+        48: ("Tab", "Tab"),
+        49: (" ", "Space"),
+        51: ("Backspace", "Backspace"),
+        53: ("Escape", "Escape"),
+        117: ("Delete", "Delete"),
+        115: ("Home", "Home"),
+        119: ("End", "End"),
+        116: ("PageUp", "PageUp"),
+        121: ("PageDown", "PageDown"),
+        123: ("ArrowLeft", "ArrowLeft"),
+        124: ("ArrowRight", "ArrowRight"),
+        125: ("ArrowDown", "ArrowDown"),
+        126: ("ArrowUp", "ArrowUp"),
+        122: ("F1", "F1"),
+        120: ("F2", "F2"),
+        99: ("F3", "F3"),
+        118: ("F4", "F4"),
+        96: ("F5", "F5"),
+        97: ("F6", "F6"),
+        98: ("F7", "F7"),
+        100: ("F8", "F8"),
+        101: ("F9", "F9"),
+        109: ("F10", "F10"),
+        103: ("F11", "F11"),
+        111: ("F12", "F12"),
+    ]
+
+    private static let keyCodeAnsiMap: [UInt16: (key: String, code: String)] = [
+        0: ("a", "KeyA"), 11: ("b", "KeyB"), 8: ("c", "KeyC"), 2: ("d", "KeyD"),
+        14: ("e", "KeyE"), 3: ("f", "KeyF"), 5: ("g", "KeyG"), 4: ("h", "KeyH"),
+        34: ("i", "KeyI"), 38: ("j", "KeyJ"), 40: ("k", "KeyK"), 37: ("l", "KeyL"),
+        46: ("m", "KeyM"), 45: ("n", "KeyN"), 31: ("o", "KeyO"), 35: ("p", "KeyP"),
+        12: ("q", "KeyQ"), 15: ("r", "KeyR"), 1: ("s", "KeyS"), 17: ("t", "KeyT"),
+        32: ("u", "KeyU"), 9: ("v", "KeyV"), 13: ("w", "KeyW"), 7: ("x", "KeyX"),
+        16: ("y", "KeyY"), 6: ("z", "KeyZ"),
+        29: ("0", "Digit0"), 18: ("1", "Digit1"), 19: ("2", "Digit2"), 20: ("3", "Digit3"),
+        21: ("4", "Digit4"), 23: ("5", "Digit5"), 22: ("6", "Digit6"), 26: ("7", "Digit7"),
+        28: ("8", "Digit8"), 25: ("9", "Digit9"),
+        27: ("-", "Minus"), 24: ("=", "Equal"), 33: ("[", "BracketLeft"), 30: ("]", "BracketRight"),
+        42: ("\\", "Backslash"), 41: (";", "Semicolon"), 39: ("'", "Quote"), 50: ("`", "Backquote"),
+        43: (",", "Comma"), 47: (".", "Period"), 44: ("/", "Slash"),
+    ]
+
+    private func buildKeyEquivalentPayload(for event: NSEvent) -> [String: Any]? {
+        guard event.type == .keyDown else { return nil }
+        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        guard mods.contains(.command) || mods.contains(.control) else { return nil }
+
+        let keyCode = event.keyCode
+        let resolvedKey: String
+        let resolvedCode: String
+
+        if let special = Self.keyCodeSpecialMap[keyCode] {
+            resolvedKey = special.key
+            resolvedCode = special.code
+        } else {
+            let ansi = Self.keyCodeAnsiMap[keyCode]
+            resolvedCode = ansi?.code ?? "KeyCode\(keyCode)"
+            let rawChars = event.charactersIgnoringModifiers ?? ""
+            let isPrintable = !rawChars.isEmpty && rawChars.unicodeScalars.allSatisfy { scalar in
+                scalar.value >= 0x20 && scalar.value != 0x7F && !(scalar.value >= 0xF700 && scalar.value <= 0xF8FF)
+            }
+            if isPrintable {
+                resolvedKey = rawChars
+            } else if let fallbackKey = ansi?.key {
+                resolvedKey = fallbackKey
+            } else {
+                return nil
+            }
+        }
+
+        guard !resolvedKey.isEmpty else { return nil }
+
+        let hasShift = mods.contains(.shift)
+        let hasCtrl = mods.contains(.control)
+        let hasAlt = mods.contains(.option)
+        let hasMeta = mods.contains(.command)
+        return [
+            "key": resolvedKey,
+            "code": resolvedCode,
+            "keyCode": Int(keyCode),
+            "shift": hasShift,
+            "ctrl": hasCtrl,
+            "alt": hasAlt,
+            "meta": hasMeta,
+            "shiftKey": hasShift,
+            "ctrlKey": hasCtrl,
+            "altKey": hasAlt,
+            "metaKey": hasMeta,
+        ]
+    }
+
+    private func handleKeyEquivalent(_ event: NSEvent) -> Bool {
+        guard let panel = panel,
+              panel.allowKeyInput,
+              logicallyVisible,
+              panel.isVisible,
+              expanded,
+              !currentUrl.isEmpty,
+              let payload = buildKeyEquivalentPayload(for: event),
+              let json = encodeJsonLiteral(payload) else {
+            return false
+        }
+        notifyJs("window.__agyPipKeyEquivalent?.(\(json))")
+        return true
+    }
+
+    private func setKeyInput(_ wantEnabled: Bool, emitState: Bool = false) {
+        guard let panel = panel else { return }
+        if wantEnabled {
+            // Fail-closed: only allow key input when PiP is logically visible, on-screen, and expanded.
+            guard logicallyVisible, panel.isVisible, expanded else {
+                disableKeyInput(emitIfChanged: !emitState)
+                if emitState {
+                    emit(["event": "keyInput", "enabled": false])
+                }
+                return
+            }
+            let changed = !panel.allowKeyInput
+            panel.allowKeyInput = true
+            panel.makeKey()
+            if let webView = webView {
+                panel.makeFirstResponder(webView)
+            }
+            if emitState || changed {
+                emit(["event": "keyInput", "enabled": true])
+            }
+        } else {
+            disableKeyInput(emitIfChanged: !emitState)
+            if emitState {
+                emit(["event": "keyInput", "enabled": false])
+            }
+        }
+    }
+
+    @discardableResult
+    private func disableKeyInput(emitIfChanged: Bool = true) -> Bool {
+        guard let panel = panel else { return false }
+        let wasAllowed = panel.allowKeyInput
+        let wasKey = panel.isKeyWindow
+        panel.allowKeyInput = false
+        if wasAllowed || wasKey {
+            if panel.firstResponder !== panel {
+                panel.makeFirstResponder(nil)
+            }
+            panel.resignKey()
+        }
+        if wasAllowed && emitIfChanged {
+            emit(["event": "keyInput", "enabled": false])
+        }
+        return wasAllowed
     }
 
     private func buildPanel() {
@@ -2986,6 +3165,10 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         panel.minSize = NSSize(width: 96, height: 96)
         panel.maxSize = NSSize(width: 1400, height: 960)
         panel.alphaValue = 0.0
+        panel.delegate = self
+        panel.onKeyEquivalent = { [weak self] event in
+            self?.handleKeyEquivalent(event) ?? false
+        }
 
         let container = PipHoverContainerView(frame: NSRect(origin: .zero, size: frame.size))
         container.onHoverChange = { [weak self] inside in
@@ -3663,6 +3846,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         let fallbackCorner = Self.validCorners.contains(lastConfiguredCorner) ? lastConfiguredCorner : "top-left"
         let corner = Self.validCorners.contains(rawCorner) ? rawCorner : fallbackCorner
         if expanded {
+            disableKeyInput()
             expanded = false
             applyVideoTransform(zoom: 1, panX: 0, panY: 0)
             notifyJs("window.__agyPipSync && window.__agyPipSync({ expanded: false })")
@@ -3686,6 +3870,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     private func resetLayout() {
         let corner = Self.validCorners.contains(lastConfiguredCorner) ? lastConfiguredCorner : "top-left"
         if expanded {
+            disableKeyInput()
             expanded = false
             applyVideoTransform(zoom: 1, panX: 0, panY: 0)
             notifyJs("window.__agyPipSync && window.__agyPipSync({ expanded: false })")
@@ -4073,6 +4258,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             let wasLogicallyVisible = logicallyVisible
             logicallyVisible = true
             if !wasLogicallyVisible {
+                disableKeyInput()
                 expanded = false
                 applyVideoTransform(zoom: 1, panX: 0, panY: 0)
                 setNativePaused(false)
@@ -4146,6 +4332,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
                     notifyJs("window.__agyPipRefresh && window.__agyPipRefresh({ expanded: \(expanded ? "true" : "false"), pinned: \(pinnedOverride ? "true" : "false"), ghostMode: \(ghostMode ? "true" : "false"), virtualCursor: \(virtualCursorEnabled ? "true" : "false"), nativeCursorComposited: \(nativeCursorComposited ? "true" : "false"), hidden: false\(pausedSyncArg), nativeStream: \(nativeStreamActive ? "true" : "false"), nativeFps: \(activeNativeFps) })")
                 }
             } else {
+                disableKeyInput()
                 let recordingAlive = isRecorderActive()
                 if !recordingAlive {
                     stopNativeStream()
@@ -4253,6 +4440,10 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             let want = (msg["expanded"] as? Bool) ?? !expanded
             setExpanded(want)
 
+        case "setKeyInput":
+            let want = strictBoolValue(msg["enabled"]) ?? false
+            setKeyInput(want, emitState: true)
+
         case "requestScreenCapture":
             let granted = CGRequestScreenCaptureAccess()
             emit([
@@ -4274,6 +4465,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             stopRecordingCommand(emitIfIdle: emitIfIdle)
 
         case "quit":
+            disableKeyInput(emitIfChanged: false)
             cleanupCoopAndAnnotations()
             stopRecordingSyncIfActive()
             stopNativeStream()
@@ -4285,6 +4477,9 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     }
 
     private func setExpanded(_ want: Bool) {
+        if !want {
+            disableKeyInput()
+        }
         if want == expanded { return }
         expanded = want
         applyVideoTransform(zoom: 1, panX: 0, panY: 0)
@@ -4327,6 +4522,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     }
 
     private func hidePanel(userInitiated: Bool) {
+        disableKeyInput()
         logicallyVisible = false
         pendingCursorJson = nil
         if isMenuOpen {
@@ -4374,6 +4570,9 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             if let v = body["expanded"] as? Bool { setExpanded(v) }
         case "setPinned":
             if let v = body["pinned"] as? Bool { setPinnedOverride(v) }
+        case "setKeyInput":
+            let want = strictBoolValue(body["enabled"]) ?? false
+            setKeyInput(want)
         case "setPaused":
             if let v = body["paused"] as? Bool { setNativePaused(v) }
         case "setTarget":
@@ -4651,6 +4850,7 @@ final class PipController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
                 }
             }
             DispatchQueue.main.async {
+                self?.disableKeyInput(emitIfChanged: false)
                 self?.cleanupCoopAndAnnotations()
                 self?.stopRecordingSyncIfActive()
                 self?.stopNativeStream()

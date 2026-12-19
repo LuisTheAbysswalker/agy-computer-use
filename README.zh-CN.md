@@ -87,10 +87,10 @@
 ### 2. 精简桌面 MCP 代理与实时热同步（`mcp_config.json` + `src/mcp/`）
 - **跨平台自动寻址与热重启**：自动定位本机 `cua-driver`（macOS / Windows / Linux），修改自定义驱动路径时自动热重启上游进程。
 - **4 档工具瘦身（支持 `notifications/tools/list_changed` 热同步）**：
-  - `desktop` *（默认）*：**34 个核心桌面工具（约 133 KB，裁剪 37.8% Schema）**——33 个核心 `cua-driver` 桌面工具 + 本地合成 `annotate_screen` 屏幕指路标注工具；裁掉浏览器冲突工具、已废弃接口与光效调参工具，完整保留后台窗口操控、无障碍树、批量执行（`run_steps` / `run_script`）、原生菜单（`invoke_menu`）与 macOS 虚拟屏（`agent_display`）。
-  - `desktop+browser`：**46 个工具**——在 `desktop` 核心基础上额外开放 **12 个真实 `cua-driver` 浏览器自动化工具**（`page`、`get_browser_state`、`browser_*`），完整支持窗口与会话归因。
-  - `minimal`：**17 个极简核心工具（约 63 KB，裁剪 70.6% Schema）**——16 个极简核心工具 + `annotate_screen`，极致省 Token。
-  - `full`：**透传全部 63 个上游 `cua-driver` 工具 + `annotate_screen`（共 64 个）**，并支持按工具粒度自定义覆写。
+  - `desktop` *（默认）*：**35 个核心桌面工具（约 135 KB，裁剪 37% Schema）**——33 个核心 `cua-driver` 桌面工具 + 本地合成 `annotate_screen` 与 `wait_for_user_step`；裁掉浏览器冲突工具、已废弃接口与光效调参工具，完整保留后台窗口操控、无障碍树、批量执行（`run_steps` / `run_script`）、原生菜单（`invoke_menu`）与 macOS 虚拟屏（`agent_display`）。
+  - `desktop+browser`：**47 个工具**——在 `desktop` 核心基础上额外开放 **12 个真实 `cua-driver` 浏览器自动化工具**（`page`、`get_browser_state`、`browser_*`），完整支持窗口与会话归因。
+  - `minimal`：**18 个极简核心工具（约 65 KB，裁剪 70% Schema）**——16 个极简核心工具 + `annotate_screen` 与 `wait_for_user_step`，极致省 Token。
+  - `full`：**透传全部 63 个上游 `cua-driver` 工具 + `annotate_screen` + `wait_for_user_step`（共 65 个）**，并支持按工具粒度自定义覆写。
 - **高可靠与 Fail-Closed 安全过滤**：字节级 NDJSON 帧解析、档位外调用本地拦截、上游异常退出自动拉起并透明重做 MCP 握手。
 
 ### 3. 跟随宿主主题的右侧分屏控制台、X-Ray 控件拾取与独立高清大窗（`sidecars/live_pane` + `src/sidecar/`）
@@ -98,15 +98,16 @@
 - **四端统一虚拟光标与灯箱 X-Ray 控件透视（"Point & Prompt"）**：PiP、右侧分屏、高清灯箱与独立 `/viewer` 四端同步呈现 Agent 虚拟光标与点击反馈；展开 `1600px` 高清灯箱后可开启 **X-Ray 无障碍控件拾取**，悬停预览控件框、点击一键复制结构化定位提示词。
 - **零干扰极速实时流与只读独立大窗（`⤢`，`/viewer`）**：复用单条 `cua-driver mcp` 管道，默认 JPEG（`q=82`，比 PNG **小 3.5×–4.3×**）、单飞微缓存、SHA-1 ETag `304` 去重、空闲轮询指数退避，以及最小权限 `viewerToken` 只读隔离。
 
-### 4. 人机协同三大件：穿透标注层、秒停接管与高危安全守卫（`v0.4.0`，零外部 Key）
-- **桌面穿透标注层（`annotate_screen`）**：macOS 原生透明穿透 `NSPanel`（非 macOS 自动降级至右侧分屏/高清灯箱叠层），支持按目标窗或显示器绘制高亮框、箭头、脉冲圆点与步骤文字气泡（`Esc` 一键清场），并可选开启 `annotateOnAction` 执行气泡。
-- **独立 Agent 暂停/继续、双击 `Esc` 秒停、物理鼠标让权与直点接管**：独立于预览画面暂停的 Agent 暂停门禁（最长挂起 120s，支持带纠偏备注继续或一键中止）、全局双击 `Esc` 急停、仅在主屏活跃写操作期间生效的物理鼠标让权（虚拟屏并行绝不误触），以及 Admin 独占的 PiP 放大态 & 高清灯箱直点/滚轮/键入 **Takeover 接管**（不抢主屏焦点）。
+### 4. 人机协同：穿透标注分步带教、后台看门狗、完整接管闭环与高危安全守卫（`v0.4.0`–`v0.5.0`，零外部 Key）
+- **桌面穿透标注与分步带教（`annotate_screen` + `wait_for_user_step`）**：macOS 原生透明穿透 `NSPanel`（非 macOS 自动降级至右侧分屏/高清灯箱叠层）绘制高亮框、箭头、脉冲圆点与步骤气泡（`Esc` 一键清场），并可选开启 `annotateOnAction` 执行气泡；搭配 `wait_for_user_step` 弹出 1 行紧凑**分步引导胶囊**，自动监测目标窗口 UI/标题变化推进或手动点**下一步 / 跳过 / 取消**。
+- **轻量后台看门狗（默认开启，零截屏零外部 API Key）**：内置确定性本地巡检器（`src/sidecar/watchdog.mjs`），在 Agent 运行期自动识别新弹出的系统授权/权限窗（`SecurityAgent`、`CoreServicesUIAgent`、`UserNotificationCenter`、`universalAccessAuthWarn`）、登录/验证码/2FA 阻塞窗以及动作停滞（`10..120s`，默认 `25s`），弹出 1 行告警胶囊支持**一键接管 / 暂停 / 本轮忽略**。
+- **独立 Agent 暂停、双击 `Esc` 秒停、鼠标让权与完整接管交还闭环**：独立于预览暂停的 Agent 暂停门禁（最长挂起 120s）、全局双击 `Esc` 急停、仅在主屏写操作生效的物理鼠标让权（虚拟屏并行绝不误触），以及 Admin 独占的 PiP 放大态 & 高清灯箱**完整接管**（点击、虚线拖拽、滚轮、键入与按需开启的 `Cmd`/`Ctrl` 组合快捷键）；内置隐私脱敏接管日志（绝不记录键入正文，仅记字数）与 1 行**交还 Agent**，附带操作摘要与备注平滑恢复执行。
 - **Fail-Closed 高危动作实时确认胶囊**：统一拦截 `kill_app`、破坏性快捷键（`Cmd+Backspace` / `Cmd+Shift+Backspace` / `Cmd+Q` / `Cmd+Option+Esc` / `Ctrl+Alt+Del`，含嵌套 `run_steps`）及受保护敏感应用（默认 `1Password` / `Keychain Access` / `System Settings` / `Bitwarden`，支持自定义）的写/交互操作，通过 PiP 与右侧栏顶部的 1 行紧凑确认胶囊（允许一次 / 本会话放行 / 拦截 + 倒计时）确认，超时或 Sidecar 离线严格 fail-closed 拦截。
 
 ### 5. 极简宿主主题设置大屏、驱动驾驶舱与虚拟鼠标工坊（`src/cdp/` + `/settings`）
 - **无框极简吸顶与原生字号比例**：在 Antigravity 左侧栏挂载单色 **Computer Use** 入口，打开与宿主主题/字号一致的单栏设置大屏（极简下划线 Tab、可点击跳转 KPI、低频模块按需折叠、中英双语实时同步）。
 - **`cua-driver` 运行时驾驶舱与虚拟鼠标工坊**：查看本地驱动版本、切换 `stable` / `nightly` 通道、在线升级并自动重连 MCP 桥接、一键运行**四项端到端自检**与 **TCC 归属深度排错**，并可定制原生虚拟光标的**运动风格、节奏、特效、徽章与主题**。
-- **内置安全自更新、可视化 64 工具目录与无 CDP 回退**：支持重定向/符号链接/脏工作区 fail-closed 校验的异步热更新、录屏期自动延后热重载、JSON 配置备份导入导出、64 工具可视化筛选与独立开关，无 CDP 时点 **`⚙`** 自动回退独立窗口。
+- **内置安全自更新、可视化 65 工具目录与无 CDP 回退**：支持重定向/符号链接/脏工作区 fail-closed 校验的异步热更新、录屏期自动延后热重载、JSON 配置备份导入导出、65 工具可视化筛选与独立开关，无 CDP 时点 **`⚙`** 自动回退独立窗口。
 
 ---
 

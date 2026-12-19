@@ -8,7 +8,7 @@ import { CuaError, CuaMcpBridge, extractStructuredContent } from '../cua/bridge.
 import { FrameCaptureService } from '../cua/capture.mjs';
 import { DiscoveryService } from '../cua/discovery.mjs';
 import { DESKTOP_BROWSER_TOOLS, DESKTOP_CORE_TOOLS, MINIMAL_TOOLS, createToolPolicy } from '../mcp/profiles.mjs';
-import { ANNOTATE_SCREEN_TOOL } from '../mcp/proxy.mjs';
+import { ANNOTATE_SCREEN_TOOL, WAIT_FOR_USER_STEP_TOOL } from '../mcp/proxy.mjs';
 import { createPipManager, resolveDefaultRecordingDir } from '../pip/manager.mjs';
 import { clearRuntimeEndpoint, writeRuntimeEndpoint } from '../pip/runtime-bridge.mjs';
 import { resolveCallerConversationFromTranscripts } from '../pip/transcript-attribution.mjs';
@@ -50,6 +50,7 @@ import { launchPopoutWindow } from './popout.mjs';
 import { createControlRouteHandler } from './routes-control.mjs';
 import { createDriverRouteHandler } from './routes-driver.mjs';
 import { createUpdateCoordinator } from './update-coordinator.mjs';
+import { createCoopWatchdog } from './watchdog.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..', '..');
@@ -156,6 +157,7 @@ export async function createLivePaneServer(options = {}) {
 
   let pipManager = null;
   let coop = null;
+  let watchdog = null;
 
   const eventHub = createEventHub({
     maxClients: options.maxSseClients,
@@ -571,6 +573,9 @@ export async function createLivePaneServer(options = {}) {
             if (type === 'activity' || type === 'pip' || type === 'cursor') {
               resetPassivePollBackoff();
             }
+            if (type === 'activity') {
+              watchdog?.notifyActivity?.({ lastActivityAt: Date.now() });
+            }
             if (type === 'pip') {
               eventHub.broadcast('pip', (client) => {
                 const st = getPipStatus({ conversationId: client.conversationId || null });
@@ -607,6 +612,23 @@ export async function createLivePaneServer(options = {}) {
         })
       : null);
 
+  async function surfacePipForCoopAttention(item) {
+    if (!pipManager || closingPromise) return;
+    try {
+      if (!pipManager.getStatus().visible) {
+        await pipManager.show({
+          pid: item?.pid || null,
+          windowId: item?.windowId || null,
+          appName: item?.app || '',
+          manual: true,
+          conversationId: item?.conversationId || '',
+        });
+      }
+    } catch {
+      // Best-effort non-activating PiP surface pop when user attention is needed.
+    }
+  }
+
   coop =
     options.coop ||
     createCoopCoordinator({
@@ -614,28 +636,16 @@ export async function createLivePaneServer(options = {}) {
       pauseWaitTimeoutMs: options.pauseWaitTimeoutMs,
       mainDisplayIdleMs: options.mainDisplayIdleMs,
       guardrailTimeoutOverrideMs: options.guardrailTimeoutOverrideMs,
+      guidedStepPollIntervalMs: options.guidedStepPollIntervalMs,
+      guidedStepTimeoutOverrideMs: options.guidedStepTimeoutOverrideMs,
       onEvent: (type, payload, opts) => {
         eventHub.broadcast(type, payload, { ...(opts || {}), adminOnly: true });
       },
       onSyncCoopConfig: (cfg) => {
         pipManager?.syncCoopConfig?.(cfg);
       },
-      onGuardrailRequested: async (item) => {
-        if (!pipManager || closingPromise) return;
-        try {
-          if (!pipManager.getStatus().visible) {
-            await pipManager.show({
-              pid: item?.pid || null,
-              windowId: item?.windowId || null,
-              appName: item?.app || '',
-              manual: true,
-              conversationId: item?.conversationId || '',
-            });
-          }
-        } catch {
-          // Best-effort PiP surface pop when guardrail approval is needed.
-        }
-      },
+      onGuardrailRequested: surfacePipForCoopAttention,
+      onCoopAttention: surfacePipForCoopAttention,
       onActionAnnotate: async ({ tool, args, pid, windowId, durationMs = ACTION_BUBBLE_DURATION_MS }) => {
         if (closingPromise) return;
         const space = await resolveWindowCoordinateSpace({ pid, windowId });
@@ -670,6 +680,65 @@ export async function createLivePaneServer(options = {}) {
       },
       onClearAnnotations: () => {
         pipManager?.clearAnnotations?.();
+      },
+    });
+
+  watchdog =
+    options.watchdog ||
+    createCoopWatchdog({
+      settingsStore,
+      pollIntervalMs: options.watchdogPollIntervalMs,
+      nowFn: options.watchdogNowFn,
+      getRunContext: () => {
+        if (!pipManager) return { active: false };
+        const st = pipManager.getStatus();
+        const liveAgentRuns = Array.isArray(st.activeRuns)
+          ? st.activeRuns.filter(
+              (r) => r && !r.ended && !r.dismissed && !String(r.runKey || '').startsWith('manual:'),
+            )
+          : [];
+        if (liveAgentRuns.length === 0) {
+          return { active: false };
+        }
+        const displayedAgentRun =
+          liveAgentRuns.find((r) => r.runKey === st.displayedRunKey) ||
+          liveAgentRuns.find((r) => Number(r.inflightCount) > 0) ||
+          liveAgentRuns[0];
+        const inflightCount = liveAgentRuns.reduce(
+          (sum, r) => sum + Math.max(0, Number(r.inflightCount) || 0),
+          0,
+        );
+        const activeTarget =
+          displayedAgentRun && (displayedAgentRun.pid || displayedAgentRun.windowId || displayedAgentRun.appName)
+            ? {
+                pid: displayedAgentRun.pid || null,
+                windowId: displayedAgentRun.windowId || null,
+                appName: displayedAgentRun.appName || '',
+                title:
+                  st.activeTarget &&
+                  st.activeTarget.pid === displayedAgentRun.pid &&
+                  (!displayedAgentRun.windowId || st.activeTarget.windowId === displayedAgentRun.windowId)
+                    ? st.activeTarget.title || ''
+                    : '',
+              }
+            : st.activeTarget || null;
+        return {
+          active: true,
+          runKey: displayedAgentRun.runKey || 'active',
+          inflightCount,
+          lastActivityAt: st.lastActivityAt || 0,
+          activeTarget,
+          conversationId: displayedAgentRun.conversationId || st.activeConversationId || '',
+        };
+      },
+      getCoopState: () => coop?.getState?.() || null,
+      listWindows: async () => {
+        if (!discovery?.getSnapshot) return [];
+        const snap = await discovery.getSnapshot({ force: false }).catch(() => null);
+        return Array.isArray(snap?.windows) ? snap.windows : [];
+      },
+      onAlertChanged: (alert, meta) => {
+        coop?.setWatchdogAlert?.(alert, { surfacePip: Boolean(meta?.newlyDetected) });
       },
     });
 
@@ -961,8 +1030,12 @@ export async function createLivePaneServer(options = {}) {
       try {
         const rawTools = await bridge.listTools({ timeoutMs: 4_000 });
         const mergedTools = Array.isArray(rawTools) ? [...rawTools] : [];
-        if (mergedTools.length > 0 && !mergedTools.some((t) => t?.name === ANNOTATE_SCREEN_TOOL.name)) {
-          mergedTools.push(ANNOTATE_SCREEN_TOOL);
+        if (mergedTools.length > 0) {
+          for (const localTool of [ANNOTATE_SCREEN_TOOL, WAIT_FOR_USER_STEP_TOOL]) {
+            if (!mergedTools.some((t) => t?.name === localTool.name)) {
+              mergedTools.push(localTool);
+            }
+          }
         }
         const catalog = mergedTools
           .filter((t) => t && typeof t.name === 'string')
@@ -1041,6 +1114,7 @@ export async function createLivePaneServer(options = {}) {
     auth,
     pipManager,
     coop,
+    watchdog,
     eventHub,
     getPipStatus,
     redactPipForViewer,
@@ -1060,6 +1134,7 @@ export async function createLivePaneServer(options = {}) {
     hostInjector,
     pipManager,
     coop,
+    watchdog,
     popoutLauncher,
     pluginUpdater,
     updateCoordinator,
@@ -1455,6 +1530,7 @@ export async function createLivePaneServer(options = {}) {
           }
           if (pathname === '/api/pip/activity') {
             resetPassivePollBackoff();
+            watchdog?.notifyActivity?.({ lastActivityAt: Date.now() });
           }
           await handleMutatingApi(req, res, pathname);
           return;
@@ -1503,6 +1579,9 @@ export async function createLivePaneServer(options = {}) {
       conversationWatchTimer = setInterval(pollActiveConversation, 650);
       conversationWatchTimer.unref?.();
     }
+    if (options.enableWatchdog !== false) {
+      watchdog?.start?.();
+    }
     if (options.enableAutoUpdateCheck !== false && pluginUpdater) {
       updateCoordinator.start();
     }
@@ -1527,6 +1606,7 @@ export async function createLivePaneServer(options = {}) {
         clearInterval(conversationWatchTimer);
         conversationWatchTimer = null;
       }
+      watchdog?.destroy?.();
       coop?.destroy?.();
       await pipManager?.destroy?.();
       eventHub.closeAll();
@@ -1580,6 +1660,7 @@ export async function createLivePaneServer(options = {}) {
     startHostInjector: () => hostInjector?.start?.(),
     pipManager,
     coop,
+    watchdog,
     eventHub,
     ownedDisplayIds,
     close,
