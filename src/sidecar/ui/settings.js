@@ -458,8 +458,11 @@
       chip.classList.toggle('active', f === state.toolFilter);
       chip.textContent = t(`mcp.filter.${f}`, { n: chipCounts[f] ?? 0 });
     });
+    const totalPersistedOverrides =
+      (Array.isArray(s.extraTools) ? s.extraTools.length : 0) +
+      (Array.isArray(s.disableTools) ? s.disableTools.length : 0);
     if ($('btn-clear-overrides')) {
-      $('btn-clear-overrides').disabled = overriddenCount === 0;
+      $('btn-clear-overrides').disabled = overriddenCount === 0 && totalPersistedOverrides === 0;
     }
 
     const legacyTotalBytes = (state.toolsCatalog || []).reduce((acc, it) => acc + (it?.bytes || 0), 0);
@@ -892,15 +895,55 @@
 
     $('kpi-profile').textContent = s.toolProfile;
 
+    renderDoubleEscMonitorHint();
     updateSectionHeader();
     renderToolsSection();
+  }
+
+  function renderDoubleEscMonitorHint() {
+    const d = state.diagnostics;
+    const s = state.settings;
+    const globalMon =
+      d?.pip?.globalMonitorAvailable !== undefined
+        ? d.pip.globalMonitorAvailable
+        : d?.coop?.globalMonitorAvailable;
+    const shouldWarn = Boolean(
+      d?.platform === 'darwin' &&
+        globalMon === false &&
+        s?.doubleEscPause !== false,
+    );
+
+    let hintEl = $('double-esc-monitor-hint');
+    if (!hintEl && shouldWarn) {
+      const toggle = $('set-double-esc-pause');
+      const row = toggle?.closest?.('.row-item') || null;
+      const rowInfo = row?.querySelector?.('.row-info') || null;
+      const host = rowInfo || $('coop-guardrails-body') || $('card-coop-guardrails') || toggle?.parentNode || null;
+      if (host && typeof document.createElement === 'function') {
+        hintEl = document.createElement('div');
+        hintEl.id = 'double-esc-monitor-hint';
+        hintEl.className = 'driver-banner driver-banner-warn';
+        hintEl.setAttribute('role', 'status');
+        if (hintEl.style) {
+          hintEl.style.margin = rowInfo ? '8px 0 0 0' : '8px 20px 4px';
+          hintEl.style.padding = '8px 10px';
+          hintEl.style.fontSize = '12px';
+        }
+        host.append(hintEl);
+      }
+    }
+    if (!hintEl) return;
+    hintEl.classList.toggle('hidden', !shouldWarn);
+    if (shouldWarn) {
+      hintEl.textContent = t('settings.coop.double_esc_monitor_warn');
+    }
   }
 
   function renderDiagnostics() {
     const d = state.diagnostics;
     if (!d) return;
 
-    const verText = `v${d.version || BOOT.version || '0.6.0'}`;
+    const verText = `v${d.version || BOOT.version || '0.6.1'}`;
     if ($('nav-version')) $('nav-version').textContent = verText;
     if ($('about-version')) $('about-version').textContent = verText;
 
@@ -1077,6 +1120,7 @@
     if (d.updateNotice && !state.updateInfo) {
       state.updateInfo = d.updateNotice;
     }
+    renderDoubleEscMonitorHint();
     renderUpdateState();
   }
 
@@ -1734,7 +1778,10 @@
             }
           }
           if (extDescEl) {
-            const baseDesc = t('settings.driver.ext_desc_installed');
+            const baseDesc =
+              primary.healthy === false
+                ? t('settings.driver.ext_desc_unhealthy')
+                : t('settings.driver.ext_desc_installed');
             extDescEl.textContent = primary.detail ? `${baseDesc} (${primary.detail})` : baseDesc;
           }
         } else {
@@ -2962,7 +3009,7 @@
       const blobUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = blobUrl;
-      a.download = `agy-computer-use-settings-v${BOOT.version || '0.6.0'}.json`;
+      a.download = `agy-computer-use-settings-v${BOOT.version || '0.6.1'}.json`;
       document.body.append(a);
       a.click();
       a.remove();
@@ -3063,6 +3110,7 @@
         $('btn-reset-all').textContent = t('host.reset.confirm');
       }
       if (state.diagnostics) renderDiagnostics();
+      renderDoubleEscMonitorHint();
       renderUpdateState();
       renderDriverCockpit();
       renderCursorWorkshop();

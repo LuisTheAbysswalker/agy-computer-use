@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Codex-style 60 fps Floating PiP, Virtual Displays, X-Ray AX Picker &amp; Lean Desktop MCP for Google Antigravity — built on <a href="https://github.com/trycua/cua"><code>cua-driver</code></a>.</strong><br/>
-  Zero npm dependencies · Auto-popup 60 fps macOS PiP (Smart Rescue, Ghost Opacity, 1080p MP4 Recording, Virtual Cursor) · Manifest-Aware `cua-driver 0.77.1+` &amp; Ultra-Lean MCP Proxy (-36% to -96% tokens) · Host-Themed Settings &amp; Split Console
+  Zero npm dependencies · Auto-popup 60 fps macOS PiP (Smart Rescue, Ghost Opacity, 1080p MP4 Recording, Virtual Cursor) · Manifest-Aware `cua-driver 0.77.1+` &amp; Ultra-Lean MCP Proxy (-34.4% to -95.8% schema) · Host-Themed Settings &amp; Split Console
 </p>
 
 <p align="center">
@@ -43,7 +43,7 @@
   </tr>
 </table>
 
-### Visual MCP Tool Filtering (`-36%` to `-96%` Schema Size)
+### Visual MCP Tool Filtering (`-34.4%` to `-95.8%` Schema Size)
 
 <p align="center">
   <img src="assets/screenshots/mcp-tools-en.png" alt="AGY Computer Use MCP Tool Profiles (English)" width="100%" />
@@ -74,7 +74,7 @@
 
 ## Why AGY Computer Use?
 
-Raw `cua-driver` exposes **63 MCP tools (~212 KB of JSON schemas)** — including 12 browser tools that overlap with Antigravity's built-in `/browser` and Chrome DevTools plugin, deprecated endpoints, and cursor-animation knobs — and ships no built-in live preview UI inside Antigravity when operating background apps or macOS virtual displays (`agent_display`).
+Raw `cua-driver` exposes **63 legacy MCP tools (228 KB baseline across all 65 tools with synthetic coop tools)** — including 12 browser tools that overlap with Antigravity's built-in `/browser` and Chrome DevTools plugin, deprecated endpoints, and cursor-animation knobs — and ships no built-in live preview UI inside Antigravity when operating background apps or macOS virtual displays (`agent_display`).
 
 **AGY Computer Use** packages both capabilities cleanly on top of `trycua/cua`:
 
@@ -87,12 +87,12 @@ Raw `cua-driver` exposes **63 MCP tools (~212 KB of JSON schemas)** — includin
 ### 2. Manifest-Aware Lean Desktop MCP Proxy with Hot Sync (`mcp_config.json` + `src/mcp/`)
 - **Automatic `cua-driver 0.77.1+` manifest probing & cross-platform discovery**: Dynamically locates `cua-driver` on macOS, Windows, and Linux and probes `cua-driver manifest` (cached by binary `mtime`/`size`) to automatically pass `['mcp', '--legacy-mcp']` for classic profiles and `['mcp']` for packed profiles while remaining 100% backwards-compatible with `cua-driver <= 0.76`. Hot-restarts upstream automatically when switching between `packed` and classic profiles or changing custom binary path.
 - **6 curated tool profiles** (`AGY_CU_TOOL_PROFILE`, live `notifications/tools/list_changed` hot-sync):
-  - `packed` *(0.77.1+ ultra-lean)*: **4 tools (~9 KB, -96% schema size)** — `apps`, `computer`, plus local synthetic `annotate_screen` & `wait_for_user_step`, with full Floating PiP auto-pop, Virtual Cursor (`point`/`drag`/`scroll`), Pause/Resume, Watchdog, and Protected-App Guardrail parity (automatically downgrades to `desktop` with a warning log on `cua-driver <= 0.76`).
-  - `packed+browser` *(0.77.1+ ultra-lean + browser)*: **5 tools (~10.2 KB)** — `packed` plus the unified `browser` dispatcher (gracefully downgrades to `desktop+browser` on `<= 0.76`).
-  - `desktop` *(default)*: **36 core desktop tools (~138 KB, -36% schema size)** — 34 core `cua-driver` desktop tools (including `parse_visual_regions` for the optional `cua-perception` extension) plus local synthetic `annotate_screen` & `wait_for_user_step`; preserves `agent_display` virtual display across all driver versions while stripping browser-conflicting, deprecated, and cursor-knob tools.
-  - `desktop+browser`: **48 tools** — `desktop` core plus **12 real `cua-driver` browser automation tools** (`page`, `get_browser_state`, `browser_prepare`, `browser_navigate`, `browser_motion_policy`, `browser_click`, `browser_type`, `browser_select`, `browser_dialog`, `browser_set_input_files`, `browser_download`, `browser_pointer`) with full target attribution.
-  - `minimal`: **18 essential tools (~65 KB, -70% schema size)** — 16 essential classic desktop tools plus `annotate_screen` & `wait_for_user_step` for low context overhead.
-  - `full`: **All 63 upstream legacy `cua-driver` tools + `annotate_screen` + `wait_for_user_step` (65 total)** passed through unchanged.
+  - `packed` *(0.77.1+ ultra-lean)*: **4 tools (9.6 KB, -95.8% schema size)** — `apps`, `computer`, plus local synthetic `annotate_screen` & `wait_for_user_step`, with full Floating PiP auto-pop, Virtual Cursor (`point`/`drag`/`scroll`), Pause/Resume, Watchdog, and Protected-App Guardrail parity (automatically downgrades to `desktop` with a warning log on `cua-driver <= 0.76`).
+  - `packed+browser` *(0.77.1+ ultra-lean + browser)*: **5 tools (11.1 KB, -95.1% schema size)** — `packed` plus the unified `browser` dispatcher (gracefully downgrades to `desktop+browser` on `<= 0.76`).
+  - `desktop` *(default)*: **36 core desktop tools (-34.4% schema size)** — 34 core `cua-driver` desktop tools (including `parse_visual_regions` for the optional `cua-perception` extension) plus local synthetic `annotate_screen` & `wait_for_user_step`; preserves `agent_display` virtual display across all driver versions while stripping browser-conflicting, deprecated, and cursor-knob tools.
+  - `desktop+browser`: **48 tools (-18.0% schema size)** — `desktop` core plus **12 real `cua-driver` browser automation tools** (`page`, `get_browser_state`, `browser_prepare`, `browser_navigate`, `browser_motion_policy`, `browser_click`, `browser_type`, `browser_select`, `browser_dialog`, `browser_set_input_files`, `browser_download`, `browser_pointer`) with full target attribution.
+  - `minimal`: **18 essential tools (-69.5% schema size)** — 16 essential classic desktop tools plus `annotate_screen` & `wait_for_user_step` for low context overhead.
+  - `full`: **All 63 upstream legacy `cua-driver` tools + `annotate_screen` + `wait_for_user_step` (65 total, 228 KB baseline)** passed through unchanged.
   - Optional fine-grained overrides via `AGY_CU_EXTRA_TOOLS` and `AGY_CU_DISABLE_TOOLS` (comma-separated tool names).
 - **Resilient & Fail-Closed**: Byte-exact NDJSON framing (`src/shared/ndjson.mjs`), strict `conversation_id` stripping before forwarding upstream (preserving `additionalProperties: false` on `apps`/`computer`/`parse_visual_regions`), local rejection of stripped/malformed calls, automatic upstream crash recovery with transparent MCP `initialize` re-handshake, and graceful missing-runtime install guidance.
 

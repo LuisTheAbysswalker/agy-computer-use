@@ -932,6 +932,7 @@ export function createControlRouteHandler({
       const state = coop.resume({
         note: typeof body.note === 'string' ? body.note : '',
         abort: Boolean(body.abort),
+        conversationId: typeof body.conversationId === 'string' ? body.conversationId : '',
       });
       sendJson(res, 200, { ok: true, coop: state });
       return;
@@ -1245,6 +1246,7 @@ export function createControlRouteHandler({
       const hb = coop.handbackTakeover({
         note: typeof body.note === 'string' ? body.note : '',
         resumeAgent: body.resumeAgent !== false,
+        conversationId: typeof body.conversationId === 'string' ? body.conversationId : '',
       });
       sendJson(res, 200, {
         ok: true,

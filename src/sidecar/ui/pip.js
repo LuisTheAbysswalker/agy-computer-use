@@ -56,6 +56,7 @@
     selectedInVirtualDisplay: false,
     windows: [],
     lastManualSelectAt: 0,
+    conversationId: '',
     appName: '',
     actionLabel: '',
     expanded: false,
@@ -219,7 +220,8 @@
   let actionPeekTimer = null;
   let lastPeekActionLabel = '';
   let panelHidden = false;
-  let lastNativeKeyInput = false;
+  let lastNativeKeyInputEnabled = null;
+  let lastNativeKeyInputIntercept = null;
   let takeoverDragTracker = null;
 
   function hideMiniToast() {
@@ -571,19 +573,52 @@
     }
   }
 
-  function isLocalInputFocused() {
-    const active = document.activeElement;
-    if (!active) return false;
-    const tag = String(active.tagName || '').toUpperCase();
+  function isEditableElement(node) {
+    if (!node || typeof node !== 'object') return false;
+    if (node.isContentEditable) return true;
+    const tag = String(node.tagName || '').toUpperCase();
     return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
   }
 
-  function syncNativeKeyInput({ force = false, disable = false } = {}) {
+  function isLocalInputFocused(overrideActive) {
+    const active = overrideActive !== undefined ? overrideActive : document.activeElement;
+    return isEditableElement(active);
+  }
+
+  function syncNativeKeyInput({ force = false, disable = false, inputFocused } = {}) {
     if (!NATIVE_HOST) return;
-    const want = Boolean(!panelHidden && !disable && state.expanded && (state.takeover || isLocalInputFocused()));
-    if (!force && want === lastNativeKeyInput) return;
-    lastNativeKeyInput = want;
-    NATIVE_HOST.postMessage({ action: 'setKeyInput', enabled: want });
+    const localInput = typeof inputFocused === 'boolean' ? inputFocused : isLocalInputFocused();
+    const wantEnabled = Boolean(!panelHidden && !disable && state.expanded && (state.takeover || localInput));
+    const wantIntercept = Boolean(wantEnabled && state.takeover && !localInput);
+    if (
+      !force &&
+      wantEnabled === lastNativeKeyInputEnabled &&
+      wantIntercept === lastNativeKeyInputIntercept
+    ) {
+      return;
+    }
+    lastNativeKeyInputEnabled = wantEnabled;
+    lastNativeKeyInputIntercept = wantIntercept;
+    NATIVE_HOST.postMessage({
+      action: 'setKeyInput',
+      enabled: wantEnabled,
+      interceptShortcuts: wantIntercept,
+    });
+  }
+
+  function syncOverlayLayoutClasses() {
+    if (!el.shell) return;
+    const hasBottomBars = Boolean(
+      (el.pausedBar && !el.pausedBar.classList.contains('hidden')) ||
+        (el.handbackBar && !el.handbackBar.classList.contains('hidden')),
+    );
+    const hasTopCapsules = Boolean(
+      (el.guardrailCapsule && !el.guardrailCapsule.classList.contains('hidden')) ||
+        (el.guidedCapsule && !el.guidedCapsule.classList.contains('hidden')) ||
+        (el.watchdogCapsule && !el.watchdogCapsule.classList.contains('hidden')),
+    );
+    el.shell.classList.toggle('has-bottom-bars', hasBottomBars);
+    el.shell.classList.toggle('has-top-capsules', hasTopCapsules);
   }
 
   function syncExpandedUi() {
@@ -598,11 +633,15 @@
       if (isLocalInputFocused()) {
         document.activeElement?.blur?.();
       }
-      syncNativeKeyInput({ force: lastNativeKeyInput, disable: true });
+      syncNativeKeyInput({
+        force: lastNativeKeyInputEnabled === true || lastNativeKeyInputIntercept === true,
+        disable: true,
+      });
     }
     syncAgentPauseUi();
     syncTakeoverUi();
     syncHandbackUi();
+    syncOverlayLayoutClasses();
     updateHintText();
     syncZoomBadge();
     refreshControlTips();
@@ -911,6 +950,9 @@
     if (raw === 'mouse_override' || raw === 'human_mouse_override' || raw === 'humanmouseoverride' || raw === 'mouse') {
       return tf('coop.paused_reason_mouse_override', 'Yielded to physical mouse');
     }
+    if (raw === 'watchdog_takeover' || raw === 'watchdog') {
+      return tf('coop.paused_reason_watchdog_takeover', 'Paused via Watchdog Takeover');
+    }
     return tf('coop.paused_reason_generic', 'Agent paused');
   }
 
@@ -964,6 +1006,7 @@
       btn.disabled = !active || busy;
       btn.classList.toggle('is-busy', busy);
     }
+    syncOverlayLayoutClasses();
     scheduleHitRegionsSync();
   }
 
@@ -995,6 +1038,7 @@
       btn.disabled = !paused || busy;
       btn.classList.toggle('is-busy', busy);
     }
+    syncOverlayLayoutClasses();
     refreshControlTips();
     scheduleHitRegionsSync();
   }
@@ -1031,6 +1075,7 @@
       btn.disabled = !active || busy;
       btn.classList.toggle('is-busy', busy);
     }
+    syncOverlayLayoutClasses();
     scheduleHitRegionsSync();
   }
 
@@ -1057,6 +1102,7 @@
       btn.disabled = !active || busy;
       btn.classList.toggle('is-busy', busy);
     }
+    syncOverlayLayoutClasses();
     scheduleHitRegionsSync();
   }
 
@@ -1083,6 +1129,7 @@
       el.btnHandback.disabled = !show || busy;
       el.btnHandback.classList.toggle('is-busy', busy);
     }
+    syncOverlayLayoutClasses();
     scheduleHitRegionsSync();
   }
 
@@ -1265,8 +1312,10 @@
     }
   }
 
-  function triggerWatchdogTakeover() {
+  async function triggerWatchdogTakeover() {
+    if (state.watchdogBusy) return;
     const wd = state.coop.watchdogAlert;
+    const wdId = wd?.id ? String(wd.id) : '';
     const wdPid = Number(wd?.pid || 0);
     let wdWid = Number(wd?.windowId || 0);
     if (wdPid > 0 && wdWid <= 0) {
@@ -1300,6 +1349,64 @@
       scheduleNextFrame(10);
     }
     setTakeoverMode(true);
+
+    const needPause = !state.coop.paused;
+    if (!needPause && !wdId) return;
+
+    state.watchdogBusy = true;
+    syncWatchdogUi();
+    try {
+      if (needPause) {
+        try {
+          const pauseRes = await apiFetch('/api/agent/pause', {
+            method: 'POST',
+            body: JSON.stringify({ reason: 'watchdog_takeover' }),
+          });
+          const pauseData = await pauseRes.json().catch(() => ({}));
+          if (!pauseRes.ok || pauseData?.ok === false) {
+            throw new Error(pauseData?.error || `HTTP ${pauseRes.status}`);
+          }
+          if (pauseData?.coop) {
+            applyCoopState(pauseData.coop);
+          } else {
+            state.coop.paused = true;
+            state.coop.reason = 'watchdog_takeover';
+            syncAgentPauseUi();
+          }
+        } catch (err) {
+          showMiniToast(
+            tf('coop.toast_pause_fail', 'Pause failed: {err}', { err: err?.message || 'network_error' }),
+            { isError: true },
+          );
+        }
+      }
+      if (wdId) {
+        try {
+          const disRes = await apiFetch('/api/coop/watchdog/dismiss', {
+            method: 'POST',
+            body: JSON.stringify({ id: wdId }),
+          });
+          const disData = await disRes.json().catch(() => ({}));
+          if (!disRes.ok || disData?.ok === false) {
+            throw new Error(disData?.error || `HTTP ${disRes.status}`);
+          }
+          if (disData?.coop) {
+            applyCoopState(disData.coop);
+          } else {
+            state.coop.watchdogAlert = null;
+            syncWatchdogUi();
+          }
+        } catch (err) {
+          showMiniToast(
+            tf('coop.watchdog.toast_dismiss_fail', 'Dismiss failed: {err}', { err: err?.message || 'network_error' }),
+            { isError: true },
+          );
+        }
+      }
+    } finally {
+      state.watchdogBusy = false;
+      syncWatchdogUi();
+    }
   }
 
   async function handBackToAgent() {
@@ -1310,6 +1417,7 @@
     try {
       const payload = { resumeAgent: true };
       if (note) payload.note = note;
+      if (state.conversationId) payload.conversationId = state.conversationId;
       const res = await apiFetch('/api/takeover/handback', {
         method: 'POST',
         body: JSON.stringify(payload),
@@ -1438,6 +1546,7 @@
       const payload = abort ? { abort: true } : {};
       const cleanNote = String(note || '').trim();
       if (!abort && cleanNote) payload.note = cleanNote;
+      if (state.conversationId) payload.conversationId = state.conversationId;
       const res = await apiFetch('/api/agent/resume', {
         method: 'POST',
         body: JSON.stringify(payload),
@@ -2068,7 +2177,10 @@
   function closePip() {
     setTakeoverMode(false, { silent: true });
     if (isLocalInputFocused()) document.activeElement?.blur?.();
-    syncNativeKeyInput({ force: lastNativeKeyInput, disable: true });
+    syncNativeKeyInput({
+      force: lastNativeKeyInputEnabled === true || lastNativeKeyInputIntercept === true,
+      disable: true,
+    });
     if (NATIVE_HOST) {
       NATIVE_HOST.postMessage({ action: 'close' });
     } else {
@@ -2468,7 +2580,7 @@
     });
     el.btnWdTakeover?.addEventListener('click', (ev) => {
       ev.stopPropagation();
-      triggerWatchdogTakeover();
+      void triggerWatchdogTakeover();
     });
     el.btnWdPause?.addEventListener('click', (ev) => {
       ev.stopPropagation();
@@ -2490,8 +2602,10 @@
       ev.stopPropagation();
       void resumeAgentExecution({ abort: true });
     });
-    el.pausedNote?.addEventListener('focus', () => syncNativeKeyInput());
-    el.pausedNote?.addEventListener('blur', () => syncNativeKeyInput());
+    el.pausedNote?.addEventListener('focus', () => syncNativeKeyInput({ inputFocused: true }));
+    el.pausedNote?.addEventListener('blur', (ev) =>
+      syncNativeKeyInput(ev && 'relatedTarget' in ev ? { inputFocused: isEditableElement(ev.relatedTarget) } : {}),
+    );
     el.pausedNote?.addEventListener('keydown', (ev) => {
       ev.stopPropagation();
       if (ev.key === 'Enter') {
@@ -2503,8 +2617,24 @@
         syncNativeKeyInput();
       }
     });
-    el.handbackNote?.addEventListener('focus', () => syncNativeKeyInput());
-    el.handbackNote?.addEventListener('blur', () => syncNativeKeyInput());
+    el.handbackNote?.addEventListener('focus', () => syncNativeKeyInput({ inputFocused: true }));
+    el.handbackNote?.addEventListener('blur', (ev) =>
+      syncNativeKeyInput(ev && 'relatedTarget' in ev ? { inputFocused: isEditableElement(ev.relatedTarget) } : {}),
+    );
+    document.addEventListener?.('focusin', (ev) => {
+      if (ev?.target && isEditableElement(ev.target)) {
+        syncNativeKeyInput({ inputFocused: true });
+      } else {
+        syncNativeKeyInput();
+      }
+    });
+    document.addEventListener?.('focusout', (ev) => {
+      if (ev && 'relatedTarget' in ev) {
+        syncNativeKeyInput({ inputFocused: isEditableElement(ev.relatedTarget) });
+      } else {
+        syncNativeKeyInput();
+      }
+    });
     el.handbackNote?.addEventListener('keydown', (ev) => {
       ev.stopPropagation();
       if (ev.key === 'Enter') {
@@ -2992,7 +3122,10 @@
         hideAgentCursor();
         setTakeoverMode(false, { silent: true });
         if (isLocalInputFocused()) document.activeElement?.blur?.();
-        syncNativeKeyInput({ force: lastNativeKeyInput, disable: true });
+        syncNativeKeyInput({
+          force: lastNativeKeyInputEnabled === true || lastNativeKeyInputIntercept === true,
+          disable: true,
+        });
         if (frameAbort) frameAbort.abort();
       } else if (wasHidden) {
         unhidden = true;
@@ -3127,6 +3260,9 @@
     es.addEventListener?.('connected', (ev) => {
       markConnected();
       const payload = parseSseData(ev);
+      if (typeof payload?.pip?.activeConversationId === 'string') {
+        state.conversationId = payload.pip.activeConversationId.trim();
+      }
       if (payload?.coop && typeof payload.coop === 'object') {
         applyCoopState(payload.coop);
       }
@@ -3175,6 +3311,9 @@
       if (sseSource !== es) return;
       const payload = parseSseData(ev);
       if (!payload || typeof payload !== 'object') return;
+      if (typeof payload.activeConversationId === 'string') {
+        state.conversationId = payload.activeConversationId.trim();
+      }
       if (typeof payload.virtualCursorEnabled === 'boolean') {
         state.virtualCursorEnabled = payload.virtualCursorEnabled;
         if (!state.virtualCursorEnabled) hideAgentCursor();
@@ -3223,7 +3362,10 @@
   function cleanupOnUnload() {
     unloaded = true;
     closeSse();
-    syncNativeKeyInput({ force: lastNativeKeyInput, disable: true });
+    syncNativeKeyInput({
+      force: lastNativeKeyInputEnabled === true || lastNativeKeyInputIntercept === true,
+      disable: true,
+    });
     takeoverDragTracker?.destroy?.();
     takeoverDragTracker = null;
     virtualCursor?.destroy?.();

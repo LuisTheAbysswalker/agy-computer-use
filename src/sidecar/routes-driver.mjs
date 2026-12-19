@@ -110,6 +110,7 @@ export function createDriverRouteHandler({
   capture,
   auth,
   pipManager,
+  coop = null,
   eventHub,
   getPipStatus,
   redactPipForViewer = null,
@@ -209,6 +210,7 @@ export function createDriverRouteHandler({
         initialPayload: {
           pip: isAdmin || typeof redactPipForViewer !== 'function' ? pipStatus : redactPipForViewer(pipStatus),
           recording: isAdmin ? recStatus : { active: Boolean(recStatus?.active) },
+          ...(isAdmin && coop && typeof coop.getState === 'function' ? { coop: coop.getState() } : {}),
         },
       });
       if (!attached.accepted && !res.headersSent) {

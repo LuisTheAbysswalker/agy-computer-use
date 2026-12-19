@@ -230,6 +230,7 @@ export function createPipManager({
   settingsStore,
   discovery = null,
   resolveWindowElements = null,
+  resolveCoordinateSpace = null,
   captureThumbnail = null,
   onEvent = null,
   onCoopEvent = null,
@@ -259,6 +260,7 @@ export function createPipManager({
   let destroyed = false;
   let streamMode = 'cua-jpeg';
   let nativeScreenCaptureAccess = null;
+  let globalMonitorAvailable = null;
   let prewarmPromise = null;
   let probePromise = null;
   let coopConfigState = {
@@ -515,13 +517,33 @@ export function createPipManager({
     })();
   }
 
-  function normalizeCursorToWindow(rawCursor, bounds) {
-    if (!rawCursor || typeof rawCursor !== 'object' || !bounds) return null;
-    const bw = Number(bounds.width);
-    const bh = Number(bounds.height);
-    const bx = Number(bounds.x || 0);
-    const by = Number(bounds.y || 0);
-    if (!Number.isFinite(bw) || !Number.isFinite(bh) || bw < 16 || bh < 16) return null;
+  function normalizeSizePair(size) {
+    if (!size || typeof size !== 'object') return null;
+    const w = Number(size.width);
+    const h = Number(size.height);
+    if (!Number.isFinite(w) || !Number.isFinite(h) || w < 16 || h < 16) return null;
+    return { width: Math.round(w), height: Math.round(h) };
+  }
+
+  function boundsDimensionsDiffer(a, b) {
+    if (!a || !b) return false;
+    return (
+      Math.round(Number(a.width || 0)) !== Math.round(Number(b.width || 0)) ||
+      Math.round(Number(a.height || 0)) !== Math.round(Number(b.height || 0))
+    );
+  }
+
+  function normalizeCursorToWindow(rawCursor, bounds, screenshotSize = null) {
+    if (!rawCursor || typeof rawCursor !== 'object') return null;
+    const bw = bounds ? Number(bounds.width) : NaN;
+    const bh = bounds ? Number(bounds.height) : NaN;
+    const bx = bounds ? Number(bounds.x || 0) : 0;
+    const by = bounds ? Number(bounds.y || 0) : 0;
+    const hasBounds = Number.isFinite(bw) && Number.isFinite(bh) && bw >= 16 && bh >= 16;
+
+    const sw = screenshotSize ? Number(screenshotSize.width) : NaN;
+    const sh = screenshotSize ? Number(screenshotSize.height) : NaN;
+    const hasScreenshot = Number.isFinite(sw) && Number.isFinite(sh) && sw >= 16 && sh >= 16;
 
     if (
       rawCursor.x === null ||
@@ -538,8 +560,30 @@ export function createPipManager({
     if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
 
     const space = rawCursor.coordSpace === 'screen' ? 'screen' : 'window';
-    const rawNx = space === 'screen' ? (x - bx) / bw : x / bw;
-    const rawNy = space === 'screen' ? (y - by) / bh : y / bh;
+    let denW = NaN;
+    let denH = NaN;
+    let rawNx = NaN;
+    let rawNy = NaN;
+    if (space === 'screen') {
+      if (!hasBounds) return null;
+      denW = bw;
+      denH = bh;
+      rawNx = (x - bx) / bw;
+      rawNy = (y - by) / bh;
+    } else {
+      if (hasScreenshot) {
+        denW = sw;
+        denH = sh;
+      } else if (hasBounds) {
+        denW = bw;
+        denH = bh;
+      } else {
+        return null;
+      }
+      rawNx = x / denW;
+      rawNy = y / denH;
+    }
+    if (!Number.isFinite(rawNx) || !Number.isFinite(rawNy)) return null;
     if (rawNx < -0.05 || rawNx > 1.05 || rawNy < -0.05 || rawNy > 1.05) return null;
 
     const nx = Math.round(Math.max(0, Math.min(1, rawNx)) * 10000) / 10000;
@@ -547,14 +591,38 @@ export function createPipManager({
 
     let fromNx = null;
     let fromNy = null;
-    if (rawCursor.fromX !== null && rawCursor.fromX !== undefined && rawCursor.fromY !== null && rawCursor.fromY !== undefined) {
+    if (
+      rawCursor.fromX !== null &&
+      rawCursor.fromX !== undefined &&
+      rawCursor.fromX !== '' &&
+      rawCursor.fromY !== null &&
+      rawCursor.fromY !== undefined &&
+      rawCursor.fromY !== ''
+    ) {
       const fx = Number(rawCursor.fromX);
       const fy = Number(rawCursor.fromY);
       if (Number.isFinite(fx) && Number.isFinite(fy)) {
-        const fSpace = rawCursor.fromCoordSpace === 'screen' ? 'screen' : rawCursor.fromCoordSpace === 'window' ? 'window' : space;
-        const rfx = fSpace === 'screen' ? (fx - bx) / bw : fx / bw;
-        const rfy = fSpace === 'screen' ? (fy - by) / bh : fy / bh;
-        if (rfx >= -0.05 && rfx <= 1.05 && rfy >= -0.05 && rfy <= 1.05) {
+        const fSpace =
+          rawCursor.fromCoordSpace === 'screen'
+            ? 'screen'
+            : rawCursor.fromCoordSpace === 'window'
+              ? 'window'
+              : space;
+        let rfx = NaN;
+        let rfy = NaN;
+        if (fSpace === 'screen') {
+          if (hasBounds) {
+            rfx = (fx - bx) / bw;
+            rfy = (fy - by) / bh;
+          }
+        } else if (hasScreenshot) {
+          rfx = fx / sw;
+          rfy = fy / sh;
+        } else if (hasBounds) {
+          rfx = fx / bw;
+          rfy = fy / bh;
+        }
+        if (Number.isFinite(rfx) && Number.isFinite(rfy) && rfx >= -0.05 && rfx <= 1.05 && rfy >= -0.05 && rfy <= 1.05) {
           fromNx = Math.round(Math.max(0, Math.min(1, rfx)) * 10000) / 10000;
           fromNy = Math.round(Math.max(0, Math.min(1, rfy)) * 10000) / 10000;
         }
@@ -569,8 +637,8 @@ export function createPipManager({
       fromNy,
       action: String(rawCursor.action || 'click'),
       button: String(rawCursor.button || 'left'),
-      sourceWidth: Math.round(bw),
-      sourceHeight: Math.round(bh),
+      sourceWidth: Math.round(denW),
+      sourceHeight: Math.round(denH),
       ts: Date.now(),
     };
   }
@@ -700,9 +768,29 @@ export function createPipManager({
         return;
       }
 
-      const bounds = run.lastBounds || (await resolveTargetBounds(run.activeTarget));
+      const needsWindowSpace = steps.some(
+        (st) =>
+          st &&
+          st.x !== null &&
+          st.x !== undefined &&
+          st.y !== null &&
+          st.y !== undefined &&
+          (st.coordSpace !== 'screen' || st.fromCoordSpace === 'window'),
+      );
+      let bounds = run.lastBounds || null;
+      let screenshotSize = normalizeSizePair(run.lastScreenshotSize);
+      if ((needsWindowSpace && !screenshotSize) || !bounds) {
+        if (needsWindowSpace || !discovery) {
+          const space = await resolveTargetSpace(run.activeTarget, run);
+          bounds = space.windowBounds || bounds;
+          screenshotSize = space.screenshotSize || screenshotSize;
+        } else {
+          bounds = await resolveTargetBounds(run.activeTarget);
+          if (bounds) run.lastBounds = bounds;
+        }
+      }
       if (
-        !bounds ||
+        (!bounds && !(needsWindowSpace && screenshotSize)) ||
         destroyed ||
         run.cursorSeqEpoch !== myEpoch ||
         runs.get(run.runKey) !== run ||
@@ -710,7 +798,8 @@ export function createPipManager({
       ) {
         return;
       }
-      run.lastBounds = bounds;
+      if (bounds) run.lastBounds = bounds;
+      if (screenshotSize) run.lastScreenshotSize = screenshotSize;
 
       const resolvedWaypoints = [];
       let cumulativeOffsetMs = 0;
@@ -732,6 +821,7 @@ export function createPipManager({
             y: Number(st.y),
             fromX: st.fromX ?? null,
             fromY: st.fromY ?? null,
+            fromCoordSpace: st.fromCoordSpace || '',
             action: st.action || 'click',
             button: st.button || 'left',
           };
@@ -769,7 +859,11 @@ export function createPipManager({
         ) {
           return;
         }
-        const normalized = normalizeCursorToWindow(wp.rawCursor, run.lastBounds || bounds);
+        const normalized = normalizeCursorToWindow(
+          wp.rawCursor,
+          run.lastBounds || bounds,
+          run.lastScreenshotSize || screenshotSize,
+        );
         if (!normalized) return;
         run.lastCursor = normalized;
         pushCursorToHelper(run);
@@ -794,10 +888,14 @@ export function createPipManager({
   function normalizeIncomingStepSpec(tool, rawSpec) {
     if (!rawSpec || typeof rawSpec !== 'object') return null;
     const specTool = typeof rawSpec.tool === 'string' && rawSpec.tool.trim() ? rawSpec.tool.trim() : tool;
+    const baseArgs = rawSpec.args && typeof rawSpec.args === 'object' ? rawSpec.args : rawSpec;
     if (specTool === 'run_steps' && Array.isArray(rawSpec.steps)) {
-      return sanitizeStepSpec('run_steps', { ...(rawSpec.args || {}), steps: rawSpec.steps });
+      return sanitizeStepSpec('run_steps', { ...baseArgs, steps: rawSpec.steps });
     }
-    return sanitizeStepSpec(specTool, rawSpec.args && typeof rawSpec.args === 'object' ? rawSpec.args : rawSpec);
+    if (specTool === 'computer' && Array.isArray(rawSpec.actions)) {
+      return sanitizeStepSpec('computer', { ...baseArgs, actions: rawSpec.actions });
+    }
+    return sanitizeStepSpec(specTool, baseArgs);
   }
 
   function recordActivityLog({
@@ -1163,6 +1261,13 @@ export function createPipManager({
             ev.event === 'annotationsCleared' ||
             ev.event === 'globalMonitorStatus'
           ) {
+            if (ev.event === 'globalMonitorStatus' && typeof ev.available === 'boolean') {
+              const nextAvail = Boolean(ev.available);
+              if (globalMonitorAvailable !== nextAvail) {
+                globalMonitorAvailable = nextAvail;
+                emitLiveEvent('pip', getStatus());
+              }
+            }
             if (typeof onCoopEvent === 'function') {
               try {
                 onCoopEvent(ev);
@@ -1191,6 +1296,7 @@ export function createPipManager({
         framer = null;
         visible = false;
         expanded = false;
+        globalMonitorAvailable = null;
         lastShownSnapshot = null;
         abortActiveRecordingOnHelperDrop('PiP helper exited during recording');
         emitLiveEvent('pip', getStatus());
@@ -1203,6 +1309,7 @@ export function createPipManager({
         framer = null;
         visible = false;
         expanded = false;
+        globalMonitorAvailable = null;
         lastShownSnapshot = null;
         abortActiveRecordingOnHelperDrop(`PiP helper error: ${err.message}`);
         emitLiveEvent('pip', getStatus());
@@ -1261,7 +1368,7 @@ export function createPipManager({
       waitSec = Math.max(1, overrideSec);
     } else if (run.actionEnded) {
       waitSec = Math.min(5, Math.max(2, baseSec));
-    } else if (run.source === 'passive') {
+    } else if (run.source === 'passive' || run.source === 'coop') {
       waitSec = Math.max(12, baseSec);
     } else {
       // Mid-task grace period between consecutive tool calls so LLM thinking never causes hide/re-pop flicker.
@@ -1391,6 +1498,64 @@ export function createPipManager({
     } catch {
       return null;
     }
+  }
+
+  async function resolveTargetSpace(target, run = null) {
+    let windowBounds = run?.lastBounds || null;
+    let screenshotSize = normalizeSizePair(run?.lastScreenshotSize);
+
+    if (target?.pid && !target?.windowId && discovery) {
+      const discoveredBounds = await resolveTargetBounds(target);
+      if (discoveredBounds && !windowBounds) {
+        windowBounds = discoveredBounds;
+      }
+    }
+
+    if (typeof resolveCoordinateSpace === 'function' && target?.pid && target?.windowId) {
+      try {
+        const space = await resolveCoordinateSpace({
+          pid: target.pid,
+          windowId: target.windowId,
+        });
+        if (space && typeof space === 'object') {
+          const wb = space.windowBounds;
+          if (
+            wb &&
+            Number.isFinite(Number(wb.width)) &&
+            Number(wb.width) >= 16 &&
+            Number.isFinite(Number(wb.height)) &&
+            Number(wb.height) >= 16
+          ) {
+            windowBounds = {
+              x: Number(wb.x || 0),
+              y: Number(wb.y || 0),
+              width: Number(wb.width),
+              height: Number(wb.height),
+            };
+          }
+          const nextShot = normalizeSizePair(space.screenshotSize);
+          if (nextShot) {
+            screenshotSize = nextShot;
+          }
+        }
+      } catch {
+        // Fall back to resolveTargetBounds / cached bounds below.
+      }
+    }
+
+    if (!windowBounds) {
+      windowBounds = await resolveTargetBounds(target);
+    }
+    if (run) {
+      const sameTarget =
+        !target ||
+        (run.activeTarget?.pid === target.pid && run.activeTarget?.windowId === target.windowId);
+      if (sameTarget) {
+        if (windowBounds) run.lastBounds = windowBounds;
+        if (screenshotSize) run.lastScreenshotSize = screenshotSize;
+      }
+    }
+    return { windowBounds, screenshotSize };
   }
 
   async function resolveAnchorBounds({ force = false } = {}) {
@@ -1619,18 +1784,60 @@ export function createPipManager({
     };
   }
 
+  function findExistingCoopAttentionRun(boundConv, reqPid, reqWid) {
+    const numPid = Number(reqPid);
+    const numWid = Number(reqWid);
+    const hasPid = Number.isInteger(numPid) && numPid > 0;
+    const hasWid = Number.isInteger(numWid) && numWid > 0;
+
+    const candidates = [];
+    for (const r of runs.values()) {
+      if (r.actionEnded || r.manual || r.runKey.startsWith('coop:')) continue;
+      if (boundConv) {
+        if (r.conversationId !== boundConv) continue;
+      } else if (hasPid || hasWid) {
+        const exactWid = hasWid && r.activeTarget?.windowId === numWid;
+        const exactPid = hasPid && r.activeTarget?.pid === numPid;
+        if (!exactWid && !exactPid) continue;
+      } else {
+        continue;
+      }
+      candidates.push(r);
+    }
+    if (candidates.length === 0) return null;
+
+    const targetMatchRank = (r) => {
+      if (hasPid && hasWid && r.activeTarget?.pid === numPid && r.activeTarget?.windowId === numWid) return 3;
+      if (hasWid && r.activeTarget?.windowId === numWid) return 2;
+      if (hasPid && r.activeTarget?.pid === numPid) return 1;
+      return 0;
+    };
+
+    candidates.sort((a, b) => {
+      const rankDiff = targetMatchRank(b) - targetMatchRank(a);
+      if (rankDiff !== 0) return rankDiff;
+      const inflightDiff = Number(isRunInflight(b)) - Number(isRunInflight(a));
+      if (inflightDiff !== 0) return inflightDiff;
+      if (b.lastActivityAt !== a.lastActivityAt) return b.lastActivityAt - a.lastActivityAt;
+      return (b.lastActivitySeq || 0) - (a.lastActivitySeq || 0);
+    });
+    return candidates[0];
+  }
+
   async function show({
     pid = null,
     windowId = null,
     appName = '',
     manual = false,
+    coopAttention = false,
     conversationId = '',
   } = {}) {
     if (destroyed) return { shown: false, reason: 'destroyed' };
 
     const explicitConv = String(conversationId || '').trim();
+    const isCoopAttention = Boolean(coopAttention) && manual !== true;
 
-    if (!manual) {
+    if (!manual && !isCoopAttention) {
       if (explicitConv) {
         if (
           typeof getActiveConversationId === 'function' &&
@@ -1670,9 +1877,15 @@ export function createPipManager({
       if (destroyed) return { shown: false, reason: 'destroyed' };
       boundConvId = typeof liveConv === 'string' ? liveConv : activeConversationId || '';
     }
-    const manualKey = boundConvId ? `manual:${boundConvId}` : 'manual:global';
 
-    let run = runs.get(manualKey);
+    const existingCoopRun = isCoopAttention ? findExistingCoopAttentionRun(boundConvId, pid, windowId) : null;
+    const runKeyForShow = isCoopAttention
+      ? existingCoopRun?.runKey || (boundConvId ? `coop:${boundConvId}` : 'coop:global')
+      : boundConvId
+        ? `manual:${boundConvId}`
+        : 'manual:global';
+
+    let run = existingCoopRun || runs.get(runKeyForShow);
     const displayedRun = runs.get(displayedRunKey);
     const canInheritDisplayed =
       displayedRun &&
@@ -1726,16 +1939,25 @@ export function createPipManager({
       }
     }
 
-    run = runs.get(manualKey);
+    run = isCoopAttention
+      ? (existingCoopRun && !existingCoopRun.actionEnded && runs.get(existingCoopRun.runKey) === existingCoopRun
+          ? existingCoopRun
+          : null) ||
+        findExistingCoopAttentionRun(boundConvId, target?.pid ?? pid, target?.windowId ?? windowId) ||
+        runs.get(boundConvId ? `coop:${boundConvId}` : 'coop:global')
+      : runs.get(runKeyForShow);
     const boundBy = explicitConv ? 'explicit' : boundConvId ? 'heuristic' : 'none';
+    const reusedAgentRun = Boolean(isCoopAttention && run && !run.runKey.startsWith('coop:'));
     if (!run) {
+      const nextKey = isCoopAttention ? (boundConvId ? `coop:${boundConvId}` : 'coop:global') : runKeyForShow;
       run = {
-        runKey: manualKey,
+        runKey: nextKey,
         session: '',
         conversationId: boundConvId,
         conversationBoundBy: boundBy,
         activeTarget: target,
         lastBounds: resolvedBounds || null,
+        lastScreenshotSize: null,
         actionLabel: '',
         actionTool: '',
         actionApp: target?.appName || '',
@@ -1745,22 +1967,29 @@ export function createPipManager({
         lastActivityAt: Date.now(),
         lastActivitySeq: ++activitySeq,
         lastDirectActivityAt: lastDirectActivityAt,
-        source: 'manual',
+        source: isCoopAttention ? 'coop' : 'manual',
         dismissed: false,
         auxFallbackOpened: false,
         expireTimer: null,
-        manual: true,
+        manual: !isCoopAttention,
       };
-      runs.set(manualKey, run);
+      runs.set(nextKey, run);
       trimRunCapacity();
     } else {
-      const targetChanged =
-        target?.pid !== run.activeTarget?.pid || target?.windowId !== run.activeTarget?.windowId;
-      run.activeTarget = target;
+      const targetChanged = Boolean(
+        target && (target.pid !== run.activeTarget?.pid || target.windowId !== run.activeTarget?.windowId),
+      );
+      const boundsResized = Boolean(resolvedBounds && boundsDimensionsDiffer(resolvedBounds, run.lastBounds));
+      if (target) {
+        run.activeTarget = target;
+      }
       if (resolvedBounds) {
         run.lastBounds = resolvedBounds;
       } else if (targetChanged) {
         run.lastBounds = null;
+      }
+      if (targetChanged || boundsResized) {
+        run.lastScreenshotSize = null;
       }
       if (explicitConv) run.conversationBoundBy = 'explicit';
       run.actionApp = target?.appName || run.actionApp;
@@ -1768,7 +1997,18 @@ export function createPipManager({
       run.auxFallbackOpened = false;
       run.lastActivityAt = Date.now();
       run.lastActivitySeq = ++activitySeq;
-      clearRunTimer(run);
+      if (!isCoopAttention) {
+        clearRunTimer(run);
+      }
+    }
+
+    if (isCoopAttention) {
+      if (reusedAgentRun) {
+        scheduleRunExpiry(run);
+      } else {
+        const coopHideSec = Math.max(12, Number(settingsStore.get().pipAutoHideSec || 12));
+        scheduleRunExpiry(run, coopHideSec);
+      }
     }
 
     // Conversation isolation: explicit background conversation registers/updates its run silently without stealing focus.
@@ -1985,9 +2225,20 @@ export function createPipManager({
         if (!run || !cursor) {
           return { autoPopped: false, cursorUpdated: false, runKey: run?.runKey || runKey };
         }
-        const bounds = run.lastBounds || (await resolveTargetBounds(run.activeTarget));
-        if (bounds) run.lastBounds = bounds;
-        const normalized = normalizeCursorToWindow(cursor, bounds);
+        const needsWindowSpace = cursor.coordSpace !== 'screen' || cursor.fromCoordSpace === 'window';
+        let bounds = run.lastBounds || null;
+        let screenshotSize = normalizeSizePair(run.lastScreenshotSize);
+        if ((needsWindowSpace && !screenshotSize) || !bounds) {
+          if (needsWindowSpace || !discovery) {
+            const space = await resolveTargetSpace(run.activeTarget, run);
+            bounds = space.windowBounds || bounds;
+            screenshotSize = space.screenshotSize || screenshotSize;
+          } else {
+            bounds = await resolveTargetBounds(run.activeTarget);
+            if (bounds) run.lastBounds = bounds;
+          }
+        }
+        const normalized = normalizeCursorToWindow(cursor, bounds, screenshotSize);
         if (!normalized) {
           return { autoPopped: false, cursorUpdated: false, runKey: run.runKey };
         }
@@ -2070,6 +2321,7 @@ export function createPipManager({
           conversationBoundBy: boundBy,
           activeTarget: null,
           lastBounds: null,
+          lastScreenshotSize: null,
           actionLabel: '',
           actionTool: '',
           actionApp: '',
@@ -2146,13 +2398,21 @@ export function createPipManager({
             !run.activeTarget ||
             run.activeTarget.pid !== resolved.pid ||
             run.activeTarget.windowId !== resolved.windowId;
+          const boundsResized = Boolean(resolved.bounds && boundsDimensionsDiffer(resolved.bounds, run.lastBounds));
           run.activeTarget = {
             pid: resolved.pid,
             windowId: resolved.windowId,
             appName: resolved.appName || app || run.activeTarget?.appName || '',
           };
           resolvedBounds = resolved.bounds;
-          if (resolved.bounds) run.lastBounds = resolved.bounds;
+          if (resolved.bounds) {
+            run.lastBounds = resolved.bounds;
+          } else if (changed) {
+            run.lastBounds = null;
+          }
+          if (changed || boundsResized) {
+            run.lastScreenshotSize = null;
+          }
           if (changed) {
             if (typeof discovery?.invalidateWindows === 'function') discovery.invalidateWindows();
             else discovery?.invalidate?.();
@@ -2169,9 +2429,20 @@ export function createPipManager({
         cursorSteps.some((st) => st && (st.x === null || st.x === undefined || st.y === null || st.y === undefined));
 
       if (cursor && !hasMultiStepSequence) {
-        const cBounds = resolvedBounds || run.lastBounds || (await resolveTargetBounds(run.activeTarget));
-        if (cBounds) run.lastBounds = cBounds;
-        const normalized = normalizeCursorToWindow(cursor, cBounds);
+        const needsWindowSpace = cursor.coordSpace !== 'screen' || cursor.fromCoordSpace === 'window';
+        let cBounds = resolvedBounds || run.lastBounds || null;
+        let cScreenshotSize = normalizeSizePair(run.lastScreenshotSize);
+        if ((needsWindowSpace && !cScreenshotSize) || !cBounds) {
+          if (needsWindowSpace || !discovery) {
+            const space = await resolveTargetSpace(run.activeTarget, run);
+            cBounds = space.windowBounds || cBounds;
+            cScreenshotSize = space.screenshotSize || cScreenshotSize;
+          } else {
+            cBounds = await resolveTargetBounds(run.activeTarget);
+            if (cBounds) run.lastBounds = cBounds;
+          }
+        }
+        const normalized = normalizeCursorToWindow(cursor, cBounds, cScreenshotSize);
         if (normalized) {
           run.lastCursor = normalized;
           emitCursorForRun(run, normalized, { pid, windowId });
@@ -2215,7 +2486,12 @@ export function createPipManager({
 
       // P1-3: Even when autoPip is disabled or floating PiP was dismissed, Aux Pane & /viewer still need
       // live `agentTarget` (via conversation-scoped SSE `pip`) and animated virtual cursor waypoints.
+      // P2-9: Lazily spawn the helper (WITHOUT showing PiP) when Double-Esc pause is enabled so global
+      // Double-Esc works reliably even when autoPip === false or the action runs inside a Virtual Display.
       if (!s.autoPip || run.dismissed) {
+        if (platform === 'darwin' && s.doubleEscPause !== false) {
+          ensureCoopMonitorHelper();
+        }
         if (convMatched) {
           emitLiveEvent('pip', getStatus());
           if ((hasMultiStepSequence || hasLookupStepSequence) && s.pipVirtualCursor !== false) {
@@ -2231,6 +2507,9 @@ export function createPipManager({
 
       // Conversation isolation: if the user switched to another conversation, track in background without popping!
       if (!isRunEligibleForConversation(run, activeConversationId)) {
+        if (platform === 'darwin' && s.doubleEscPause !== false) {
+          ensureCoopMonitorHelper();
+        }
         return {
           autoPopped: false,
           reason: 'background_conversation',
@@ -2412,6 +2691,7 @@ export function createPipManager({
       activeRuns,
       streamMode,
       nativeScreenCaptureAccess,
+      globalMonitorAvailable,
       helperReady: Boolean(helperBin && proc && !proc.killed),
       error: compileError || null,
     };
@@ -2641,6 +2921,7 @@ export function createPipManager({
     visible = false;
     expanded = false;
     pinned = false;
+    globalMonitorAvailable = null;
 
     if (!proc) return Promise.resolve();
 
@@ -2793,6 +3074,56 @@ export function createPipManager({
     return true;
   }
 
+  function hasActiveAgentRun() {
+    for (const r of runs.values()) {
+      if (!r.actionEnded && !r.manual) return true;
+    }
+    return false;
+  }
+
+  function ensureCoopMonitorHelper() {
+    if (destroyed || platform !== 'darwin') return false;
+    const s = settingsStore.get();
+    const wantDoubleEsc = s.doubleEscPause !== false;
+    const wantMouseOverride = s.humanOverrideOnMouseMove !== false;
+    coopConfigState.doubleEscPause = wantDoubleEsc;
+    coopConfigState.humanOverrideOnMouseMove = wantMouseOverride;
+    if (!wantDoubleEsc && !(wantMouseOverride && coopConfigState.mainDisplayActionActive)) {
+      return false;
+    }
+    if (proc && !proc.killed && proc.exitCode === null) {
+      return true;
+    }
+    if (!helperBin && prewarmPromise) {
+      void prewarmPromise.then(() => {
+        if (destroyed || (proc && !proc.killed && proc.exitCode === null)) return;
+        const latest = settingsStore.get();
+        const latestDoubleEsc = latest.doubleEscPause !== false;
+        const latestMouse = latest.humanOverrideOnMouseMove !== false;
+        if (!latestDoubleEsc && !(latestMouse && coopConfigState.mainDisplayActionActive)) {
+          return;
+        }
+        if (ensureHelperProcess()) {
+          sendHelper({
+            cmd: 'coopConfig',
+            doubleEscPause: coopConfigState.doubleEscPause,
+            humanOverrideOnMouseMove: coopConfigState.humanOverrideOnMouseMove,
+            mainDisplayActionActive: coopConfigState.mainDisplayActionActive,
+          });
+        }
+      });
+      return false;
+    }
+    if (!ensureHelperProcess()) return false;
+    sendHelper({
+      cmd: 'coopConfig',
+      doubleEscPause: coopConfigState.doubleEscPause,
+      humanOverrideOnMouseMove: coopConfigState.humanOverrideOnMouseMove,
+      mainDisplayActionActive: coopConfigState.mainDisplayActionActive,
+    });
+    return true;
+  }
+
   function syncCoopConfig({ doubleEscPause, humanOverrideOnMouseMove, mainDisplayActionActive } = {}) {
     if (typeof doubleEscPause === 'boolean') {
       coopConfigState.doubleEscPause = doubleEscPause;
@@ -2807,10 +3138,12 @@ export function createPipManager({
       return false;
     }
     if (!proc || proc.killed || proc.exitCode !== null) {
-      if (
+      const shouldSpawnForMainDisplay =
         mainDisplayActionActive === true &&
-        (coopConfigState.doubleEscPause || coopConfigState.humanOverrideOnMouseMove)
-      ) {
+        (coopConfigState.doubleEscPause || coopConfigState.humanOverrideOnMouseMove);
+      const shouldSpawnForActiveDoubleEsc =
+        coopConfigState.doubleEscPause === true && hasActiveAgentRun();
+      if (shouldSpawnForMainDisplay || shouldSpawnForActiveDoubleEsc) {
         if (!ensureHelperProcess()) return false;
       } else {
         return false;
@@ -2902,6 +3235,9 @@ export function createPipManager({
         const matchesWid = hasWid && run.activeTarget?.windowId === numWid;
         const matchesPid = !hasWid && hasPid && run.activeTarget?.pid === numPid;
         if (matchesWid || matchesPid) {
+          if (boundsDimensionsDiffer(normalizedBounds, run.lastBounds)) {
+            run.lastScreenshotSize = null;
+          }
           run.lastBounds = normalizedBounds;
         }
       }
@@ -3019,6 +3355,12 @@ export function formatActionLabel(tool, app) {
     browser_download: '正在下载网页文件',
     browser_pointer: '正在移动网页指针',
     annotate_screen: '正在标注屏幕',
+    wait_for_user_step: '等待你的下一步',
+    apps: '正在切换应用',
+    computer: '正在操控窗口',
+    browser: '正在操控浏览器',
+    recording: '正在控制录制',
+    parse_visual_regions: '正在解析视觉区域',
   };
   const verb = map[tool] || `正在执行 ${tool}`;
   return app ? `${verb} · ${app}` : verb;

@@ -51,6 +51,7 @@ private func enableBackgroundCursorUpdates() {
 
 final class FloatingPipPanel: NSPanel {
     var allowKeyInput: Bool = false
+    var interceptKeyEquivalents: Bool = false
     var onKeyEquivalent: ((NSEvent) -> Bool)?
 
     override var canBecomeKey: Bool { allowKeyInput }
@@ -58,6 +59,9 @@ final class FloatingPipPanel: NSPanel {
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard allowKeyInput, event.type == .keyDown else {
+            return super.performKeyEquivalent(with: event)
+        }
+        guard interceptKeyEquivalents else {
             return super.performKeyEquivalent(with: event)
         }
         let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
@@ -2835,6 +2839,7 @@ final class PipController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     private var sigtermSource: DispatchSourceSignal? = nil
     private var annotationOverlay: AnnotationOverlayController? = nil
     private var coopMonitor: GlobalCoopMonitor? = nil
+    private var keyInputReportsInterceptShortcuts: Bool = false
 
     func emit(_ dict: [String: Any]) {
         guard let data = try? JSONSerialization.data(withJSONObject: dict, options: []),
@@ -2895,6 +2900,7 @@ final class PipController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        installEditMainMenu()
         ghostMode = UserDefaults.standard.bool(forKey: Self.ghostModeDefaultsKey)
         enableBackgroundCursorUpdates()
         buildPanel()
@@ -2920,6 +2926,50 @@ final class PipController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
             "nativeScreenCaptureAccess": hasNativeScreenAccess(),
         ])
         coopMonitor?.start()
+    }
+
+    private func installEditMainMenu() {
+        // Because this helper runs as an `.accessory` app, `NSApp.mainMenu` is `nil` by default.
+        // Installing a minimal hidden Edit menu enables standard Cmd+A/C/V/X/Z/Shift+Cmd+Z editing
+        // inside WKWebView `<input>`/`<textarea>` elements without showing a menu bar or hijacking activation.
+        let mainMenu = NSMenu()
+
+        let appMenuItem = NSMenuItem()
+        appMenuItem.submenu = NSMenu()
+        mainMenu.addItem(appMenuItem)
+
+        let editMenuItem = NSMenuItem(title: "Edit", action: nil, keyEquivalent: "")
+        let editMenu = NSMenu(title: "Edit")
+
+        let undoItem = NSMenuItem(title: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        undoItem.keyEquivalentModifierMask = [.command]
+        editMenu.addItem(undoItem)
+
+        let redoItem = NSMenuItem(title: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
+        redoItem.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(redoItem)
+
+        editMenu.addItem(NSMenuItem.separator())
+
+        let cutItem = NSMenuItem(title: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        cutItem.keyEquivalentModifierMask = [.command]
+        editMenu.addItem(cutItem)
+
+        let copyItem = NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        copyItem.keyEquivalentModifierMask = [.command]
+        editMenu.addItem(copyItem)
+
+        let pasteItem = NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        pasteItem.keyEquivalentModifierMask = [.command]
+        editMenu.addItem(pasteItem)
+
+        let selectAllItem = NSMenuItem(title: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        selectAllItem.keyEquivalentModifierMask = [.command]
+        editMenu.addItem(selectAllItem)
+
+        editMenuItem.submenu = editMenu
+        mainMenu.addItem(editMenuItem)
+        NSApp.mainMenu = mainMenu
     }
 
     private func setupCoopAndAnnotations() {
@@ -3086,6 +3136,7 @@ final class PipController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     private func handleKeyEquivalent(_ event: NSEvent) -> Bool {
         guard let panel = panel,
               panel.allowKeyInput,
+              panel.interceptKeyEquivalents,
               logicallyVisible,
               panel.isVisible,
               expanded,
@@ -3098,30 +3149,57 @@ final class PipController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         return true
     }
 
-    private func setKeyInput(_ wantEnabled: Bool, emitState: Bool = false) {
+    private func emitKeyInputState(enabled: Bool, interceptShortcuts: Bool, includeIntercept: Bool) {
+        if includeIntercept {
+            emit([
+                "event": "keyInput",
+                "enabled": enabled,
+                "interceptShortcuts": interceptShortcuts,
+            ])
+        } else {
+            emit([
+                "event": "keyInput",
+                "enabled": enabled,
+            ])
+        }
+    }
+
+    private func setKeyInput(_ wantEnabled: Bool, interceptShortcuts: Bool? = nil, emitState: Bool = false) {
         guard let panel = panel else { return }
+        if interceptShortcuts != nil {
+            keyInputReportsInterceptShortcuts = true
+        }
+        let includeIntercept = keyInputReportsInterceptShortcuts || interceptShortcuts != nil
+        let wantIntercept = wantEnabled && (interceptShortcuts ?? true)
         if wantEnabled {
             // Fail-closed: only allow key input when PiP is logically visible, on-screen, and expanded.
             guard logicallyVisible, panel.isVisible, expanded else {
                 disableKeyInput(emitIfChanged: !emitState)
                 if emitState {
-                    emit(["event": "keyInput", "enabled": false])
+                    emitKeyInputState(enabled: false, interceptShortcuts: false, includeIntercept: includeIntercept)
                 }
                 return
             }
-            let changed = !panel.allowKeyInput
+            let wasAllowed = panel.allowKeyInput
+            let wasIntercept = panel.interceptKeyEquivalents
+            let changed = (!wasAllowed) || (wasIntercept != wantIntercept)
             panel.allowKeyInput = true
-            panel.makeKey()
-            if let webView = webView {
-                panel.makeFirstResponder(webView)
+            panel.interceptKeyEquivalents = wantIntercept
+            if !wasAllowed {
+                panel.makeKey()
+                if let webView = webView {
+                    panel.makeFirstResponder(webView)
+                }
+            } else if !panel.isKeyWindow {
+                panel.makeKey()
             }
             if emitState || changed {
-                emit(["event": "keyInput", "enabled": true])
+                emitKeyInputState(enabled: true, interceptShortcuts: wantIntercept, includeIntercept: includeIntercept)
             }
         } else {
             disableKeyInput(emitIfChanged: !emitState)
             if emitState {
-                emit(["event": "keyInput", "enabled": false])
+                emitKeyInputState(enabled: false, interceptShortcuts: false, includeIntercept: includeIntercept)
             }
         }
     }
@@ -3130,18 +3208,24 @@ final class PipController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
     private func disableKeyInput(emitIfChanged: Bool = true) -> Bool {
         guard let panel = panel else { return false }
         let wasAllowed = panel.allowKeyInput
+        let wasIntercept = panel.interceptKeyEquivalents
         let wasKey = panel.isKeyWindow
         panel.allowKeyInput = false
-        if wasAllowed || wasKey {
+        panel.interceptKeyEquivalents = false
+        if wasAllowed || wasIntercept || wasKey {
             if panel.firstResponder !== panel {
                 panel.makeFirstResponder(nil)
             }
             panel.resignKey()
         }
-        if wasAllowed && emitIfChanged {
-            emit(["event": "keyInput", "enabled": false])
+        if (wasAllowed || wasIntercept) && emitIfChanged {
+            emitKeyInputState(
+                enabled: false,
+                interceptShortcuts: false,
+                includeIntercept: keyInputReportsInterceptShortcuts
+            )
         }
-        return wasAllowed
+        return wasAllowed || wasIntercept
     }
 
     private func buildPanel() {
@@ -4442,7 +4526,8 @@ final class PipController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
 
         case "setKeyInput":
             let want = strictBoolValue(msg["enabled"]) ?? false
-            setKeyInput(want, emitState: true)
+            let wantIntercept = strictBoolValue(msg["interceptShortcuts"])
+            setKeyInput(want, interceptShortcuts: wantIntercept, emitState: true)
 
         case "requestScreenCapture":
             let granted = CGRequestScreenCaptureAccess()
@@ -4572,7 +4657,8 @@ final class PipController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
             if let v = body["pinned"] as? Bool { setPinnedOverride(v) }
         case "setKeyInput":
             let want = strictBoolValue(body["enabled"]) ?? false
-            setKeyInput(want)
+            let wantIntercept = strictBoolValue(body["interceptShortcuts"])
+            setKeyInput(want, interceptShortcuts: wantIntercept)
         case "setPaused":
             if let v = body["paused"] as? Bool { setNativePaused(v) }
         case "setTarget":

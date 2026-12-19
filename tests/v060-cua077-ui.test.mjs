@@ -394,10 +394,16 @@ test('v0.6.0 UI invariants: zero ESM, 0.6.0 lockstep, 4-tab layout, viewer.html 
   const settingsHtml = readUi('settings.html');
   const settingsJs = readUi('settings.js');
 
-  // 0.6.0 version lockstep in settings.html (x2) and settings.js (x2)
-  assert.match(settingsHtml, /id="nav-version"[^>]*>v0\.6\.0</);
-  assert.match(settingsHtml, /id="about-version"[^>]*>v0\.6\.0</);
-  assert.equal((settingsJs.match(/'0\.6\.0'/g) || []).length, 2, 'settings.js must lockstep 0.6.0 in both fallback places');
+  // Version lockstep in settings.html (x2) and settings.js (x2) matches package.json
+  const pkgVer = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
+  const escapedVer = pkgVer.replace(/\./g, '\\.');
+  assert.match(settingsHtml, new RegExp(`id="nav-version"[^>]*>v${escapedVer}<`));
+  assert.match(settingsHtml, new RegExp(`id="about-version"[^>]*>v${escapedVer}<`));
+  assert.equal(
+    (settingsJs.match(new RegExp(`'${escapedVer}'`, 'g')) || []).length,
+    2,
+    `settings.js must lockstep ${pkgVer} in both fallback places`,
+  );
   assert.doesNotMatch(settingsHtml, /0\.5\.1/, 'settings.html must not contain stale 0.5.1');
   assert.doesNotMatch(settingsJs, /0\.5\.1/, 'settings.js must not contain stale 0.5.1');
 

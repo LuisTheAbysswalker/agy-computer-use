@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Google Antigravity 桌面操控与仿 Codex 60fps 悬浮 PiP 旗舰插件 —— 基于开源 <a href="https://github.com/trycua/cua"><code>cua-driver</code></a> 构建。</strong><br/>
-  零第三方 npm 依赖 · 60fps 原生悬浮 PiP（自动弹出 / 智能捞回 / 静息半透明 / 1080p MP4 录屏 / 虚拟光标）· 虚拟屏 &amp; X-Ray 控件拾取 · 兼容 `cua-driver 0.77.1+` 精简 MCP 代理（省 36%–96% Token）
+  零第三方 npm 依赖 · 60fps 原生悬浮 PiP（自动弹出 / 智能捞回 / 静息半透明 / 1080p MP4 录屏 / 虚拟光标）· 虚拟屏 &amp; X-Ray 控件拾取 · 兼容 `cua-driver 0.77.1+` 精简 MCP 代理（省 34.4%–95.8% Schema）
 </p>
 
 <p align="center">
@@ -43,7 +43,7 @@
   </tr>
 </table>
 
-### 可视化 MCP 工具档位精简（省 36%–96% Schema）
+### 可视化 MCP 工具档位精简（省 34.4%–95.8% Schema）
 
 <p align="center">
   <img src="assets/screenshots/mcp-tools-zh.png" alt="AGY Computer Use MCP 工具精简页（简体中文）" width="100%" />
@@ -74,7 +74,7 @@
 
 ## 为什么做 AGY Computer Use？
 
-直接挂载原版 `cua-driver` 会一次性暴露 **63 个工具（约 212 KB JSON Schema）**——包含 12 个与 Antigravity 内置 `/browser` 及 Chrome DevTools 重叠的浏览器工具、已废弃接口和光标动效调参工具；同时在后台或 macOS 虚拟屏（`agent_display`）执行任务时缺少 Antigravity 原生实时围观视图。
+直接挂载原版 `cua-driver` 会一次性暴露 **63 个经典工具（含合成协同工具共 65 个，228 KB JSON Schema 基线）**——包含 12 个与 Antigravity 内置 `/browser` 及 Chrome DevTools 重叠的浏览器工具、已废弃接口和光标动效调参工具；同时在后台或 macOS 虚拟屏（`agent_display`）执行任务时缺少 Antigravity 原生实时围观视图。
 
 **AGY Computer Use** 在开源 `trycua/cua` 基础上将两者完整封装为一个 Antigravity 插件：
 
@@ -87,12 +87,12 @@
 ### 2. 兼容 `cua-driver 0.77.1+` 的精简桌面 MCP 代理与实时热同步（`mcp_config.json` + `src/mcp/`）
 - **Manifest 能力探测、跨平台寻址与热重启**：自动定位本机 `cua-driver`（macOS / Windows / Linux），通过缓存的 `cua-driver manifest` 探测自动在 `0.77.1+` 为经典档位追加 `--legacy-mcp`、为打包档位直启 `mcp`，同时 100% 向下兼容 `<= 0.76`；切换经典/打包档位或自定义驱动路径时自动无感热重启上游进程。
 - **6 档工具瘦身（支持 `notifications/tools/list_changed` 热同步）**：
-  - `packed` *（0.77.1+ 极致瘦身）*：**4 个工具（约 9 KB，裁剪 96% Schema）**——`apps`、`computer` + 本地合成 `annotate_screen` 与 `wait_for_user_step`，完整支持悬浮 PiP 自动弹出、虚拟光标（`point`/`drag`/`scroll`）、暂停恢复、看门狗与受保护应用高危守卫（在 `<= 0.76` 驱动上自动降级为 `desktop` 并打印日志）。
-  - `packed+browser` *（0.77.1+ 极致瘦身 + 浏览器）*：**5 个工具（约 10.2 KB）**——在 `packed` 基础上加入统一 `browser` 分发器（`<= 0.76` 自动降级为 `desktop+browser`）。
-  - `desktop` *（默认）*：**36 个核心桌面工具（约 138 KB，裁剪 36% Schema）**——34 个核心 `cua-driver` 桌面工具（新增支持 `cua-perception` 扩展的 `parse_visual_regions`）+ 本地合成 `annotate_screen` 与 `wait_for_user_step`；跨全版本驱动保留后台窗口操控、无障碍树、批量执行（`run_steps` / `run_script`）、原生菜单（`invoke_menu`）与 macOS 虚拟屏（`agent_display`）。
-  - `desktop+browser`：**48 个工具**——在 `desktop` 核心基础上额外开放 **12 个真实 `cua-driver` 浏览器自动化工具**（`page`、`get_browser_state`、`browser_*`），完整支持窗口与会话归因。
-  - `minimal`：**18 个极简核心工具（约 65 KB，裁剪 70% Schema）**——16 个极简经典核心工具 + `annotate_screen` 与 `wait_for_user_step`，极致省 Token。
-  - `full`：**透传全部 63 个上游经典 `cua-driver` 工具 + `annotate_screen` + `wait_for_user_step`（共 65 个）**，并支持按工具粒度自定义覆写。
+  - `packed` *（0.77.1+ 极致瘦身）*：**4 个工具（9.6 KB，裁剪 95.8% Schema）**——`apps`、`computer` + 本地合成 `annotate_screen` 与 `wait_for_user_step`，完整支持悬浮 PiP 自动弹出、虚拟光标（`point`/`drag`/`scroll`）、暂停恢复、看门狗与受保护应用高危守卫（在 `<= 0.76` 驱动上自动降级为 `desktop` 并打印日志）。
+  - `packed+browser` *（0.77.1+ 极致瘦身 + 浏览器）*：**5 个工具（11.1 KB，裁剪 95.1% Schema）**——在 `packed` 基础上加入统一 `browser` 分发器（`<= 0.76` 自动降级为 `desktop+browser`）。
+  - `desktop` *（默认）*：**36 个核心桌面工具（裁剪 34.4% Schema）**——34 个核心 `cua-driver` 桌面工具（新增支持 `cua-perception` 扩展的 `parse_visual_regions`）+ 本地合成 `annotate_screen` 与 `wait_for_user_step`；跨全版本驱动保留后台窗口操控、无障碍树、批量执行（`run_steps` / `run_script`）、原生菜单（`invoke_menu`）与 macOS 虚拟屏（`agent_display`）。
+  - `desktop+browser`：**48 个工具（裁剪 18.0% Schema）**——在 `desktop` 核心基础上额外开放 **12 个真实 `cua-driver` 浏览器自动化工具**（`page`、`get_browser_state`、`browser_*`），完整支持窗口与会话归因。
+  - `minimal`：**18 个极简核心工具（裁剪 69.5% Schema）**——16 个极简经典核心工具 + `annotate_screen` 与 `wait_for_user_step`，极致省 Token。
+  - `full`：**透传全部 63 个上游经典 `cua-driver` 工具 + `annotate_screen` + `wait_for_user_step`（共 65 个，228 KB 基线）**，并支持按工具粒度自定义覆写。
 - **高可靠与 Fail-Closed 安全过滤**：字节级 NDJSON 帧解析、转发上游前严格剥离 `conversation_id`（全面兼容 `apps`/`computer`/`parse_visual_regions` 的 `additionalProperties: false`）、档位外调用本地拦截、上游异常退出自动拉起并透明重做 MCP 握手。
 
 ### 3. 跟随宿主主题的右侧分屏控制台、X-Ray 控件拾取与独立高清大窗（`sidecars/live_pane` + `src/sidecar/`）

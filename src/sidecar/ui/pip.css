@@ -691,7 +691,7 @@ html:not(.native-host) .pip-btn-danger.armed:hover,
   left: 50%;
   bottom: 48px;
   transform: translateX(-50%);
-  z-index: 35;
+  z-index: 42;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -755,6 +755,19 @@ html:not(.native-host) .pip-toast-action:hover,
 
 .pip-toast.hidden {
   display: none;
+}
+
+.pip-shell.has-bottom-bars .pip-toast,
+.pip-shell:has(.pip-bottom-bars > :not(.hidden)) .pip-toast {
+  top: 36px;
+  bottom: auto;
+}
+
+.pip-shell.has-bottom-bars.has-top-capsules .pip-toast,
+.pip-shell:has(.pip-bottom-bars > :not(.hidden)):has(.pip-top-capsules > :not(.hidden)) .pip-toast {
+  top: 50%;
+  bottom: auto;
+  transform: translate(-50%, -50%);
 }
 
 .pip-zoom-pill {
@@ -1454,4 +1467,83 @@ html:not(.native-host) .pip-gr-btn.pip-gr-deny:hover:not(:disabled),
 
 .takeover-drag-dot-end {
   fill: #e0f2fe;
+}
+
+/* Compact PiP (168-224px): wrap coop capsules & action rows cleanly so no button clips */
+.pip-shell:not(.expanded) .pip-top-capsules {
+  top: 6px;
+  left: 6px;
+  right: 6px;
+}
+
+.pip-shell:not(.expanded) .pip-guardrail-capsule,
+.pip-shell:not(.expanded) .pip-guided-capsule,
+.pip-shell:not(.expanded) .pip-watchdog-capsule {
+  flex-wrap: wrap;
+  row-gap: 4px;
+  column-gap: 4px;
+  padding: 5px 7px;
+  border-radius: 12px;
+  max-width: 100%;
+}
+
+.pip-shell:not(.expanded) .pip-gr-summary,
+.pip-shell:not(.expanded) .pip-guided-text,
+.pip-shell:not(.expanded) .pip-wd-summary {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pip-shell:not(.expanded) .pip-gr-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  flex: 1 1 100%;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.pip-shell:not(.expanded) .pip-gr-btn {
+  height: auto;
+  min-height: 20px;
+  padding: 2px 6px;
+  font-size: 9.5px;
+  line-height: 1.2;
+  white-space: nowrap;
+  flex: 0 1 auto;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pip-shell:not(.expanded) .pip-bottom-bars {
+  left: 6px;
+  right: 6px;
+}
+
+.pip-shell:not(.expanded) .pip-paused-bar {
+  padding: 5px 7px;
+  max-width: 100%;
+}
+
+.pip-shell:not(.expanded) .pip-paused-controls {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+  max-width: 100%;
+}
+
+.pip-shell:not(.expanded) .pip-paused-btn {
+  height: auto;
+  min-height: 20px;
+  padding: 2px 6px;
+  font-size: 9.5px;
+  line-height: 1.2;
+  white-space: nowrap;
+  flex: 0 1 auto;
+  max-width: 100%;
 }

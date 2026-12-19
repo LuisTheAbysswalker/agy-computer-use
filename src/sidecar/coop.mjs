@@ -17,6 +17,7 @@ export const DEFAULT_GUIDED_STEP_TIMEOUT_SEC = 45;
 export const MIN_GUIDED_STEP_TIMEOUT_SEC = 5;
 export const MAX_GUIDED_STEP_TIMEOUT_SEC = 120;
 export const DEFAULT_GUIDED_STEP_POLL_MS = 1_000;
+export const PENDING_AGENT_NOTE_TTL_MS = 10 * 60_000;
 
 const MAX_PAUSE_WAITERS = 32;
 const MAX_GUARDRAIL_QUEUE = 16;
@@ -249,6 +250,511 @@ export function matchProtectedApp(candidates, protectedApps = DEFAULT_SETTINGS.g
   return null;
 }
 
+const SCRIPT_KILL_RE = /\bkill_app\b|\.\s*(?:kill|quit|terminate)\s*\(/i;
+const SCRIPT_HOTKEY_CALL_NAMES = new Set(['hotkey', 'presskey', 'press_key', 'call']);
+const SCRIPT_NON_KEY_OBJECT_PROPS = new Set([
+  'app',
+  'app_name',
+  'bundle_id',
+  'window',
+  'window_id',
+  'pid',
+  'session',
+  'delivery_mode',
+  'name',
+  'role',
+  'label',
+  'title',
+  'note',
+  'reason',
+  'scope',
+]);
+const MAX_SCRIPT_CALL_ARGS_LEN = 512;
+const MAX_SCRIPT_HOTKEY_CALLS = 128;
+
+function isIdentStart(code) {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95 || code === 36;
+}
+
+function isIdentPart(code) {
+  return isIdentStart(code) || (code >= 48 && code <= 57);
+}
+
+function decodeQuotedLiteral(raw, startIdx, quoteChar) {
+  const len = raw.length;
+  let i = startIdx + 1;
+  let out = '';
+  while (i < len) {
+    const ch = raw[i];
+    if (ch === '\\') {
+      if (i + 1 < len) {
+        const next = raw[i + 1];
+        if (next === 'n') out += '\n';
+        else if (next === 'r') out += '\r';
+        else if (next === 't') out += '\t';
+        else out += next;
+        i += 2;
+      } else {
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === quoteChar) {
+      return { value: out, nextIndex: i + 1 };
+    }
+    if (out.length < 256) out += ch;
+    i += 1;
+  }
+  return { value: out, nextIndex: len };
+}
+
+function peekBalancedCallArgs(script, openParenIdx) {
+  const len = script.length;
+  const maxEnd = Math.min(len, openParenIdx + 1 + MAX_SCRIPT_CALL_ARGS_LEN);
+  let depth = 1;
+  let i = openParenIdx + 1;
+  while (i < maxEnd && depth > 0) {
+    const ch = script[i];
+    const next = i + 1 < maxEnd ? script[i + 1] : '';
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < maxEnd && script[i] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i + 1 < maxEnd && !(script[i] === '*' && script[i + 1] === '/')) i += 1;
+      i = Math.min(maxEnd, i + 2);
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const lit = decodeQuotedLiteral(script, i, ch);
+      i = Math.min(maxEnd, lit.nextIndex);
+      continue;
+    }
+    if (ch === '(') depth += 1;
+    else if (ch === ')') {
+      depth -= 1;
+      if (depth === 0) break;
+    }
+    i += 1;
+  }
+  return script.slice(openParenIdx + 1, i);
+}
+
+function scanScriptForGuardrail(script) {
+  const len = script.length;
+  const codeParts = [];
+  const stringLiterals = new Set();
+  const calls = [];
+  const templateBraceDepths = [];
+  let braceDepth = 0;
+
+  const pushLiteral = (val) => {
+    const trimmed = typeof val === 'string' ? val.trim() : '';
+    if (trimmed && trimmed.length <= 200) {
+      stringLiterals.add(trimmed);
+    }
+  };
+
+  let i = 0;
+  let chunkStart = 0;
+  while (i < len) {
+    const ch = script[i];
+    const next = i + 1 < len ? script[i + 1] : '';
+
+    // Skip single-line comments so comments never trigger false positives.
+    if (ch === '/' && next === '/') {
+      if (i > chunkStart) codeParts.push(script.slice(chunkStart, i));
+      codeParts.push(' ');
+      i += 2;
+      while (i < len && script[i] !== '\n') i += 1;
+      chunkStart = i;
+      continue;
+    }
+
+    // Skip block comments.
+    if (ch === '/' && next === '*') {
+      if (i > chunkStart) codeParts.push(script.slice(chunkStart, i));
+      codeParts.push(' ');
+      i += 2;
+      while (i + 1 < len && !(script[i] === '*' && script[i + 1] === '/')) i += 1;
+      i = Math.min(len, i + 2);
+      chunkStart = i;
+      continue;
+    }
+
+    // Single- and double-quoted string literals (exclude interiors from codeParts to prevent false positives on text).
+    if (ch === "'" || ch === '"') {
+      if (i > chunkStart) codeParts.push(script.slice(chunkStart, i));
+      codeParts.push(' ');
+      const lit = decodeQuotedLiteral(script, i, ch);
+      pushLiteral(lit.value);
+      i = lit.nextIndex;
+      chunkStart = i;
+      continue;
+    }
+
+    // Template literals (extract static segments, strip static text from codeParts, and keep scanning `${...}`).
+    if (ch === '`') {
+      if (i > chunkStart) codeParts.push(script.slice(chunkStart, i));
+      codeParts.push(' ');
+      let j = i + 1;
+      let seg = '';
+      while (j < len) {
+        const tc = script[j];
+        if (tc === '\\') {
+          if (j + 1 < len) {
+            if (seg.length < 256) seg += script[j + 1];
+            j += 2;
+          } else {
+            j += 1;
+          }
+          continue;
+        }
+        if (tc === '`') {
+          pushLiteral(seg);
+          j += 1;
+          break;
+        }
+        if (tc === '$' && j + 1 < len && script[j + 1] === '{') {
+          pushLiteral(seg);
+          braceDepth += 1;
+          templateBraceDepths.push(braceDepth);
+          j += 2;
+          break;
+        }
+        if (seg.length < 256) seg += tc;
+        j += 1;
+      }
+      i = j;
+      chunkStart = i;
+      continue;
+    }
+
+    if (ch === '{') {
+      braceDepth += 1;
+      i += 1;
+      continue;
+    }
+
+    if (ch === '}') {
+      if (templateBraceDepths.length > 0 && templateBraceDepths[templateBraceDepths.length - 1] === braceDepth) {
+        if (i > chunkStart) codeParts.push(script.slice(chunkStart, i));
+        codeParts.push(' ');
+        templateBraceDepths.pop();
+        braceDepth = Math.max(0, braceDepth - 1);
+        let j = i + 1;
+        let seg = '';
+        while (j < len) {
+          const tc = script[j];
+          if (tc === '\\') {
+            if (j + 1 < len) {
+              if (seg.length < 256) seg += script[j + 1];
+              j += 2;
+            } else {
+              j += 1;
+            }
+            continue;
+          }
+          if (tc === '`') {
+            pushLiteral(seg);
+            j += 1;
+            break;
+          }
+          if (tc === '$' && j + 1 < len && script[j + 1] === '{') {
+            pushLiteral(seg);
+            braceDepth += 1;
+            templateBraceDepths.push(braceDepth);
+            j += 2;
+            break;
+          }
+          if (seg.length < 256) seg += tc;
+          j += 1;
+        }
+        i = j;
+        chunkStart = i;
+        continue;
+      }
+      braceDepth = Math.max(0, braceDepth - 1);
+      i += 1;
+      continue;
+    }
+
+    // Track hotkey / pressKey / press_key / cua.call(...) invocations linearly.
+    const code = script.charCodeAt(i);
+    if (isIdentStart(code)) {
+      let end = i + 1;
+      while (end < len && isIdentPart(script.charCodeAt(end))) end += 1;
+      const identLower = script.slice(i, end).toLowerCase();
+      if (calls.length < MAX_SCRIPT_HOTKEY_CALLS && SCRIPT_HOTKEY_CALL_NAMES.has(identLower)) {
+        let look = end;
+        while (look < len && (script[look] === ' ' || script[look] === '\t' || script[look] === '\n' || script[look] === '\r')) {
+          look += 1;
+        }
+        if (look < len && script[look] === '(') {
+          let receiverLower = '';
+          let back = i - 1;
+          while (back >= 0 && (script[back] === ' ' || script[back] === '\t' || script[back] === '\n' || script[back] === '\r')) {
+            back -= 1;
+          }
+          if (back >= 0 && script[back] === '.') {
+            back -= 1;
+            while (back >= 0 && (script[back] === ' ' || script[back] === '\t' || script[back] === '\n' || script[back] === '\r')) {
+              back -= 1;
+            }
+            const recEnd = back + 1;
+            while (back >= 0 && isIdentPart(script.charCodeAt(back))) back -= 1;
+            receiverLower = script.slice(back + 1, recEnd).toLowerCase();
+          }
+          calls.push({ name: identLower, receiver: receiverLower, argsText: peekBalancedCallArgs(script, look) });
+        }
+      }
+      i = end;
+      continue;
+    }
+
+    i += 1;
+  }
+
+  if (chunkStart < len) codeParts.push(script.slice(chunkStart));
+  return {
+    codeWithoutComments: codeParts.join(''),
+    stringLiterals: [...stringLiterals],
+    calls,
+  };
+}
+
+function inspectScriptCallForRisk(call) {
+  const callName = call.name;
+  const argsText = call.argsText || '';
+  const tokens = [];
+  const len = argsText.length;
+  let i = 0;
+  while (i < len) {
+    const ch = argsText[i];
+    const next = i + 1 < len ? argsText[i + 1] : '';
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < len && argsText[i] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i + 1 < len && !(argsText[i] === '*' && argsText[i + 1] === '/')) i += 1;
+      i = Math.min(len, i + 2);
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      if (ch === '`') {
+        const inner = argsText.slice(i + 1);
+        const endBacktick = inner.indexOf('`');
+        const templateBody = endBacktick >= 0 ? inner.slice(0, endBacktick) : inner;
+        if (templateBody.includes('${')) {
+          tokens.push({ type: 'dynamic', value: '`' });
+          i = endBacktick >= 0 ? i + 1 + endBacktick + 1 : len;
+          continue;
+        }
+      }
+      const lit = decodeQuotedLiteral(argsText, i, ch);
+      tokens.push({ type: 'string', value: lit.value });
+      i = lit.nextIndex;
+      continue;
+    }
+    const code = argsText.charCodeAt(i);
+    if (isIdentStart(code)) {
+      let end = i + 1;
+      while (end < len && isIdentPart(argsText.charCodeAt(end))) end += 1;
+      tokens.push({ type: 'ident', value: argsText.slice(i, end) });
+      i = end;
+      continue;
+    }
+    if (ch === ',' || ch === ':' || ch === '{' || ch === '}' || ch === '[' || ch === ']' || ch === '(' || ch === ')') {
+      tokens.push({ type: 'punct', value: ch });
+    } else if (ch === '+' || ch === '?' || ch === '.') {
+      tokens.push({ type: 'op', value: ch });
+    }
+    i += 1;
+  }
+
+  let startIdx = 0;
+  let isHotkeyOrPressCall = callName === 'hotkey' || callName === 'presskey' || callName === 'press_key';
+  if (callName === 'call') {
+    // Only treat `cua.call(...)` (or bare `call(...)` without a non-cua receiver like Array.prototype.slice.call) as MCP dispatch.
+    if (call.receiver && call.receiver !== 'cua') {
+      return { kind: 'none', keys: [] };
+    }
+    // Find first top-level comma separating tool name expression from args object.
+    let depth = 0;
+    let firstCommaIdx = -1;
+    for (let idx = 0; idx < tokens.length; idx += 1) {
+      const t = tokens[idx];
+      if (t.type === 'punct') {
+        if (t.value === '{' || t.value === '[' || t.value === '(') depth += 1;
+        else if (t.value === '}' || t.value === ']' || t.value === ')') depth = Math.max(0, depth - 1);
+        else if (t.value === ',' && depth === 0) {
+          firstCommaIdx = idx;
+          break;
+        }
+      }
+    }
+    const firstArgTokens = firstCommaIdx >= 0 ? tokens.slice(0, firstCommaIdx) : tokens;
+    if (firstArgTokens.length === 0) return { kind: 'none', keys: [] };
+    // Fail closed whenever the tool name passed to `cua.call(...)` is dynamic / non-literal (e.g. variable or string concat).
+    if (firstArgTokens.length !== 1 || firstArgTokens[0].type !== 'string') {
+      return { kind: 'dynamic_call', keys: [] };
+    }
+    const targetTool = firstArgTokens[0].value.trim().toLowerCase();
+    if (targetTool === 'kill_app') {
+      return { kind: 'kill_app', keys: [] };
+    }
+    if (targetTool !== 'hotkey' && targetTool !== 'press_key') {
+      return { kind: 'none', keys: [] };
+    }
+    if (firstCommaIdx < 0) return { kind: 'dynamic_hotkey', keys: [] };
+    startIdx = firstCommaIdx + 1;
+    isHotkeyOrPressCall = true;
+  }
+
+  const keyStrings = [];
+  const stack = []; // { kind: 'obj'|'arr'|'paren', prop: '' }
+  let hasDynamicArgExpr = false;
+  for (let idx = startIdx; idx < tokens.length; idx += 1) {
+    const tok = tokens[idx];
+    const nextTok = idx + 1 < tokens.length ? tokens[idx + 1] : null;
+    const top = stack.length > 0 ? stack[stack.length - 1] : null;
+
+    if (tok.type === 'punct') {
+      if (tok.value === '{') stack.push({ kind: 'obj', prop: '' });
+      else if (tok.value === '[') stack.push({ kind: 'arr', prop: top?.prop || '' });
+      else if (tok.value === '(') stack.push({ kind: 'paren', prop: top?.prop || '' });
+      else if (tok.value === '}' || tok.value === ']' || tok.value === ')') stack.pop();
+      else if (tok.value === ',' && top?.kind === 'obj') top.prop = '';
+      continue;
+    }
+
+    if ((tok.type === 'ident' || tok.type === 'string') && nextTok?.type === 'punct' && nextTok.value === ':') {
+      if (top?.kind === 'obj') {
+        top.prop = tok.value.trim().toLowerCase();
+      }
+      idx += 1; // skip ':'
+      continue;
+    }
+
+    if (tok.type === 'string') {
+      const activeProp = top?.prop || '';
+      if (activeProp && SCRIPT_NON_KEY_OBJECT_PROPS.has(activeProp)) {
+        continue;
+      }
+      const trimmed = tok.value.trim();
+      if (trimmed) keyStrings.push(trimmed);
+    } else if (tok.type === 'ident' || tok.type === 'dynamic') {
+      const activeProp = top?.prop || '';
+      const lowerVal = String(tok.value || '').toLowerCase();
+      const isLiteralKeyword = lowerVal === 'true' || lowerVal === 'false' || lowerVal === 'null' || lowerVal === 'undefined';
+      if (!isLiteralKeyword && (!activeProp || !SCRIPT_NON_KEY_OBJECT_PROPS.has(activeProp))) {
+        hasDynamicArgExpr = true;
+      }
+    }
+  }
+  if (isHotkeyOrPressCall && keyStrings.length === 0 && hasDynamicArgExpr) {
+    return { kind: 'dynamic_hotkey', keys: [] };
+  }
+  return { kind: 'keys', keys: keyStrings };
+}
+
+function inspectRunScriptRisk(script, protectedApps, displayApp) {
+  const { codeWithoutComments, stringLiterals, calls } = scanScriptForGuardrail(script);
+
+  if (SCRIPT_KILL_RE.test(codeWithoutComments)) {
+    return {
+      highRisk: true,
+      category: 'kill_app',
+      signature: 'kill_app',
+      summary: displayApp ? `run_script -> kill_app (${displayApp})` : 'run_script -> kill_app',
+      matchedApp: displayApp || null,
+    };
+  }
+
+  // Fail closed on computed member dispatch (`cua['call'](...)`, `app['quit']()`, `obj[fn](...)`)
+  // and dynamic code execution (`eval(...)`, `Function(...)`) while allowing normal array indexing like `elements[0].click()`.
+  if (
+    /\bcua\s*\[/i.test(codeWithoutComments) ||
+    /\]\s*\(/.test(codeWithoutComments) ||
+    /\b(?:eval|Function)\s*\(/.test(codeWithoutComments)
+  ) {
+    return {
+      highRisk: true,
+      category: 'dynamic_call',
+      signature: 'run_script:dynamic_call',
+      summary: displayApp ? `run_script -> dynamic dispatch (${displayApp})` : 'run_script -> dynamic dispatch',
+      matchedApp: displayApp || null,
+    };
+  }
+
+  for (const call of calls) {
+    const inspected = inspectScriptCallForRisk(call);
+    if (inspected.kind === 'kill_app') {
+      return {
+        highRisk: true,
+        category: 'kill_app',
+        signature: 'kill_app',
+        summary: displayApp ? `run_script -> kill_app (${displayApp})` : 'run_script -> kill_app',
+        matchedApp: displayApp || null,
+      };
+    }
+    if (inspected.kind === 'dynamic_call') {
+      return {
+        highRisk: true,
+        category: 'dynamic_call',
+        signature: 'run_script:dynamic_call',
+        summary: displayApp ? `run_script -> dynamic cua.call (${displayApp})` : 'run_script -> dynamic cua.call',
+        matchedApp: displayApp || null,
+      };
+    }
+    if (inspected.kind === 'dynamic_hotkey') {
+      return {
+        highRisk: true,
+        category: 'destructive_hotkey',
+        signature: 'hotkey:dynamic',
+        summary: displayApp ? `run_script -> dynamic hotkey (${displayApp})` : 'run_script -> dynamic hotkey',
+        matchedApp: displayApp || null,
+      };
+    }
+    if (inspected.keys.length === 0) continue;
+    const hk = detectDestructiveHotkey('hotkey', { keys: inspected.keys });
+    if (hk) {
+      return {
+        highRisk: true,
+        category: 'destructive_hotkey',
+        signature: `hotkey:${hk.comboKey}`,
+        summary: displayApp ? `run_script -> ${hk.label} (${displayApp})` : `run_script -> ${hk.label}`,
+        matchedCombo: hk.label,
+        matchedApp: displayApp || null,
+      };
+    }
+  }
+
+  if (stringLiterals.length > 0) {
+    const matchedProtected = matchProtectedApp(stringLiterals, protectedApps);
+    if (matchedProtected) {
+      return {
+        highRisk: true,
+        category: 'protected_app',
+        signature: `protected_app:${matchedProtected.toLowerCase()}`,
+        summary: `run_script -> protected app ${matchedProtected}`,
+        matchedApp: matchedProtected,
+      };
+    }
+  }
+
+  return null;
+}
+
 /**
  * Pure deterministic static classifier shared by Sidecar `/api/agent/preflight` and MCP proxy
  * (so MCP proxy can fail-closed when Sidecar is offline!).
@@ -310,15 +816,8 @@ export function classifyGuardrailAction({
   }
 
   if (cleanTool === 'run_script' && typeof safeArgs.script === 'string') {
-    if (/\bkill_app\b/i.test(safeArgs.script)) {
-      return {
-        highRisk: true,
-        category: 'kill_app',
-        signature: 'kill_app',
-        summary: displayApp ? `run_script -> kill_app (${displayApp})` : 'run_script -> kill_app',
-        matchedApp: displayApp || null,
-      };
-    }
+    const scriptRisk = inspectRunScriptRisk(safeArgs.script, protectedApps, displayApp);
+    if (scriptRisk) return scriptRisk;
   }
 
   // Defensive guard: cua-driver 0.77.1 `computer.actions` only allows single nav keys and
@@ -680,6 +1179,8 @@ export function createCoopCoordinator({
   guardrailTimeoutOverrideMs = null,
   guidedStepPollIntervalMs = DEFAULT_GUIDED_STEP_POLL_MS,
   guidedStepTimeoutOverrideMs = null,
+  pendingAgentNoteTtlMs = PENDING_AGENT_NOTE_TTL_MS,
+  nowFn = () => Date.now(),
 } = {}) {
   const safePauseTimeoutMs =
     Number.isFinite(Number(pauseWaitTimeoutMs)) && Number(pauseWaitTimeoutMs) > 0
@@ -707,12 +1208,19 @@ export function createCoopCoordinator({
     Number(guidedStepTimeoutOverrideMs) > 0
       ? Number(guidedStepTimeoutOverrideMs)
       : null;
+  const safePendingNoteTtlMs =
+    Number.isFinite(Number(pendingAgentNoteTtlMs)) && Number(pendingAgentNoteTtlMs) > 0
+      ? Number(pendingAgentNoteTtlMs)
+      : PENDING_AGENT_NOTE_TTL_MS;
 
   let destroyed = false;
   let paused = false;
   let pauseReason = '';
   let pausedAt = 0;
   let pauseNote = '';
+  const GLOBAL_PENDING_NOTE_KEY = '__global__';
+  const MAX_PENDING_NOTE_SCOPES = 32;
+  const pendingAgentNotes = new Map(); // scopeKey -> { note, ts }
 
   let mainDisplayActionActive = false;
   let lastMainDisplayActionAt = 0;
@@ -720,7 +1228,7 @@ export function createCoopCoordinator({
 
   let globalMonitorAvailable = null;
 
-  const pauseWaiters = new Set(); // { resolve, timer, cleanupSignal }
+  const pauseWaiters = new Set(); // { resolve, timer, cleanupSignal, scopeKey }
   const guardrailQueue = []; // [{ id, ..., resolve, timer, cleanupSignal }]
   const sessionWhitelist = new Map(); // `${scopeKey}:${signature}` -> ts
 
@@ -807,11 +1315,86 @@ export function createCoopCoordinator({
     };
   }
 
+  function pruneExpiredPendingAgentNotes(now = Number(nowFn())) {
+    for (const [k, entry] of pendingAgentNotes.entries()) {
+      if (!entry?.note || (entry.ts > 0 && now - entry.ts > safePendingNoteTtlMs)) {
+        pendingAgentNotes.delete(k);
+      }
+    }
+  }
+
+  function getActivePendingAgentNote(scopeKey = '', now = Number(nowFn())) {
+    pruneExpiredPendingAgentNotes(now);
+    const cleanScope = cleanText(scopeKey, 128);
+    if (cleanScope) {
+      const exact = pendingAgentNotes.get(cleanScope);
+      if (exact?.note) return exact.note;
+      return pendingAgentNotes.get(GLOBAL_PENDING_NOTE_KEY)?.note || '';
+    }
+    // Unscoped global state MUST ONLY return unscoped global notes — never leak a conversation-scoped note!
+    return pendingAgentNotes.get(GLOBAL_PENDING_NOTE_KEY)?.note || '';
+  }
+
+  function storePendingAgentNote(note, scopeKey = '') {
+    const clean = cleanText(note, 400);
+    if (!clean) return;
+    const now = Number(nowFn());
+    pruneExpiredPendingAgentNotes(now);
+    const key = cleanText(scopeKey, 128) || GLOBAL_PENDING_NOTE_KEY;
+    const existing = pendingAgentNotes.get(key)?.note || '';
+    let nextNote = clean;
+    if (existing && existing !== clean) {
+      const joined = `${existing} | ${clean}`;
+      nextNote = joined.length <= 400 ? joined : clean;
+    }
+    pendingAgentNotes.delete(key);
+    pendingAgentNotes.set(key, { note: nextNote, ts: now });
+    while (pendingAgentNotes.size > MAX_PENDING_NOTE_SCOPES) {
+      const oldestKey = pendingAgentNotes.keys().next().value;
+      if (oldestKey === undefined) break;
+      pendingAgentNotes.delete(oldestKey);
+    }
+  }
+
+  function consumePendingAgentNote(scopeKey = '') {
+    const now = Number(nowFn());
+    pruneExpiredPendingAgentNotes(now);
+    const cleanScope = cleanText(scopeKey, 128);
+    if (cleanScope) {
+      const exact = pendingAgentNotes.get(cleanScope);
+      if (exact?.note) {
+        pendingAgentNotes.delete(cleanScope);
+        return exact.note;
+      }
+      // Unscoped global note (explicitly submitted without a conversationId) may be consumed once.
+      const globalEntry = pendingAgentNotes.get(GLOBAL_PENDING_NOTE_KEY);
+      if (globalEntry?.note) {
+        pendingAgentNotes.delete(GLOBAL_PENDING_NOTE_KEY);
+        return globalEntry.note;
+      }
+      return '';
+    }
+    // Unscoped preflight MUST ONLY consume unscoped global note — never steal another conversation's note!
+    const globalEntry = pendingAgentNotes.get(GLOBAL_PENDING_NOTE_KEY);
+    if (globalEntry?.note) {
+      pendingAgentNotes.delete(GLOBAL_PENDING_NOTE_KEY);
+      return globalEntry.note;
+    }
+    return '';
+  }
+
   function notifyAttentionSurface(payload) {
     const cb = typeof onCoopAttention === 'function' ? onCoopAttention : onGuardrailRequested;
     if (typeof cb !== 'function' || destroyed) return;
+    const normalized =
+      payload && typeof payload === 'object'
+        ? {
+            ...payload,
+            conversationId: cleanText(payload.conversationId || payload.item?.conversationId || '', 128),
+          }
+        : payload;
     try {
-      void Promise.resolve(cb(payload)).catch(() => {});
+      void Promise.resolve(cb(normalized)).catch(() => {});
     } catch {
       // Best-effort non-activating PiP surface wake.
     }
@@ -823,6 +1406,7 @@ export function createCoopCoordinator({
       reason: pauseReason,
       pausedAt,
       note: pauseNote,
+      pendingAgentNote: getActivePendingAgentNote(),
       mainDisplayActionActive,
       globalMonitorAvailable,
       pendingGuardrail: formatPublicGuardrail(guardrailQueue[0] || null),
@@ -992,9 +1576,10 @@ export function createCoopCoordinator({
     return getState();
   }
 
-  function resume({ note = '', abort = false } = {}) {
+  function resume({ note = '', abort = false, conversationId = '' } = {}) {
     if (destroyed) return getState();
-    const cleanNote = cleanText(note, 240);
+    const cleanNote = cleanText(note, 400);
+    const cleanConv = cleanText(conversationId, 128);
     const shouldAbort = Boolean(abort);
     paused = false;
     pauseReason = '';
@@ -1003,6 +1588,47 @@ export function createCoopCoordinator({
 
     const waiters = [...pauseWaiters];
     pauseWaiters.clear();
+    if (shouldAbort) {
+      if (cleanConv) {
+        pendingAgentNotes.delete(cleanConv);
+      } else {
+        pendingAgentNotes.clear();
+      }
+    }
+
+    // Decide which paused waiter(s) may receive `cleanNote` so concurrent chats never cross-contaminate.
+    let noteTargetWaiters = new Set();
+    if (!shouldAbort && cleanNote && waiters.length > 0) {
+      if (cleanConv) {
+        for (const w of waiters) {
+          if (w.scopeKey === cleanConv) noteTargetWaiters.add(w);
+        }
+      } else {
+        const distinctScopes = new Set(waiters.map((w) => w.scopeKey || GLOBAL_PENDING_NOTE_KEY));
+        if (distinctScopes.size <= 1) {
+          noteTargetWaiters = new Set(waiters);
+        } else {
+          // Multiple distinct conversations waiting on an unscoped global resume: target active attention conv or latest waiter only.
+          const preferredScope = cleanText(
+            watchdogAlert?.conversationId || activeGuidedStep?.conversationId || guardrailQueue[0]?.conversationId || '',
+            128,
+          );
+          const matchingPreferred = preferredScope
+            ? waiters.filter((w) => w.scopeKey === preferredScope)
+            : [];
+          if (matchingPreferred.length > 0) {
+            noteTargetWaiters = new Set(matchingPreferred);
+          } else {
+            noteTargetWaiters.add(waiters[waiters.length - 1]);
+          }
+        }
+      }
+    }
+
+    if (!shouldAbort && cleanNote && noteTargetWaiters.size === 0) {
+      storePendingAgentNote(cleanNote, cleanConv);
+    }
+
     for (const w of waiters) {
       clearTimeout(w.timer);
       w.cleanupSignal?.();
@@ -1014,7 +1640,7 @@ export function createCoopCoordinator({
           note: cleanNote,
         });
       } else {
-        w.resolve({ allow: true, resumed: true, note: cleanNote });
+        w.resolve({ allow: true, resumed: true, note: noteTargetWaiters.has(w) ? cleanNote : '' });
       }
     }
 
@@ -1038,7 +1664,7 @@ export function createCoopCoordinator({
     return getState();
   }
 
-  function waitWhilePaused(signal = null) {
+  function waitWhilePaused(signal = null, scopeKey = '') {
     if (!paused) return Promise.resolve({ allow: true, resumed: false, note: '' });
     if (destroyed || pauseWaiters.size >= MAX_PAUSE_WAITERS) {
       return Promise.resolve({
@@ -1090,6 +1716,7 @@ export function createCoopCoordinator({
       const waiter = {
         resolve: finish,
         timer,
+        scopeKey: cleanText(scopeKey, 128),
         cleanupSignal: () => {
           signal?.removeEventListener?.('abort', onAbort);
         },
@@ -1211,6 +1838,15 @@ export function createCoopCoordinator({
         } catch {
           // Best-effort PiP surface wake.
         }
+      } else if (typeof onCoopAttention === 'function') {
+        notifyAttentionSurface({
+          kind: 'guardrail',
+          pid: publicItem.pid,
+          windowId: publicItem.windowId,
+          app: publicItem.app,
+          conversationId: publicItem.conversationId,
+          item: publicItem,
+        });
       }
     });
   }
@@ -1281,9 +1917,10 @@ export function createCoopCoordinator({
     }
 
     // 1. Atomic Pause Gate (suspends up to 120s waiting for user resume; fail-closed on abort/timeout).
+    const noteScopeKey = cleanText(conversationId || session || '', 128);
     let resumeNote = '';
     if (paused) {
-      const pauseOutcome = await waitWhilePaused(signal);
+      const pauseOutcome = await waitWhilePaused(signal, noteScopeKey);
       if (!pauseOutcome.allow) {
         return {
           allow: false,
@@ -1390,9 +2027,18 @@ export function createCoopCoordinator({
       }
     }
 
+    const consumedPendingNote = consumePendingAgentNote(noteScopeKey);
+    if (consumedPendingNote) {
+      broadcastCoopState();
+    }
+    const combinedNote =
+      resumeNote && consumedPendingNote && resumeNote !== consumedPendingNote
+        ? cleanText(`${consumedPendingNote} | ${resumeNote}`, 400)
+        : resumeNote || consumedPendingNote || '';
+
     return {
       allow: true,
-      note: resumeNote,
+      note: combinedNote,
       guardrail: guardrailResult,
       coop: getState(),
     };
@@ -1712,7 +2358,10 @@ export function createCoopCoordinator({
   function setWatchdogAlert(alert, { surfacePip = false } = {}) {
     if (destroyed) return getState();
     const prevId = watchdogAlert?.id || '';
-    watchdogAlert = alert && typeof alert === 'object' ? { ...alert } : null;
+    watchdogAlert =
+      alert && typeof alert === 'object'
+        ? { ...alert, conversationId: cleanText(alert.conversationId || '', 128) }
+        : null;
     const nextId = watchdogAlert?.id || '';
     if (prevId !== nextId || alert !== null) {
       broadcastCoopState();
@@ -1723,6 +2372,7 @@ export function createCoopCoordinator({
         pid: watchdogAlert.pid || null,
         windowId: watchdogAlert.windowId || null,
         app: watchdogAlert.app || '',
+        conversationId: watchdogAlert.conversationId || '',
         item: { ...watchdogAlert },
       });
     }
@@ -1789,17 +2439,22 @@ export function createCoopCoordinator({
     return getTakeoverSummary();
   }
 
-  function handbackTakeover({ note = '', resumeAgent = true } = {}) {
+  function handbackTakeover({ note = '', resumeAgent = true, conversationId = '' } = {}) {
     if (destroyed) {
       return { ok: true, handbackNote: '', resumed: false, actionCount: 0, coop: getState() };
     }
+    const cleanConv = cleanText(conversationId, 128);
     const items = takeoverLog.splice(0, takeoverLog.length);
     const handbackNote = formatTakeoverSummaryText(items, note);
     const shouldResume = resumeAgent !== false && paused;
     let state;
     if (shouldResume) {
-      state = resume({ note: handbackNote, abort: false });
+      // Delivers directly to matching paused waiter(s) if any; otherwise resume() persists into pendingAgentNotes.
+      state = resume({ note: handbackNote, abort: false, conversationId: cleanConv });
     } else {
+      if (handbackNote) {
+        storePendingAgentNote(handbackNote, cleanConv);
+      }
       broadcastCoopState();
       state = getState();
     }
@@ -1819,6 +2474,7 @@ export function createCoopCoordinator({
     mainDisplayActionActive = false;
     activeAnnotations = null;
     watchdogAlert = null;
+    pendingAgentNotes.clear();
     takeoverLog.length = 0;
     sessionWhitelist.clear();
 

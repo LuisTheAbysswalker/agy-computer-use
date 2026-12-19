@@ -332,6 +332,14 @@ export const CURSOR_ACTION_TOOLS = new Set([
 ]);
 
 function sanitizePackedTargetSpec(target) {
+  if (Array.isArray(target) && target.length === 2) {
+    const px = parseFiniteCoord(target[0]);
+    const py = parseFiniteCoord(target[1]);
+    if (px !== null && py !== null) {
+      return { point: [Math.round(px * 100) / 100, Math.round(py * 100) / 100] };
+    }
+    return {};
+  }
   if (!target || typeof target !== 'object' || Array.isArray(target)) return {};
   const out = {};
   if (typeof target.name === 'string' && target.name.trim()) {
@@ -345,30 +353,89 @@ function sanitizePackedTargetSpec(target) {
     if (px !== null && py !== null) {
       out.point = [Math.round(px * 100) / 100, Math.round(py * 100) / 100];
     }
+  } else {
+    const px = parseFiniteCoord(target.x);
+    const py = parseFiniteCoord(target.y);
+    if (px !== null && py !== null) {
+      out.point = [Math.round(px * 100) / 100, Math.round(py * 100) / 100];
+    }
   }
   return out;
 }
 
+function parsePackedDragCoords(rawDrag) {
+  if (Array.isArray(rawDrag) && rawDrag.length === 4) {
+    const x1 = parseFiniteCoord(rawDrag[0]);
+    const y1 = parseFiniteCoord(rawDrag[1]);
+    const x2 = parseFiniteCoord(rawDrag[2]);
+    const y2 = parseFiniteCoord(rawDrag[3]);
+    if (x2 !== null && y2 !== null) return { x1, y1, x2, y2 };
+    return null;
+  }
+  if (rawDrag && typeof rawDrag === 'object' && !Array.isArray(rawDrag)) {
+    const fromPt = Array.isArray(rawDrag.from)
+      ? rawDrag.from
+      : Array.isArray(rawDrag.start)
+        ? rawDrag.start
+        : Array.isArray(rawDrag.from?.point)
+          ? rawDrag.from.point
+          : null;
+    const toPt = Array.isArray(rawDrag.to)
+      ? rawDrag.to
+      : Array.isArray(rawDrag.end)
+        ? rawDrag.end
+        : Array.isArray(rawDrag.to?.point)
+          ? rawDrag.to.point
+          : null;
+    const x1 = parseFiniteCoord(rawDrag.from_x ?? rawDrag.x1 ?? fromPt?.[0]);
+    const y1 = parseFiniteCoord(rawDrag.from_y ?? rawDrag.y1 ?? fromPt?.[1]);
+    const x2 = parseFiniteCoord(rawDrag.to_x ?? rawDrag.x2 ?? toPt?.[0]);
+    const y2 = parseFiniteCoord(rawDrag.to_y ?? rawDrag.y2 ?? toPt?.[1]);
+    if (x2 !== null && y2 !== null) return { x1, y1, x2, y2 };
+  }
+  return null;
+}
+
 function sanitizePackedComputerAction(act) {
   if (!act || typeof act !== 'object' || Array.isArray(act)) return null;
-  if (act.click && typeof act.click === 'object') {
+  if (act.click !== undefined && act.click !== null && typeof act.click === 'object') {
     return { click: sanitizePackedTargetSpec(act.click) };
   }
-  if (act.double_click && typeof act.double_click === 'object') {
+  if (act.double_click !== undefined && act.double_click !== null && typeof act.double_click === 'object') {
     return { double_click: sanitizePackedTargetSpec(act.double_click) };
   }
-  if (act.right_click && typeof act.right_click === 'object') {
+  if (act.right_click !== undefined && act.right_click !== null && typeof act.right_click === 'object') {
     return { right_click: sanitizePackedTargetSpec(act.right_click) };
   }
-  if (Array.isArray(act.drag) && act.drag.length === 4) {
-    const coords = act.drag.map((v) => parseFiniteCoord(v));
-    if (coords.every((c) => c !== null)) {
-      return { drag: coords.map((c) => Math.round(c * 100) / 100) };
+  if (act.triple_click !== undefined && act.triple_click !== null && typeof act.triple_click === 'object') {
+    return { triple_click: sanitizePackedTargetSpec(act.triple_click) };
+  }
+  if (act.middle_click !== undefined && act.middle_click !== null && typeof act.middle_click === 'object') {
+    return { middle_click: sanitizePackedTargetSpec(act.middle_click) };
+  }
+  if (act.move !== undefined && act.move !== null && typeof act.move === 'object') {
+    return { move: sanitizePackedTargetSpec(act.move) };
+  }
+  if (act.move_cursor !== undefined && act.move_cursor !== null && typeof act.move_cursor === 'object') {
+    return { move: sanitizePackedTargetSpec(act.move_cursor) };
+  }
+  if (act.drag !== undefined && act.drag !== null) {
+    const d = parsePackedDragCoords(act.drag);
+    if (d && d.x1 !== null && d.y1 !== null && d.x2 !== null && d.y2 !== null) {
+      return {
+        drag: [
+          Math.round(d.x1 * 100) / 100,
+          Math.round(d.y1 * 100) / 100,
+          Math.round(d.x2 * 100) / 100,
+          Math.round(d.y2 * 100) / 100,
+        ],
+      };
     }
   }
-  if (act.scroll && typeof act.scroll === 'object') {
-    const sx = parseFiniteCoord(act.scroll.x);
-    const sy = parseFiniteCoord(act.scroll.y);
+  if (act.scroll && typeof act.scroll === 'object' && !Array.isArray(act.scroll)) {
+    const pt = Array.isArray(act.scroll.point) && act.scroll.point.length === 2 ? act.scroll.point : null;
+    const sx = parseFiniteCoord(act.scroll.x ?? pt?.[0]);
+    const sy = parseFiniteCoord(act.scroll.y ?? pt?.[1]);
     const out = {};
     if (sx !== null) out.x = Math.round(sx * 100) / 100;
     if (sy !== null) out.y = Math.round(sy * 100) / 100;
@@ -398,6 +465,49 @@ function sanitizePackedComputerAction(act) {
   if (typeof act.expect === 'string' && act.expect.trim()) {
     return { expect: act.expect.trim().slice(0, 64) };
   }
+  // Support flat `{ action: 'click' | 'move' | 'drag' | 'scroll' | ... }` format cleanly as canonical shorthand.
+  const flatKind =
+    typeof act.action === 'string' && act.action.trim()
+      ? act.action.trim().toLowerCase()
+      : typeof act.type === 'string' && act.type.trim()
+        ? act.type.trim().toLowerCase()
+        : '';
+  if (flatKind) {
+    if (
+      flatKind === 'click' ||
+      flatKind === 'double_click' ||
+      flatKind === 'right_click' ||
+      flatKind === 'triple_click' ||
+      flatKind === 'middle_click'
+    ) {
+      return { [flatKind]: sanitizePackedTargetSpec(act) };
+    }
+    if (flatKind === 'move' || flatKind === 'move_cursor') {
+      return { move: sanitizePackedTargetSpec(act) };
+    }
+    if (flatKind === 'drag') {
+      const d = parsePackedDragCoords(act);
+      if (d && d.x1 !== null && d.y1 !== null && d.x2 !== null && d.y2 !== null) {
+        return {
+          drag: [
+            Math.round(d.x1 * 100) / 100,
+            Math.round(d.y1 * 100) / 100,
+            Math.round(d.x2 * 100) / 100,
+            Math.round(d.y2 * 100) / 100,
+          ],
+        };
+      }
+    }
+    if (flatKind === 'scroll') {
+      return sanitizePackedComputerAction({ scroll: act });
+    }
+    if (flatKind === 'type' || flatKind === 'type_text') {
+      return { type: { ...sanitizePackedTargetSpec(act), value: INPUT_TEXT_PLACEHOLDER } };
+    }
+    if (flatKind === 'set' || flatKind === 'set_value') {
+      return { set: { ...sanitizePackedTargetSpec(act), value: INPUT_TEXT_PLACEHOLDER } };
+    }
+  }
   return null;
 }
 
@@ -405,10 +515,9 @@ function extractPackedComputerActionCursorStep(act) {
   if (!act || typeof act !== 'object' || Array.isArray(act)) return null;
 
   const extractTargetAction = (actionName, target, button = 'left') => {
-    if (!target || typeof target !== 'object' || Array.isArray(target)) return null;
-    if (Array.isArray(target.point) && target.point.length === 2) {
-      const px = parseFiniteCoord(target.point[0]);
-      const py = parseFiniteCoord(target.point[1]);
+    if (Array.isArray(target) && target.length === 2) {
+      const px = parseFiniteCoord(target[0]);
+      const py = parseFiniteCoord(target[1]);
       if (px !== null && py !== null) {
         return {
           coordSpace: 'window',
@@ -422,6 +531,24 @@ function extractPackedComputerActionCursorStep(act) {
           delayMs: 0,
         };
       }
+      return null;
+    }
+    if (!target || typeof target !== 'object' || Array.isArray(target)) return null;
+    const rawPt = Array.isArray(target.point) && target.point.length === 2 ? target.point : null;
+    const px = parseFiniteCoord(rawPt ? rawPt[0] : target.x);
+    const py = parseFiniteCoord(rawPt ? rawPt[1] : target.y);
+    if (px !== null && py !== null) {
+      return {
+        coordSpace: 'window',
+        x: px,
+        y: py,
+        fromX: null,
+        fromY: null,
+        action: actionName,
+        button,
+        postActionWait: 'default',
+        delayMs: 0,
+      };
     }
     const rawRow = target.row !== undefined && target.row !== null ? Number(target.row) : null;
     const elementIndex = Number.isInteger(rawRow) && rawRow >= 0 ? rawRow : null;
@@ -446,42 +573,37 @@ function extractPackedComputerActionCursorStep(act) {
     return null;
   };
 
-  if (act.click) return extractTargetAction('click', act.click, 'left');
-  if (act.double_click) return extractTargetAction('double_click', act.double_click, 'left');
-  if (act.right_click) return extractTargetAction('right_click', act.right_click, 'right');
-  if (act.type) return extractTargetAction('type_text', act.type, 'left');
-  if (act.set) return extractTargetAction('set_value', act.set, 'left');
+  if (act.click !== undefined && act.click !== null) return extractTargetAction('click', act.click, 'left');
+  if (act.double_click !== undefined && act.double_click !== null) {
+    return extractTargetAction('double_click', act.double_click, 'left');
+  }
+  if (act.right_click !== undefined && act.right_click !== null) {
+    return extractTargetAction('right_click', act.right_click, 'right');
+  }
+  if (act.triple_click !== undefined && act.triple_click !== null) {
+    return extractTargetAction('triple_click', act.triple_click, 'left');
+  }
+  if (act.middle_click !== undefined && act.middle_click !== null) {
+    return extractTargetAction('middle_click', act.middle_click, 'middle');
+  }
+  if (act.move !== undefined && act.move !== null) {
+    return extractTargetAction('move_cursor', act.move, 'left');
+  }
+  if (act.move_cursor !== undefined && act.move_cursor !== null) {
+    return extractTargetAction('move_cursor', act.move_cursor, 'left');
+  }
+  if (act.type && typeof act.type === 'object') return extractTargetAction('type_text', act.type, 'left');
+  if (act.set && typeof act.set === 'object') return extractTargetAction('set_value', act.set, 'left');
 
-  if (Array.isArray(act.drag) && act.drag.length === 4) {
-    const x1 = parseFiniteCoord(act.drag[0]);
-    const y1 = parseFiniteCoord(act.drag[1]);
-    const x2 = parseFiniteCoord(act.drag[2]);
-    const y2 = parseFiniteCoord(act.drag[3]);
-    if (x2 !== null && y2 !== null) {
+  if (act.drag !== undefined && act.drag !== null) {
+    const d = parsePackedDragCoords(act.drag);
+    if (d) {
       return {
         coordSpace: 'window',
-        x: x2,
-        y: y2,
-        fromX: x1,
-        fromY: y1,
-        action: 'drag',
-        button: 'left',
-        postActionWait: 'default',
-        delayMs: 0,
-      };
-    }
-  } else if (act.drag && typeof act.drag === 'object' && !Array.isArray(act.drag)) {
-    const x1 = parseFiniteCoord(act.drag.from_x ?? act.drag.x1);
-    const y1 = parseFiniteCoord(act.drag.from_y ?? act.drag.y1);
-    const x2 = parseFiniteCoord(act.drag.to_x ?? act.drag.x2);
-    const y2 = parseFiniteCoord(act.drag.to_y ?? act.drag.y2);
-    if (x2 !== null && y2 !== null) {
-      return {
-        coordSpace: 'window',
-        x: x2,
-        y: y2,
-        fromX: x1,
-        fromY: y1,
+        x: d.x2,
+        y: d.y2,
+        fromX: d.x1,
+        fromY: d.y1,
         action: 'drag',
         button: 'left',
         postActionWait: 'default',
@@ -491,8 +613,9 @@ function extractPackedComputerActionCursorStep(act) {
   }
 
   if (act.scroll && typeof act.scroll === 'object' && !Array.isArray(act.scroll)) {
-    const sx = parseFiniteCoord(act.scroll.x);
-    const sy = parseFiniteCoord(act.scroll.y);
+    const pt = Array.isArray(act.scroll.point) && act.scroll.point.length === 2 ? act.scroll.point : null;
+    const sx = parseFiniteCoord(act.scroll.x ?? pt?.[0]);
+    const sy = parseFiniteCoord(act.scroll.y ?? pt?.[1]);
     if (sx !== null && sy !== null) {
       return {
         coordSpace: 'window',
@@ -505,6 +628,59 @@ function extractPackedComputerActionCursorStep(act) {
         postActionWait: 'default',
         delayMs: 0,
       };
+    }
+  }
+
+  // Also support flat `{ action: 'click' | 'double_click' | 'right_click' | 'triple_click' | 'middle_click' | 'move' | 'drag' | 'scroll', ... }`
+  const flatKind =
+    typeof act.action === 'string' && act.action.trim()
+      ? act.action.trim().toLowerCase()
+      : typeof act.type === 'string' && act.type.trim()
+        ? act.type.trim().toLowerCase()
+        : '';
+  if (flatKind) {
+    if (flatKind === 'click') {
+      const btn = typeof act.button === 'string' && act.button ? act.button : 'left';
+      return extractTargetAction('click', act, btn);
+    }
+    if (flatKind === 'double_click') return extractTargetAction('double_click', act, 'left');
+    if (flatKind === 'right_click') return extractTargetAction('right_click', act, 'right');
+    if (flatKind === 'triple_click') return extractTargetAction('triple_click', act, 'left');
+    if (flatKind === 'middle_click') return extractTargetAction('middle_click', act, 'middle');
+    if (flatKind === 'move' || flatKind === 'move_cursor') return extractTargetAction('move_cursor', act, 'left');
+    if (flatKind === 'drag') {
+      const d = parsePackedDragCoords(act);
+      if (d) {
+        return {
+          coordSpace: 'window',
+          x: d.x2,
+          y: d.y2,
+          fromX: d.x1,
+          fromY: d.y1,
+          action: 'drag',
+          button: 'left',
+          postActionWait: 'default',
+          delayMs: 0,
+        };
+      }
+    }
+    if (flatKind === 'scroll') {
+      const pt = Array.isArray(act.point) && act.point.length === 2 ? act.point : null;
+      const sx = parseFiniteCoord(act.x ?? pt?.[0]);
+      const sy = parseFiniteCoord(act.y ?? pt?.[1]);
+      if (sx !== null && sy !== null) {
+        return {
+          coordSpace: 'window',
+          x: sx,
+          y: sy,
+          fromX: null,
+          fromY: null,
+          action: 'scroll',
+          button: 'left',
+          postActionWait: 'default',
+          delayMs: 0,
+        };
+      }
     }
   }
 

@@ -316,6 +316,10 @@
     telePerf: document.getElementById('tele-perf'),
     viewerTitle: document.getElementById('viewer-title'),
     lightbox: document.getElementById('lightbox'),
+    lightboxBar:
+      document.querySelector?.('#lightbox .lightbox-bar') ||
+      document.querySelector?.('.lightbox-bar') ||
+      null,
     lbViewport: document.getElementById('lb-viewport'),
     lbCanvas: document.getElementById('lb-canvas'),
     lbCursorLayer: document.getElementById('lb-cursor-layer'),
@@ -370,6 +374,7 @@
   let sseSource = null;
   let sseReconnectTimer = null;
   let paneResizeObserver = null;
+  let lbBarResizeObserver = null;
   let lastPaneVisible = true;
   let stateHintTimer = null;
   let recDurationTimer = null;
@@ -2298,6 +2303,9 @@
     if (raw === 'mouse_override' || raw === 'human_mouse_override' || raw === 'humanmouseoverride' || raw === 'mouse') {
       return t('coop.paused_reason_mouse_override');
     }
+    if (raw === 'watchdog_takeover' || raw === 'watchdog') {
+      return t('coop.paused_reason_watchdog_takeover');
+    }
     return t('coop.paused_reason_generic');
   }
 
@@ -2327,6 +2335,51 @@
     el.grTimer.textContent = t('coop.guardrail.countdown', { sec });
   }
 
+  function syncOverLightboxLayout() {
+    if (IS_VIEWER) return;
+    const capsules = [
+      el.agentPausedBar,
+      el.guardrailCapsule,
+      el.guidedStepCapsule,
+      el.watchdogCapsule,
+    ].filter(Boolean);
+
+    if (!state.expanded) {
+      for (const cap of capsules) {
+        if (cap.style) cap.style.top = '';
+      }
+      return;
+    }
+
+    const lbBar =
+      el.lightboxBar ||
+      el.lightbox?.querySelector?.('.lightbox-bar') ||
+      document.querySelector?.('.lightbox-bar') ||
+      null;
+    const measuredBarH =
+      Number(lbBar?.offsetHeight || 0) || Number(lbBar?.getBoundingClientRect?.()?.height || 0);
+    const barH = measuredBarH > 0 ? Math.round(measuredBarH) : 48;
+    document.documentElement?.style?.setProperty?.('--lb-bar-h', `${barH}px`);
+    if (el.lightbox?.style?.setProperty) {
+      el.lightbox.style.setProperty('--lb-bar-h', `${barH}px`);
+    }
+
+    let curTop = barH + 6;
+    for (const cap of capsules) {
+      const isVisibleOver =
+        cap.classList?.contains('over-lightbox') && !cap.classList?.contains('hidden');
+      if (isVisibleOver) {
+        if (cap.style) cap.style.top = `${curTop}px`;
+        const measuredH =
+          Number(cap.offsetHeight || 0) || Number(cap.getBoundingClientRect?.()?.height || 0);
+        const capH = measuredH > 0 ? Math.round(measuredH) : 38;
+        curTop += capH + 6;
+      } else if (cap.style) {
+        cap.style.top = '';
+      }
+    }
+  }
+
   function syncGuardrailUI() {
     if (IS_VIEWER) return;
     const gr = state.coop.pendingGuardrail;
@@ -2354,6 +2407,7 @@
       btn.disabled = !active || busy;
       btn.classList.toggle('is-busy', busy);
     }
+    syncOverLightboxLayout();
   }
 
   function syncAgentPauseUI() {
@@ -2378,6 +2432,7 @@
 
     if (el.agentPausedBar) {
       el.agentPausedBar.classList.toggle('hidden', !paused);
+      el.agentPausedBar.classList.toggle('over-lightbox', paused && state.expanded);
     }
     if (el.agentPausedReason) {
       el.agentPausedReason.textContent = formatPauseReason(state.coop.reason);
@@ -2387,6 +2442,7 @@
       btn.disabled = !paused || busy;
       btn.classList.toggle('is-busy', busy);
     }
+    syncOverLightboxLayout();
   }
 
   function getEffectiveTakeoverCount() {
@@ -2423,6 +2479,7 @@
       btn.disabled = !active || busy;
       btn.classList.toggle('is-busy', busy);
     }
+    syncOverLightboxLayout();
   }
 
   function syncWatchdogUI() {
@@ -2451,6 +2508,7 @@
       btn.disabled = !active || busy;
       btn.classList.toggle('is-busy', busy);
     }
+    syncOverLightboxLayout();
   }
 
   function syncHandbackUI() {
@@ -2604,9 +2662,10 @@
     }
   }
 
-  function triggerWatchdogTakeover() {
-    if (IS_VIEWER) return;
+  async function triggerWatchdogTakeover() {
+    if (IS_VIEWER || state.watchdogBusy) return;
     const wd = state.coop.watchdogAlert;
+    const wdId = wd?.id ? String(wd.id) : '';
     const wdPid = Number(wd?.pid || 0);
     let wdWid = Number(wd?.windowId || 0);
     if (wdPid > 0 && wdWid <= 0) {
@@ -2625,6 +2684,58 @@
       openLightbox();
     }
     setTakeoverMode(true);
+
+    const needPause = !state.coop.paused;
+    if (!needPause && !wdId) return;
+
+    state.watchdogBusy = true;
+    syncWatchdogUI();
+    try {
+      if (needPause) {
+        try {
+          const pauseRes = await apiFetch('/api/agent/pause', {
+            method: 'POST',
+            body: JSON.stringify({ reason: 'watchdog_takeover' }),
+          });
+          const pauseData = await pauseRes.json().catch(() => ({}));
+          if (!pauseRes.ok || pauseData?.ok === false) {
+            throw new Error(pauseData?.error || `HTTP ${pauseRes.status}`);
+          }
+          if (pauseData?.coop) {
+            applyCoopState(pauseData.coop);
+          } else {
+            state.coop.paused = true;
+            state.coop.reason = 'watchdog_takeover';
+            syncAgentPauseUI();
+          }
+        } catch (err) {
+          showToast(t('coop.toast_pause_fail', { err: err?.message || 'failed' }), { isError: true });
+        }
+      }
+      if (wdId) {
+        try {
+          const disRes = await apiFetch('/api/coop/watchdog/dismiss', {
+            method: 'POST',
+            body: JSON.stringify({ id: wdId }),
+          });
+          const disData = await disRes.json().catch(() => ({}));
+          if (!disRes.ok || disData?.ok === false) {
+            throw new Error(disData?.error || `HTTP ${disRes.status}`);
+          }
+          if (disData?.coop) {
+            applyCoopState(disData.coop);
+          } else {
+            state.coop.watchdogAlert = null;
+            syncWatchdogUI();
+          }
+        } catch (err) {
+          showToast(t('coop.watchdog.toast_dismiss_fail', { err: err?.message || 'failed' }), { isError: true });
+        }
+      }
+    } finally {
+      state.watchdogBusy = false;
+      syncWatchdogUI();
+    }
   }
 
   async function handBackToAgent(noteInputEl = null) {
@@ -2639,6 +2750,7 @@
     try {
       const payload = { resumeAgent: true };
       if (note) payload.note = note;
+      if (activeConversationId) payload.conversationId = activeConversationId;
       const res = await apiFetch('/api/takeover/handback', {
         method: 'POST',
         body: JSON.stringify(payload),
@@ -2754,6 +2866,7 @@
       const payload = abort ? { abort: true } : {};
       const cleanNote = String(note || '').trim();
       if (!abort && cleanNote) payload.note = cleanNote;
+      if (activeConversationId) payload.conversationId = activeConversationId;
       const res = await apiFetch('/api/agent/resume', {
         method: 'POST',
         body: JSON.stringify(payload),
@@ -3115,7 +3228,7 @@
       el.lbClearAnnotations.classList.toggle('is-busy', state.annotationsBusy);
     }
     if (el.lbClearAnnLabel) {
-      el.lbClearAnnLabel.textContent = hasAnn ? t('coop.annotations.clear') : t('coop.annotations.clear');
+      el.lbClearAnnLabel.textContent = t('coop.annotations.clear');
     }
     if (el.btnClearAnnotations) {
       el.btnClearAnnotations.classList.toggle('hidden', !hasAnn);
@@ -3220,10 +3333,15 @@
     syncVirtualCursors();
     syncXrayUI();
     syncTakeoverUI();
+    syncAgentPauseUI();
     syncGuardrailUI();
     syncGuidedStepUI();
     syncWatchdogUI();
     syncHandbackUI();
+    syncOverLightboxLayout();
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => syncOverLightboxLayout());
+    }
     repositionAnnotationsOverlay();
     scheduleNextFrame(10);
   }
@@ -3238,10 +3356,12 @@
     el.lightbox.classList.add('hidden');
     viewport.scheduleRender();
     syncVirtualCursors();
+    syncAgentPauseUI();
     syncGuardrailUI();
     syncGuidedStepUI();
     syncWatchdogUI();
     syncHandbackUI();
+    syncOverLightboxLayout();
     repositionAnnotationsOverlay();
     scheduleNextFrame(10);
   }
@@ -4225,7 +4345,7 @@
       el.btnGsSkip?.addEventListener('click', () => void resolveGuidedStep('skip'));
       el.btnGsCancel?.addEventListener('click', () => void resolveGuidedStep('cancel'));
 
-      el.btnWdTakeover?.addEventListener('click', () => triggerWatchdogTakeover());
+      el.btnWdTakeover?.addEventListener('click', () => void triggerWatchdogTakeover());
       el.btnWdPause?.addEventListener('click', () => void pauseAgentExecution('manual'));
       el.btnWdDismiss?.addEventListener('click', () => void dismissWatchdogAlert());
 
@@ -4832,6 +4952,7 @@
 
     window.addEventListener('resize', () => {
       syncPaneVisibility();
+      syncOverLightboxLayout();
     });
 
     window.addEventListener('focus', () => {
@@ -4851,6 +4972,22 @@
       }
     }
 
+    const lbBarForObs =
+      el.lightboxBar || el.lightbox?.querySelector?.('.lightbox-bar') || document.querySelector?.('.lightbox-bar') || null;
+    if (!IS_VIEWER && typeof ResizeObserver === 'function' && lbBarForObs) {
+      try {
+        lbBarResizeObserver = new ResizeObserver(() => {
+          syncOverLightboxLayout();
+        });
+        lbBarResizeObserver.observe(lbBarForObs);
+        for (const cap of [el.agentPausedBar, el.guardrailCapsule, el.guidedStepCapsule, el.watchdogCapsule]) {
+          if (cap) lbBarResizeObserver.observe(cap);
+        }
+      } catch {
+        lbBarResizeObserver = null;
+      }
+    }
+
     window.addEventListener('beforeunload', () => {
       unloaded = true;
       if (paneResizeObserver) {
@@ -4860,6 +4997,14 @@
           // Ignore teardown errors.
         }
         paneResizeObserver = null;
+      }
+      if (lbBarResizeObserver) {
+        try {
+          lbBarResizeObserver.disconnect();
+        } catch {
+          // Ignore teardown errors.
+        }
+        lbBarResizeObserver = null;
       }
       stopFrameLoop();
       closeEventSource();

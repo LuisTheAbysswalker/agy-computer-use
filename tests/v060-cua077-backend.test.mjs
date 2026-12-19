@@ -523,7 +523,7 @@ test('3. M2/M3 profiles (4/5/36/48/18), settings persistence, Admin /api/setting
     }).then((r) => r.json());
     assert.equal(diagPacked.policySummary.profile, 'packed');
     assert.equal(diagPacked.policySummary.enabledCount, 4);
-    assert.equal(diagPacked.policySummary.totalCount, 65);
+    assert.equal(diagPacked.policySummary.totalCount, 6);
 
     settingsStore.update({ toolProfile: 'packed+browser' });
     const diagPackedBrowser = await fetch(`${srv.origin}/api/diagnostics`, {
@@ -531,6 +531,7 @@ test('3. M2/M3 profiles (4/5/36/48/18), settings persistence, Admin /api/setting
     }).then((r) => r.json());
     assert.equal(diagPackedBrowser.policySummary.profile, 'packed+browser');
     assert.equal(diagPackedBrowser.policySummary.enabledCount, 5);
+    assert.equal(diagPackedBrowser.policySummary.totalCount, 6);
 
     // Admin /api/driver/status exposes extensions & capabilities
     const drv = await fetch(`${srv.origin}/api/driver/status`, {
@@ -1148,14 +1149,14 @@ test('6. Unit checks: coop classification, runtime-bridge packed helpers & 0.6.0
   assert.equal(coop.getState().mainDisplayActionActive, false);
   coop.destroy();
 
-  // 0.6.0 backend/manifest lockstep
+  // Backend/manifest version lockstep across all 4 backend files
   const pkg = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8'));
   const manifest = JSON.parse(readFileSync(join(REPO_ROOT, 'plugin.json'), 'utf8'));
   const constantsSrc = readFileSync(join(REPO_ROOT, 'src/shared/constants.mjs'), 'utf8');
   const clientScriptSrc = readFileSync(join(REPO_ROOT, 'src/cdp/client-script.mjs'), 'utf8');
-  assert.equal(pkg.version, '0.6.0');
-  assert.equal(manifest.version, '0.6.0');
-  assert.equal(PLUGIN_VERSION, '0.6.0');
-  assert.ok(constantsSrc.includes("'0.6.0'"));
-  assert.ok(clientScriptSrc.includes("'0.6.0'"));
+  assert.match(pkg.version, /^\d+\.\d+\.\d+$/);
+  assert.equal(manifest.version, pkg.version);
+  assert.equal(PLUGIN_VERSION, pkg.version);
+  assert.ok(constantsSrc.includes(`'${pkg.version}'`));
+  assert.ok(clientScriptSrc.includes(`'${pkg.version}'`));
 });

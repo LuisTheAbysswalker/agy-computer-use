@@ -17,6 +17,7 @@ import {
   GUI_ACTIVITY_TOOLS,
   annotateSidecarScreen,
   extractActivityFromToolCall,
+  extractConversationIdFromSession,
   extractCursorHintFromToolArgs,
   notifySidecarActivity,
   parseElementsFromTreeMarkdown,
@@ -35,6 +36,24 @@ const PACKED_PREVIEW_HINT =
   `\nLive Preview & Packed Surface: an always-on-top floating PiP window opens automatically when auto-PiP is enabled (or falls back to [${SIDECAR_URI}](${SIDECAR_URI})). Always pass \`conversation_id\` (from <user_information>) on \`apps\` and \`computer\` calls for strict multi-chat PiP isolation (stripped before forwarding to cua-driver; do not pass top-level \`session\`). Select an app with \`apps({ select: PID })\` or \`apps({ launch: "App" })\`, observe with \`computer({})\`, submit up to 12 batched actions with \`computer({ view, actions: [...] })\`, and end with \`computer({ stop: true })\`. For "show me / guide me" requests where the user wants visual pointers instead of clicks, call \`annotate_screen\` directly and pair with \`wait_for_user_step\` for interactive step-by-step coaching.`;
 
 const PACKED_STRICT_TOOLS = new Set(['apps', 'computer', 'browser', 'recording']);
+
+// Non-tool control/read-only MCP methods that MUST bypass per-shard tool queueing so a blocked
+// `wait_for_user_step` or paused/guardrail preflight never causes Head-of-Line blocking for host RPCs.
+const BYPASS_QUEUE_METHODS = new Set([
+  'ping',
+  'tools/list',
+  'resources/list',
+  'resources/read',
+  'resources/templates/list',
+  'prompts/list',
+  'prompts/get',
+  'logging/setLevel',
+  'completion/complete',
+  'notifications/initialized',
+]);
+
+const DEFAULT_SHARD_KEY = '__default__';
+const EMPTY_PACKED_TARGET = Object.freeze({ pid: null, app: '', windowId: null, conversationId: '' });
 
 const CONVERSATION_ID_PROP_SCHEMA = Object.freeze({
   type: 'string',
@@ -164,17 +183,78 @@ function augmentToolSchemasWithConversationId(tools) {
   });
 }
 
+function readNonEmptyString(val) {
+  return typeof val === 'string' && val.trim() ? val.trim() : '';
+}
+
+function parsePositiveInt(val) {
+  if (val === null || val === undefined || val === '' || typeof val === 'boolean') return null;
+  const num = Number(val);
+  return Number.isInteger(num) && num > 0 ? num : null;
+}
+
+function getNestedPackedArgs(toolName, args) {
+  if (!PACKED_STRICT_TOOLS.has(toolName)) return null;
+  const nested = args?.arguments;
+  return nested && typeof nested === 'object' && !Array.isArray(nested) ? nested : null;
+}
+
+function extractRequestConversationId(toolName, rawArgs, metaConvId = '') {
+  const nestedArgs = getNestedPackedArgs(toolName, rawArgs);
+  const session = readNonEmptyString(rawArgs?.session) || readNonEmptyString(nestedArgs?.session);
+  return (
+    readNonEmptyString(rawArgs?.conversation_id) ||
+    readNonEmptyString(rawArgs?._conversation_id) ||
+    readNonEmptyString(metaConvId) ||
+    readNonEmptyString(nestedArgs?.conversation_id) ||
+    readNonEmptyString(nestedArgs?._conversation_id) ||
+    extractConversationIdFromSession(session) ||
+    ''
+  );
+}
+
+function appendResumeNoteToResult(result, resumeNote) {
+  const cleanNote = readNonEmptyString(resumeNote);
+  if (!cleanNote || !result || typeof result !== 'object') return result;
+  const noteText = `[User note on resume]: ${cleanNote}`;
+  const existingContent = Array.isArray(result.content) ? result.content : [];
+  if (existingContent.some((item) => item?.type === 'text' && item.text === noteText)) {
+    return result;
+  }
+  return {
+    ...result,
+    content: [
+      ...existingContent,
+      { type: 'text', text: noteText },
+    ],
+  };
+}
+
 function stripProxyOnlyArgs(msg) {
   const args = msg?.params?.arguments;
   if (!args || typeof args !== 'object') return msg;
   const toolName = msg?.params?.name;
-  const stripSession = PACKED_STRICT_TOOLS.has(toolName) && 'session' in args;
-  if (!('conversation_id' in args) && !('_conversation_id' in args) && !stripSession) return msg;
+  const isPackedStrict = PACKED_STRICT_TOOLS.has(toolName);
+  const stripTopConv = 'conversation_id' in args || '_conversation_id' in args;
+  const stripTopSession = isPackedStrict && 'session' in args;
+  const nestedArgs = getNestedPackedArgs(toolName, args);
+  const stripNestedConv = Boolean(
+    nestedArgs && ('conversation_id' in nestedArgs || '_conversation_id' in nestedArgs),
+  );
+  if (!stripTopConv && !stripTopSession && !stripNestedConv) return msg;
   const cleanedArgs = { ...args };
-  delete cleanedArgs.conversation_id;
-  delete cleanedArgs._conversation_id;
-  if (stripSession) {
+  if (stripTopConv) {
+    delete cleanedArgs.conversation_id;
+    delete cleanedArgs._conversation_id;
+  }
+  if (stripTopSession) {
     delete cleanedArgs.session;
+  }
+  if (stripNestedConv) {
+    const cleanedNested = { ...nestedArgs };
+    delete cleanedNested.conversation_id;
+    delete cleanedNested._conversation_id;
+    cleanedArgs.arguments = cleanedNested;
   }
   return {
     ...msg,
@@ -390,10 +470,9 @@ export function createMcpFilterProxy({
   // Associate parsed request activity and resume notes with JSON-RPC message objects without mutating wire payloads.
   const reqActivityMap = new WeakMap();
   const reqResumeNoteMap = new WeakMap();
-  // Per-proxy FIFO dispatch queue & in-flight preflight cancellation registry.
+  // Sharded per-conversation/session FIFO dispatch queues & in-flight preflight cancellation registry.
   const preflightEntries = new Map(); // requestId -> { abortController, cancelled }
-  const dispatchQueue = []; // [{ msg, preflightEntry }]
-  let drainingDispatch = false;
+  const dispatchShards = new Map(); // shardKey -> { queue: Array<{ msg, preflightEntry }>, draining: boolean }
   const hasSidecarRuntime = Boolean(runtimeFilePath || onToolActivity === notifySidecarActivity);
   const getSidecarRuntimePath = () => runtimeFilePath || resolveRuntimeFilePath({ env });
 
@@ -520,17 +599,31 @@ export function createMcpFilterProxy({
       signal,
     });
   }
-  // Bounded caches mapping `snapshot_id`, element role/name maps, `session`, browser `target_id`, and packed target state.
+  // Bounded caches mapping `snapshot_id`, element role/name maps, `session`, browser `target_id`, and per-conversation packed targets.
   const MAX_TRACKED_TARGETS = 64;
+  const MAX_PACKED_CONV_TARGETS = 32;
   const snapshotTargets = new Map();
   const snapshotElements = new Map();
   const sessionTargets = new Map();
   const browserTargetMap = new Map();
   const packedAppsByPid = new Map();
-  let packedTargetState = { pid: null, app: '', windowId: null, conversationId: '' };
+  const packedTargetsByConv = new Map(); // convId || '__default__' -> { pid, app, windowId, conversationId }
 
-  function resetPackedTargetState() {
-    packedTargetState = { pid: null, app: '', windowId: null, conversationId: '' };
+  function clearAllPackedTargets() {
+    packedTargetsByConv.clear();
+  }
+
+  function resetPackedTargetState(convId = '') {
+    const cleanConv = readNonEmptyString(convId);
+    packedTargetsByConv.delete(cleanConv || DEFAULT_SHARD_KEY);
+  }
+
+  function getPackedTarget(convId = '') {
+    const cleanConv = readNonEmptyString(convId);
+    if (cleanConv) {
+      return packedTargetsByConv.get(cleanConv) || EMPTY_PACKED_TARGET;
+    }
+    return packedTargetsByConv.get(DEFAULT_SHARD_KEY) || EMPTY_PACKED_TARGET;
   }
 
   function rememberPackedTarget({
@@ -541,40 +634,47 @@ export function createMcpFilterProxy({
     clearWindowOnPidChange = false,
     resetOnAppChange = false,
   } = {}) {
-    const cleanPid = Number.isInteger(Number(pid)) && Number(pid) > 0 ? Number(pid) : null;
-    const cleanWid = Number.isInteger(Number(windowId)) && Number(windowId) > 0 ? Number(windowId) : null;
-    const cleanApp = typeof app === 'string' ? app.trim() : '';
-    const cleanConv = typeof conversationId === 'string' ? conversationId.trim() : '';
+    const cleanPid = parsePositiveInt(pid);
+    const cleanWid = parsePositiveInt(windowId);
+    const cleanApp = readNonEmptyString(app);
+    const cleanConv = readNonEmptyString(conversationId);
+    const convKey = cleanConv || DEFAULT_SHARD_KEY;
+    const prev = packedTargetsByConv.get(convKey) || EMPTY_PACKED_TARGET;
     const appChanged =
       resetOnAppChange &&
       cleanApp &&
-      packedTargetState.app &&
-      packedTargetState.app.toLowerCase() !== cleanApp.toLowerCase();
-    const pidChanged = cleanPid !== null && packedTargetState.pid !== null && cleanPid !== packedTargetState.pid;
-    const nextPid = cleanPid ?? (appChanged ? null : packedTargetState.pid);
+      prev.app &&
+      prev.app.toLowerCase() !== cleanApp.toLowerCase();
+    const pidChanged = cleanPid !== null && prev.pid !== null && cleanPid !== prev.pid;
+    const nextPid = cleanPid ?? (appChanged ? null : prev.pid);
     const nextApp =
       cleanApp ||
-      (pidChanged ? packedAppsByPid.get(cleanPid) || '' : packedTargetState.app) ||
+      (pidChanged ? packedAppsByPid.get(cleanPid) || '' : prev.app) ||
       (nextPid ? packedAppsByPid.get(nextPid) || '' : '');
     const nextWid =
-      cleanWid ?? (appChanged || (clearWindowOnPidChange && pidChanged) ? null : packedTargetState.windowId);
-    const nextConv = cleanConv || packedTargetState.conversationId;
-    packedTargetState = {
-      pid: nextPid,
-      app: nextApp,
-      windowId: nextWid,
-      conversationId: nextConv,
-    };
+      cleanWid ?? (appChanged || (clearWindowOnPidChange && pidChanged) ? null : prev.windowId);
+    const nextConv = cleanConv || prev.conversationId;
+    rememberBounded(
+      packedTargetsByConv,
+      convKey,
+      {
+        pid: nextPid,
+        app: nextApp,
+        windowId: nextWid,
+        conversationId: nextConv,
+      },
+      MAX_PACKED_CONV_TARGETS,
+    );
     if (nextPid && nextApp) {
       rememberBounded(packedAppsByPid, nextPid, nextApp);
     }
   }
 
-  function rememberBounded(map, key, value) {
+  function rememberBounded(map, key, value, maxEntries = MAX_TRACKED_TARGETS) {
     if (!key || !value) return;
     if (map.has(key)) map.delete(key);
     map.set(key, value);
-    while (map.size > MAX_TRACKED_TARGETS) {
+    while (map.size > maxEntries) {
       const oldest = map.keys().next().value;
       map.delete(oldest);
     }
@@ -934,6 +1034,7 @@ export function createMcpFilterProxy({
       upstreamHandshaked = false;
       upFramer.reset();
       clearInternalCursorProbes();
+      clearAllPackedTargets();
       failReinit(-32000, reason);
       failAllInflight(-32000, reason);
     };
@@ -958,7 +1059,7 @@ export function createMcpFilterProxy({
     { resetDowngrade = false, suppressListChanged = false } = {},
   ) {
     clearInternalCursorProbes();
-    resetPackedTargetState();
+    clearAllPackedTargets();
     const prevDowngraded = packedDowngradedToLegacy;
     if (resetDowngrade) {
       packedDowngradedToLegacy = false;
@@ -1214,146 +1315,147 @@ export function createMcpFilterProxy({
               version: PLUGIN_VERSION,
             },
           };
-        } else if (
-          meta.method === 'tools/call' &&
-          GUI_ACTIVITY_TOOLS.has(meta.toolName) &&
-          !meta.reqActivity?.ended
-        ) {
-          const nestedArgs =
-            (meta.toolName === 'browser' || meta.toolName === 'recording') &&
-            meta.toolArgs?.arguments &&
-            typeof meta.toolArgs.arguments === 'object'
-              ? meta.toolArgs.arguments
-              : null;
-          const session =
-            typeof meta.toolArgs?.session === 'string'
-              ? meta.toolArgs.session
-              : typeof nestedArgs?.session === 'string'
-                ? nestedArgs.session
-                : '';
-          let convId = meta.reqActivity?.conversationId || '';
-          const hit = !msg.result.isError ? extractResultTarget(msg.result, meta.toolName) : null;
-          const effectiveTargetId =
-            hit?.targetId ||
-            String(
-              meta.toolArgs?.target_id ??
-                meta.toolArgs?.targetId ??
-                nestedArgs?.target_id ??
-                nestedArgs?.targetId ??
-                '',
-            ).trim();
-          const prevBrowserTarget = effectiveTargetId ? browserTargetMap.get(effectiveTargetId) || null : null;
-          const isPackedTargetTool = meta.toolName === 'apps' || meta.toolName === 'computer';
-          const mergedPid =
-            hit?.pid ||
-            meta.reqActivity?.pid ||
-            prevBrowserTarget?.pid ||
-            (meta.toolName === 'computer' ? packedTargetState.pid : null) ||
-            null;
-          const mergedWid =
-            hit?.windowId ||
-            meta.reqActivity?.windowId ||
-            prevBrowserTarget?.windowId ||
-            (meta.toolName === 'computer' ? packedTargetState.windowId : null) ||
-            null;
-          const mergedApp =
-            hit?.app ||
-            meta.reqActivity?.app ||
-            prevBrowserTarget?.app ||
-            (mergedPid && packedAppsByPid.get(mergedPid)) ||
-            (meta.toolName === 'computer' ? packedTargetState.app : '') ||
-            String(
-              meta.toolArgs?.app ||
-                meta.toolArgs?.app_name ||
-                meta.toolArgs?.bundle_id ||
-                (meta.toolName === 'launch_app' ? meta.toolArgs?.name : '') ||
-                (meta.toolName === 'apps' ? meta.toolArgs?.launch : '') ||
-                '',
-            ).trim();
-          if (!convId && prevBrowserTarget?.conversationId) {
-            convId = prevBrowserTarget.conversationId;
-          }
-          if (!convId && isPackedTargetTool && packedTargetState.conversationId) {
-            convId = packedTargetState.conversationId;
-          }
-          if (!msg.result.isError && isPackedTargetTool && (mergedPid || mergedWid || mergedApp || convId)) {
-            rememberPackedTarget({
-              pid: mergedPid,
-              app: mergedApp,
-              windowId: mergedWid,
-              conversationId: convId,
-              clearWindowOnPidChange: meta.toolName === 'apps',
-            });
-          }
-          if (effectiveTargetId && (mergedPid || mergedWid || mergedApp || convId)) {
-            rememberBounded(browserTargetMap, effectiveTargetId, {
-              pid: mergedPid || prevBrowserTarget?.pid || null,
-              windowId: mergedWid || prevBrowserTarget?.windowId || null,
-              app: mergedApp || prevBrowserTarget?.app || '',
-              conversationId: convId || prevBrowserTarget?.conversationId || '',
-              session: session || prevBrowserTarget?.session || '',
-            });
-          }
-          if (hit?.snapshotId && (mergedPid || mergedWid)) {
-            rememberBounded(snapshotTargets, hit.snapshotId, {
-              pid: mergedPid,
-              windowId: mergedWid,
-              app: mergedApp,
-              conversationId: convId,
-            });
-          }
-          if (hit?.snapshotId && hit?.elementsMap) {
-            rememberBounded(snapshotElements, hit.snapshotId, hit.elementsMap);
-          }
-          if (session && (mergedPid || mergedWid || convId)) {
-            const prevSess = sessionTargets.get(session) || {};
-            rememberBounded(sessionTargets, session, {
-              pid: mergedPid || prevSess.pid || null,
-              windowId: mergedWid || prevSess.windowId || null,
-              app: mergedApp || prevSess.app || '',
-              conversationId: convId || prevSess.conversationId || '',
-            });
-          }
-          // Always pair every `start` with a `finish` so in-flight PiP keep-alive never leaks.
-          const isError = Boolean(msg.result.isError);
-          const errorCode = isError ? extractErrorCode(msg) : null;
-          const durationMs = meta.startedAt ? Math.max(0, Date.now() - meta.startedAt) : null;
-          emitActivity({
-            tool: meta.toolName,
-            pid: mergedPid,
-            windowId: mergedWid,
-            app: mergedApp,
-            session,
-            conversationId: convId,
-            phase: 'finish',
-            ended: false,
-            isError,
-            errorCode,
-            durationMs,
-            foreground: Boolean(meta.reqActivity?.foreground),
-            stepSpec: meta.reqActivity?.stepSpec || null,
-          });
-          if (meta.resumeNote && !msg.result.isError) {
-            const existingContent = Array.isArray(msg.result.content) ? msg.result.content : [];
-            msg.result = {
-              ...msg.result,
-              content: [
-                ...existingContent,
-                { type: 'text', text: `[User note on resume]: ${meta.resumeNote}` },
-              ],
-            };
-          }
-          if (!isError && CURSOR_ACTION_TOOLS.has(meta.toolName) && activeUpstreamMode !== 'packed') {
-            writeClient(msg);
-            probeAgentCursorState({
-              toolName: meta.toolName,
-              toolArgs: meta.toolArgs,
+        } else if (meta.method === 'tools/call') {
+          let cursorProbePayload = null;
+          if (GUI_ACTIVITY_TOOLS.has(meta.toolName) && !meta.reqActivity?.ended) {
+            const nestedArgs =
+              (meta.toolName === 'browser' || meta.toolName === 'recording') &&
+              meta.toolArgs?.arguments &&
+              typeof meta.toolArgs.arguments === 'object'
+                ? meta.toolArgs.arguments
+                : null;
+            const session =
+              typeof meta.toolArgs?.session === 'string'
+                ? meta.toolArgs.session
+                : typeof nestedArgs?.session === 'string'
+                  ? nestedArgs.session
+                  : '';
+            let convId = meta.reqActivity?.conversationId || '';
+            const hit = !msg.result.isError ? extractResultTarget(msg.result, meta.toolName) : null;
+            const effectiveTargetId =
+              hit?.targetId ||
+              String(
+                meta.toolArgs?.target_id ??
+                  meta.toolArgs?.targetId ??
+                  nestedArgs?.target_id ??
+                  nestedArgs?.targetId ??
+                  '',
+              ).trim();
+            const prevBrowserTarget = effectiveTargetId ? browserTargetMap.get(effectiveTargetId) || null : null;
+            if (!convId && prevBrowserTarget?.conversationId) {
+              convId = prevBrowserTarget.conversationId;
+            }
+            const isPackedTargetTool = meta.toolName === 'apps' || meta.toolName === 'computer';
+            const packedTarget = getPackedTarget(convId);
+            if (!convId && isPackedTargetTool && packedTarget.conversationId) {
+              convId = packedTarget.conversationId;
+            }
+            const mergedPid =
+              hit?.pid ||
+              meta.reqActivity?.pid ||
+              prevBrowserTarget?.pid ||
+              (meta.toolName === 'computer' ? packedTarget.pid : null) ||
+              null;
+            const mergedWid =
+              hit?.windowId ||
+              meta.reqActivity?.windowId ||
+              prevBrowserTarget?.windowId ||
+              (meta.toolName === 'computer' ? packedTarget.windowId : null) ||
+              null;
+            const mergedApp =
+              hit?.app ||
+              meta.reqActivity?.app ||
+              prevBrowserTarget?.app ||
+              (mergedPid && packedAppsByPid.get(mergedPid)) ||
+              (meta.toolName === 'computer' ? packedTarget.app : '') ||
+              String(
+                meta.toolArgs?.app ||
+                  meta.toolArgs?.app_name ||
+                  meta.toolArgs?.bundle_id ||
+                  (meta.toolName === 'launch_app' ? meta.toolArgs?.name : '') ||
+                  (meta.toolName === 'apps' ? meta.toolArgs?.launch : '') ||
+                  '',
+              ).trim();
+            if (!msg.result.isError && isPackedTargetTool && (mergedPid || mergedWid || mergedApp)) {
+              rememberPackedTarget({
+                pid: mergedPid,
+                app: mergedApp,
+                windowId: mergedWid,
+                conversationId: convId,
+                clearWindowOnPidChange: meta.toolName === 'apps',
+                resetOnAppChange: meta.toolName === 'apps' && Boolean(mergedApp) && !mergedPid,
+              });
+            }
+            if (effectiveTargetId && (mergedPid || mergedWid || mergedApp || convId)) {
+              rememberBounded(browserTargetMap, effectiveTargetId, {
+                pid: mergedPid || prevBrowserTarget?.pid || null,
+                windowId: mergedWid || prevBrowserTarget?.windowId || null,
+                app: mergedApp || prevBrowserTarget?.app || '',
+                conversationId: convId || prevBrowserTarget?.conversationId || '',
+                session: session || prevBrowserTarget?.session || '',
+              });
+            }
+            if (hit?.snapshotId && (mergedPid || mergedWid)) {
+              rememberBounded(snapshotTargets, hit.snapshotId, {
+                pid: mergedPid,
+                windowId: mergedWid,
+                app: mergedApp,
+                conversationId: convId,
+              });
+            }
+            if (hit?.snapshotId && hit?.elementsMap) {
+              rememberBounded(snapshotElements, hit.snapshotId, hit.elementsMap);
+            }
+            if (session && (mergedPid || mergedWid || convId)) {
+              const prevSess = sessionTargets.get(session) || {};
+              rememberBounded(sessionTargets, session, {
+                pid: mergedPid || prevSess.pid || null,
+                windowId: mergedWid || prevSess.windowId || null,
+                app: mergedApp || prevSess.app || '',
+                conversationId: convId || prevSess.conversationId || '',
+              });
+            }
+            // Always pair every `start` with a `finish` so in-flight PiP keep-alive never leaks.
+            const isError = Boolean(msg.result.isError);
+            const errorCode = isError ? extractErrorCode(msg) : null;
+            const durationMs = meta.startedAt ? Math.max(0, Date.now() - meta.startedAt) : null;
+            emitActivity({
+              tool: meta.toolName,
               pid: mergedPid,
               windowId: mergedWid,
               app: mergedApp,
               session,
               conversationId: convId,
+              phase: 'finish',
+              ended: false,
+              isError,
+              errorCode,
+              durationMs,
+              foreground: Boolean(meta.reqActivity?.foreground),
+              stepSpec: meta.reqActivity?.stepSpec || null,
             });
+            if (!isError && CURSOR_ACTION_TOOLS.has(meta.toolName) && activeUpstreamMode !== 'packed') {
+              cursorProbePayload = {
+                toolName: meta.toolName,
+                toolArgs: meta.toolArgs,
+                pid: mergedPid,
+                windowId: mergedWid,
+                app: mergedApp,
+                session,
+                conversationId: convId,
+              };
+            }
+          } else if (meta.toolName === 'computer' && meta.reqActivity?.ended && !msg.result.isError) {
+            resetPackedTargetState(meta.reqActivity.conversationId || '');
+          }
+          // Deliver user resume notes on ANY tools/call result (including isError such as stale_revision,
+          // ended tools, or non-GUI tools) before sending to the client.
+          if (meta.resumeNote && typeof msg.result === 'object') {
+            msg.result = appendResumeNoteToResult(msg.result, meta.resumeNote);
+          }
+          if (cursorProbePayload) {
+            writeClient(msg);
+            probeAgentCursorState(cursorProbePayload);
             return;
           }
         }
@@ -1476,12 +1578,19 @@ export function createMcpFilterProxy({
   }
 
   function resolveAndHydrateActivity(toolName, rawArgs, metaConvId, reqTargetId) {
+    const nestedArgs = getNestedPackedArgs(toolName, rawArgs);
+    const reqSession = readNonEmptyString(rawArgs?.session) || readNonEmptyString(nestedArgs?.session);
+    const reqConvId = extractRequestConversationId(toolName, rawArgs, metaConvId);
+    const effectiveConvId =
+      reqConvId ||
+      (reqTargetId ? readNonEmptyString(browserTargetMap.get(reqTargetId)?.conversationId) : '') ||
+      (reqSession ? readNonEmptyString(sessionTargets.get(reqSession)?.conversationId) : '');
     const activity = extractActivityFromToolCall(toolName, rawArgs, {
       resolveSnapshot: (sid) => snapshotTargets.get(sid),
       resolveElement: (sid, rowIdx) => snapshotElements.get(sid)?.get(rowIdx) || null,
       resolveBrowserTarget: (tid) => browserTargetMap.get(tid),
-      resolvePackedTarget: () => packedTargetState,
-      conversationId: metaConvId,
+      resolvePackedTarget: () => getPackedTarget(effectiveConvId),
+      conversationId: reqConvId || metaConvId,
     });
     if (!activity) return null;
     if (toolName === 'apps' && activity.pid && !activity.app && packedAppsByPid.has(activity.pid)) {
@@ -1511,9 +1620,6 @@ export function createMcpFilterProxy({
   function commitAndEmitActivity(activity, reqTargetId) {
     if (!activity) return;
     if (activity.ended) {
-      if (activity.tool === 'computer') {
-        resetPackedTargetState();
-      }
       if (activity.session) {
         const prevSess = sessionTargets.get(activity.session);
         if (!activity.conversationId && prevSess?.conversationId) {
@@ -1527,18 +1633,8 @@ export function createMcpFilterProxy({
         }
       }
     } else {
-      if (activity.tool === 'apps' || activity.tool === 'computer') {
-        if (activity.pid || activity.windowId || activity.app || activity.conversationId) {
-          rememberPackedTarget({
-            pid: activity.pid,
-            app: activity.app,
-            windowId: activity.windowId,
-            conversationId: activity.conversationId,
-            clearWindowOnPidChange: activity.tool === 'apps',
-            resetOnAppChange: activity.tool === 'apps' && Boolean(activity.app) && !activity.pid,
-          });
-        }
-      }
+      // Do NOT mutate `packedTargetsByConv` on the request path; only commit confirmed packed targets
+      // when upstream returns a non-error response (`!msg.result.isError`).
       if (reqTargetId && (activity.pid || activity.windowId || activity.app || activity.conversationId)) {
         const prevTarget = browserTargetMap.get(reqTargetId) || {};
         rememberBounded(browserTargetMap, reqTargetId, {
@@ -1713,24 +1809,86 @@ export function createMcpFilterProxy({
     });
   }
 
-  async function drainDispatchQueue() {
-    if (drainingDispatch) return;
-    drainingDispatch = true;
+  function extractQueueShardKey(msg) {
+    const rawArgs =
+      msg?.params?.arguments && typeof msg.params.arguments === 'object'
+        ? msg.params.arguments
+        : null;
+    const nestedArgs =
+      rawArgs?.arguments && typeof rawArgs.arguments === 'object' && !Array.isArray(rawArgs.arguments)
+        ? rawArgs.arguments
+        : null;
+
+    let convId =
+      readNonEmptyString(rawArgs?.conversation_id) ||
+      readNonEmptyString(rawArgs?._conversation_id) ||
+      readNonEmptyString(msg?.params?._meta?.conversationId) ||
+      readNonEmptyString(msg?.params?._meta?.conversation_id) ||
+      readNonEmptyString(nestedArgs?.conversation_id) ||
+      readNonEmptyString(nestedArgs?._conversation_id);
+
+    let session =
+      readNonEmptyString(rawArgs?.session) ||
+      readNonEmptyString(nestedArgs?.session);
+
+    if (!convId && session) {
+      convId =
+        readNonEmptyString(sessionTargets.get(session)?.conversationId) ||
+        extractConversationIdFromSession(session);
+    }
+
+    if (!convId || !session) {
+      const targetId = String(
+        rawArgs?.target_id ?? rawArgs?.targetId ?? nestedArgs?.target_id ?? nestedArgs?.targetId ?? '',
+      ).trim();
+      if (targetId && browserTargetMap.has(targetId)) {
+        const cachedTarget = browserTargetMap.get(targetId);
+        if (!convId && cachedTarget?.conversationId) {
+          convId = readNonEmptyString(cachedTarget.conversationId);
+        }
+        if (!session && cachedTarget?.session) {
+          session = readNonEmptyString(cachedTarget.session);
+        }
+      }
+    }
+
+    return convId || session || DEFAULT_SHARD_KEY;
+  }
+
+  function getOrCreateShard(shardKey) {
+    let shard = dispatchShards.get(shardKey);
+    if (!shard) {
+      shard = { queue: [], draining: false };
+      dispatchShards.set(shardKey, shard);
+    }
+    return shard;
+  }
+
+  async function drainShardQueue(shardKey) {
+    const shard = dispatchShards.get(shardKey);
+    if (!shard || shard.draining) return;
+    shard.draining = true;
     try {
-      while (dispatchQueue.length > 0 && !closed) {
-        const item = dispatchQueue.shift();
+      while (shard.queue.length > 0 && !closed) {
+        const item = shard.queue.shift();
         if (item.preflightEntry?.cancelled) {
           if (hasRequestId(item.msg) && preflightEntries.get(item.msg.id) === item.preflightEntry) {
             preflightEntries.delete(item.msg.id);
           }
           continue;
         }
-        await processSingleClientMessage(item.msg, item.preflightEntry);
+        try {
+          await processSingleClientMessage(item.msg, item.preflightEntry);
+        } catch (err) {
+          logErr(`[agy-computer-use/mcp] shard dispatch error: ${err?.message || err}\n`);
+        }
       }
     } finally {
-      drainingDispatch = false;
-      if (dispatchQueue.length > 0 && !closed) {
-        void drainDispatchQueue();
+      shard.draining = false;
+      if (shard.queue.length > 0 && !closed) {
+        void drainShardQueue(shardKey);
+      } else if (dispatchShards.get(shardKey) === shard) {
+        dispatchShards.delete(shardKey);
       }
     }
   }
@@ -1773,6 +1931,7 @@ export function createMcpFilterProxy({
       const metaConvId = String(
         msg.params?._meta?.conversationId || msg.params?._meta?.conversation_id || '',
       ).trim();
+      const reqConvId = extractRequestConversationId(toolName, rawArgs, metaConvId);
       const reqTargetId = String(
         rawArgs.target_id ?? rawArgs.targetId ?? rawArgs.arguments?.target_id ?? rawArgs.arguments?.targetId ?? '',
       ).trim();
@@ -1821,7 +1980,7 @@ export function createMcpFilterProxy({
           pid: activity?.pid || null,
           windowId: activity?.windowId || null,
           app: activity?.app || '',
-          conversationId: activity?.conversationId || metaConvId || '',
+          conversationId: activity?.conversationId || reqConvId || metaConvId || '',
           session: activity?.session || '',
         };
         const entry =
@@ -1932,6 +2091,7 @@ export function createMcpFilterProxy({
 
     // Out-of-band `notifications/cancelled`: if the request is currently awaiting or queued for preflight,
     // abort the preflight immediately (tearing down any guardrail capsule on Sidecar) and drop without forwarding upstream.
+    // Otherwise forward immediately to upstream so an already-running upstream tool can be cancelled without HoL blocking.
     if (msg.method === 'notifications/cancelled') {
       const reqId = msg.params?.requestId;
       if (reqId !== undefined && reqId !== null && preflightEntries.has(reqId)) {
@@ -1945,11 +2105,15 @@ export function createMcpFilterProxy({
         }
         return;
       }
-      if (drainingDispatch || dispatchQueue.length > 0) {
-        dispatchQueue.push({ msg, preflightEntry: null });
-        void drainDispatchQueue();
-      } else {
-        dispatchToUpstream(msg);
+      dispatchToUpstream(msg);
+      return;
+    }
+
+    // Non-tool control/read-only MCP methods always bypass per-shard tool queueing.
+    if (BYPASS_QUEUE_METHODS.has(msg.method)) {
+      const maybePromise = processSingleClientMessage(msg, null);
+      if (maybePromise && typeof maybePromise.catch === 'function') {
+        void maybePromise.catch(() => {});
       }
       return;
     }
@@ -1970,7 +2134,11 @@ export function createMcpFilterProxy({
       (typeof onPreflight === 'function' || hasSidecarRuntime);
     const isQueuedAsyncTool = isAsyncWriteCall || isSyntheticAnnotate || isSyntheticWaitStep;
 
-    if (!drainingDispatch && dispatchQueue.length === 0 && !isQueuedAsyncTool) {
+    const shardKey = extractQueueShardKey(msg);
+    const existingShard = dispatchShards.get(shardKey);
+    const shardBusy = Boolean(existingShard && (existingShard.draining || existingShard.queue.length > 0));
+
+    if (!shardBusy && !isQueuedAsyncTool) {
       const maybePromise = processSingleClientMessage(msg, null);
       if (maybePromise && typeof maybePromise.catch === 'function') {
         void maybePromise.catch(() => {});
@@ -1985,8 +2153,9 @@ export function createMcpFilterProxy({
         preflightEntries.set(msg.id, preflightEntry);
       }
     }
-    dispatchQueue.push({ msg, preflightEntry });
-    void drainDispatchQueue();
+    const shard = getOrCreateShard(shardKey);
+    shard.queue.push({ msg, preflightEntry });
+    void drainShardQueue(shardKey);
   }
 
   const inFramer = new NdjsonLineFramer({
@@ -2070,7 +2239,12 @@ export function createMcpFilterProxy({
       }
     }
     preflightEntries.clear();
-    dispatchQueue.length = 0;
+    for (const shard of dispatchShards.values()) {
+      shard.queue.length = 0;
+      shard.draining = false;
+    }
+    dispatchShards.clear();
+    clearAllPackedTargets();
     inflightMeta.clear();
     if (upstream) {
       const child = upstream;

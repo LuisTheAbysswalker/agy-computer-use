@@ -1062,8 +1062,19 @@ test('PiP: Guided Step, Watchdog 1-click Takeover, Drag + Swift __agyPipKeyEquiv
 
   pip.doc.getElementById('pip-wd-takeover').click();
   await flushMicrotasks();
+  await flushMicrotasks();
+  await flushMicrotasks();
   assert.equal(pip.doc.getElementById('pip-shell').classList.contains('expanded'), true, 'Watchdog Takeover must expand compact PiP');
   assert.equal(pip.doc.getElementById('pip-shell').classList.contains('is-takeover'), true, 'Watchdog Takeover must activate takeover');
+  assert.ok(
+    requests.some((r) => r.url === '/api/agent/pause' && r.body?.reason === 'watchdog_takeover'),
+    'Watchdog Takeover must pause Agent via /api/agent/pause',
+  );
+  assert.ok(
+    requests.some((r) => r.url === '/api/coop/watchdog/dismiss' && r.body?.id === 'wd-1'),
+    'Watchdog Takeover must auto-dismiss the active watchdog alert',
+  );
+  assert.equal(pip.doc.getElementById('pip-watchdog-capsule').classList.contains('hidden'), true);
   assert.ok(
     nativeMessages.some((m) => m.action === 'setTarget' && m.windowId === 3003),
     'Watchdog Takeover must target the alert window',
@@ -1173,11 +1184,22 @@ test('PiP: Guided Step, Watchdog 1-click Takeover, Drag + Swift __agyPipKeyEquiv
     'Compact PiP must NEVER request setKeyInput:true when note inputs focus',
   );
 
-  // Dismiss watchdog
+  // Manual dismiss on a subsequent watchdog alert
+  es.emit('coop', {
+    watchdogAlert: {
+      id: 'wd-2',
+      kind: 'stall',
+      app: 'Notes',
+      pid: 101,
+      windowId: 1001,
+      summary: 'No progress',
+    },
+  });
+  assert.equal(pip.doc.getElementById('pip-watchdog-capsule').classList.contains('hidden'), false);
   pip.doc.getElementById('pip-wd-dismiss').click();
   await flushMicrotasks();
   await flushMicrotasks();
-  assert.deepEqual(requests.at(-1).body, { id: 'wd-1' });
+  assert.deepEqual(requests.at(-1).body, { id: 'wd-2' });
   assert.equal(pip.doc.getElementById('pip-watchdog-capsule').classList.contains('hidden'), true);
 
   pip.sandbox.dispatchWindowEvent('beforeunload');

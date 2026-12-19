@@ -150,7 +150,7 @@ export function createCoopWatchdog({
   }
 
   function clonePublicAlert(alert) {
-    return alert ? { ...alert } : null;
+    return alert ? { ...alert, conversationId: cleanText(alert.conversationId || '', 128) } : null;
   }
 
   function setAlert(nextAlert, nextKey = '', { newlyDetected = false } = {}) {
@@ -212,6 +212,7 @@ export function createCoopWatchdog({
 
       const now = Number(nowFn());
       const runKey = String(ctx.runKey || 'active');
+      const conversationId = cleanText(ctx.conversationId || '', 128);
       if (runKey !== currentRunKey) {
         currentRunKey = runKey;
         const ctxActivity = Number(ctx.lastActivityAt) > 0 ? Number(ctx.lastActivityAt) : now;
@@ -285,6 +286,7 @@ export function createCoopWatchdog({
                   summary: detected.summary,
                   detectedAt: now,
                   suggestedAction: detected.suggestedAction,
+                  conversationId,
                 },
                 detected.alertKey,
                 { newlyDetected: true },
@@ -347,6 +349,7 @@ export function createCoopWatchdog({
               summary,
               detectedAt: now,
               suggestedAction: 'takeover',
+              conversationId,
             },
             stallKey,
             { newlyDetected: true },

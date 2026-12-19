@@ -612,6 +612,10 @@ export async function createLivePaneServer(options = {}) {
             typeof options.resolveWindowElements === 'function'
               ? options.resolveWindowElements
               : resolveWindowElements,
+          resolveCoordinateSpace:
+            typeof options.resolveCoordinateSpace === 'function'
+              ? options.resolveCoordinateSpace
+              : ({ pid, windowId }) => resolveWindowCoordinateSpace({ pid, windowId, groundInput: false }),
           captureThumbnail:
             options.captureThumbnail !== undefined ? options.captureThumbnail : defaultCaptureThumbnail,
           onEvent: (type, payload, opts) => {
@@ -665,7 +669,7 @@ export async function createLivePaneServer(options = {}) {
           pid: item?.pid || null,
           windowId: item?.windowId || null,
           appName: item?.app || '',
-          manual: true,
+          coopAttention: true,
           conversationId: item?.conversationId || '',
         });
       }
@@ -741,7 +745,12 @@ export async function createLivePaneServer(options = {}) {
         const st = pipManager.getStatus();
         const liveAgentRuns = Array.isArray(st.activeRuns)
           ? st.activeRuns.filter(
-              (r) => r && !r.ended && !r.dismissed && !String(r.runKey || '').startsWith('manual:'),
+              (r) =>
+                r &&
+                !r.ended &&
+                !r.dismissed &&
+                !String(r.runKey || '').startsWith('manual:') &&
+                !String(r.runKey || '').startsWith('coop:'),
             )
           : [];
         if (liveAgentRuns.length === 0) {
@@ -1445,9 +1454,11 @@ export async function createLivePaneServer(options = {}) {
             disableTools: current.disableTools,
             env,
           });
-          const enabledCount = isPackedProfile(policy.profile)
+          const packedProfile = isPackedProfile(policy.profile);
+          const enabledCount = packedProfile
             ? PACKED_TOOL_UNIVERSE.filter((name) => policy.isAllowed(name)).length
             : catalog.filter((t) => policy.isAllowed(t.name)).length;
+          const totalCount = packedProfile ? PACKED_TOOL_UNIVERSE.length : catalog.length;
           const teleOut = String(telemetryRes?.stdout || '').toLowerCase();
           const telemetryEnabled = telemetryRes
             ? /\benabled\b/.test(teleOut) && !/\bdisabled\b/.test(teleOut)
@@ -1472,7 +1483,7 @@ export async function createLivePaneServer(options = {}) {
             policySummary: {
               profile: policy.profile,
               enabledCount,
-              totalCount: catalog.length,
+              totalCount,
             },
           });
           return;

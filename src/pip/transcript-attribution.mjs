@@ -169,20 +169,53 @@ function extractMcpToolCalls(entry) {
   return calls;
 }
 
-function extractArgIdentifiers(toolArgs, toolName = '') {
-  const session = typeof toolArgs?.session === 'string' ? toolArgs.session.trim() : '';
-  let pid = Number(toolArgs?.pid);
-  let windowId = Number(toolArgs?.window_id ?? toolArgs?.windowId);
+function parsePositiveInt(val) {
+  if (val === null || val === undefined || val === '' || typeof val === 'boolean') return null;
+  const num = Number(val);
+  return Number.isInteger(num) && num > 0 ? num : null;
+}
+
+export function extractArgIdentifiers(toolArgs, toolName = '') {
+  const nestedPackedArgs =
+    toolName === 'browser' || toolName === 'recording' ? unwrapJsonObject(toolArgs?.arguments) : null;
+
+  let session = typeof toolArgs?.session === 'string' ? toolArgs.session.trim() : '';
+  if (!session && typeof nestedPackedArgs?.session === 'string') {
+    session = nestedPackedArgs.session.trim();
+  }
+
+  let pid =
+    toolName === 'apps'
+      ? parsePositiveInt(toolArgs?.select) ?? parsePositiveInt(toolArgs?.pid)
+      : parsePositiveInt(toolArgs?.pid);
+  if (!pid && nestedPackedArgs) {
+    pid = parsePositiveInt(nestedPackedArgs.pid);
+  }
+
+  let windowId =
+    toolName === 'computer'
+      ? parsePositiveInt(toolArgs?.window) ?? parsePositiveInt(toolArgs?.window_id ?? toolArgs?.windowId)
+      : parsePositiveInt(toolArgs?.window_id ?? toolArgs?.windowId);
+  if (!windowId && nestedPackedArgs) {
+    windowId = parsePositiveInt(nestedPackedArgs.window_id ?? nestedPackedArgs.windowId);
+  }
+
   let app = String(
     toolArgs?.bundle_id ||
       toolArgs?.app ||
       toolArgs?.app_name ||
-      (toolName === 'launch_app' ? toolArgs?.name : '') ||
+      (toolName === 'launch_app' && typeof toolArgs?.name === 'string' ? toolArgs.name : '') ||
+      (toolName === 'apps' && typeof toolArgs?.launch === 'string' ? toolArgs.launch : '') ||
       '',
   ).trim();
-
-  pid = Number.isInteger(pid) && pid > 0 ? pid : null;
-  windowId = Number.isInteger(windowId) && windowId > 0 ? windowId : null;
+  if (!app && nestedPackedArgs) {
+    app = String(
+      nestedPackedArgs.bundle_id ||
+        nestedPackedArgs.app ||
+        nestedPackedArgs.app_name ||
+        '',
+    ).trim();
+  }
 
   // For batched `run_steps`, inspect nested observe/step targets if top-level omitted them.
   if ((!pid || !windowId || !app) && Array.isArray(toolArgs?.steps)) {
@@ -201,19 +234,19 @@ function extractArgIdentifiers(toolArgs, toolName = '') {
       }
       if (!src || typeof src !== 'object') continue;
       if (!pid) {
-        const p = Number(src.pid);
-        if (Number.isInteger(p) && p > 0) pid = p;
+        const p = parsePositiveInt(src.pid);
+        if (p) pid = p;
       }
       if (!windowId) {
-        const w = Number(src.window_id ?? src.windowId);
-        if (Number.isInteger(w) && w > 0) windowId = w;
+        const w = parsePositiveInt(src.window_id ?? src.windowId);
+        if (w) windowId = w;
       }
       if (!app) {
         const a = String(
           src.bundle_id ||
             src.app ||
             src.app_name ||
-            (stepTool === 'launch_app' ? src.name : '') ||
+            (stepTool === 'launch_app' && typeof src.name === 'string' ? src.name : '') ||
             '',
         ).trim();
         if (a) app = a;
@@ -222,12 +255,12 @@ function extractArgIdentifiers(toolArgs, toolName = '') {
   }
   if ((!pid || !windowId) && toolArgs?.observe && typeof toolArgs.observe === 'object') {
     if (!pid) {
-      const p = Number(toolArgs.observe.pid);
-      if (Number.isInteger(p) && p > 0) pid = p;
+      const p = parsePositiveInt(toolArgs.observe.pid);
+      if (p) pid = p;
     }
     if (!windowId) {
-      const w = Number(toolArgs.observe.window_id ?? toolArgs.observe.windowId);
-      if (Number.isInteger(w) && w > 0) windowId = w;
+      const w = parsePositiveInt(toolArgs.observe.window_id ?? toolArgs.observe.windowId);
+      if (w) windowId = w;
     }
   }
 
@@ -263,14 +296,19 @@ function scoreToolCallMatch(call, query, ageMs) {
   if (query.app && arg.app && !appsCompatible(query.app, arg.app)) return -1;
 
   let score = 0;
+  const matchedSession = Boolean(query.session && arg.session && query.session === arg.session);
+  // In packed mode (`apps` -> `computer` / `recording`), `apps` selects/launches the target while
+  // follow-up `computer({})` calls inherit pid/app without repeating them in their own arguments.
+  const isPackedTargetSeed =
+    !sameTool && call.toolName === 'apps' && (query.tool === 'computer' || query.tool === 'recording');
 
   // Exact session match is the strongest signal and works even if the newest step hasn't flushed yet
   // (earlier steps from the same session are already on disk in that conversation's transcript).
-  if (query.session && arg.session && query.session === arg.session) {
+  if (matchedSession) {
     if (ageMs > SESSION_MATCH_WINDOW_MS) return -1;
     score += sameTool ? 1200 : 900;
-  } else if (!sameTool) {
-    // Without an exact session match, require the exact tool name.
+  } else if (!sameTool && !isPackedTargetSeed) {
+    // Without an exact session match (or packed apps -> computer/recording seed), require the exact tool name.
     return -1;
   }
 
@@ -294,6 +332,11 @@ function scoreToolCallMatch(call, query, ageMs) {
       return 50;
     }
     return -1;
+  }
+
+  // Exact tool matches outrank cross-tool packed `apps` seed matches on the same target.
+  if (isPackedTargetSeed && !matchedSession) {
+    score = Math.max(1, score - 25);
   }
 
   return score;
