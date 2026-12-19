@@ -1968,6 +1968,10 @@ button:focus-visible,
   pointer-events: none;
 }
 
+body:has(#lightbox:not(.hidden)) .toast {
+  bottom: 88px;
+}
+
 .toast.has-action {
   display: inline-flex;
   align-items: center;
@@ -2227,7 +2231,7 @@ button:focus-visible,
 .takeover-badge {
   position: absolute;
   left: 12px;
-  top: 10px;
+  bottom: 12px;
   z-index: 2;
   padding: 4px 10px;
   border-radius: 999px;
@@ -2356,11 +2360,26 @@ button:focus-visible,
 }
 
 .guided-step-capsule.over-lightbox {
+  z-index: 70;
   background: rgba(11, 20, 34, 0.96);
 }
 
 .watchdog-capsule.over-lightbox {
   background: rgba(28, 20, 10, 0.96);
+}
+
+body:has(.guardrail-capsule.over-lightbox:not(.hidden)) .guided-step-capsule.over-lightbox {
+  top: 96px;
+}
+
+body:has(.guardrail-capsule.over-lightbox:not(.hidden)) .watchdog-capsule.over-lightbox,
+body:has(.guided-step-capsule.over-lightbox:not(.hidden)) .watchdog-capsule.over-lightbox {
+  top: 96px;
+}
+
+body:has(.guardrail-capsule.over-lightbox:not(.hidden)):has(.guided-step-capsule.over-lightbox:not(.hidden))
+  .watchdog-capsule.over-lightbox {
+  top: 140px;
 }
 
 .gs-icon,

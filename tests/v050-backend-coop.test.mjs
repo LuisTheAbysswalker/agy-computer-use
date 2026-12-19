@@ -216,12 +216,12 @@ test('1. v0.5.0 profiles (35/47/18/65), Watchdog settings bounds, version lockst
   assert.equal(WAIT_FOR_USER_STEP_TOOL.name, 'wait_for_user_step');
   assert.equal(ANNOTATE_SCREEN_TOOL.name, 'annotate_screen');
 
-  // Backend/manifest version lockstep = 0.5.0
+  // Backend/manifest version lockstep matches package.json
   const pkg = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8'));
   const manifest = JSON.parse(readFileSync(join(REPO_ROOT, 'plugin.json'), 'utf8'));
-  assert.equal(pkg.version, '0.5.0');
-  assert.equal(manifest.version, '0.5.0');
-  assert.equal(PLUGIN_VERSION, '0.5.0');
+  assert.match(pkg.version, /^0\.5\.\d+$/);
+  assert.equal(manifest.version, pkg.version);
+  assert.equal(PLUGIN_VERSION, pkg.version);
 
   const dir = makeTempDir();
   const settingsStore = createSettingsStore({ filePath: join(dir, 'settings.json') });

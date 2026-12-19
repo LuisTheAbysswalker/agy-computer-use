@@ -780,11 +780,14 @@ test('v0.5.0 UI invariants: zero ESM, 0.5.0 lockstep, 4-tab settings, viewer.htm
     assert.doesNotMatch(src, /\/Users\/lu|Powertools/, `${file} must not leak personal paths`);
   }
 
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  const ver = pkg.version;
+  const escapedVer = ver.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const settingsHtml = readUi('settings.html');
   const settingsJs = readUi('settings.js');
-  assert.match(settingsHtml, /id="nav-version"[^>]*>v0\.5\.0</, 'settings.html nav-version must be v0.5.0');
-  assert.match(settingsHtml, /id="about-version"[^>]*>v0\.5\.0</, 'settings.html about-version must be v0.5.0');
-  assert.equal((settingsJs.match(/'0\.5\.0'/g) || []).length, 2, 'settings.js must lockstep 0.5.0 in both fallback places');
+  assert.match(settingsHtml, new RegExp(`id="nav-version"[^>]*>v${escapedVer}<`), `settings.html nav-version must be v${ver}`);
+  assert.match(settingsHtml, new RegExp(`id="about-version"[^>]*>v${escapedVer}<`), `settings.html about-version must be v${ver}`);
+  assert.equal((settingsJs.match(new RegExp(`'${escapedVer}'`, 'g')) || []).length, 2, `settings.js must lockstep ${ver} in both fallback places`);
   assert.doesNotMatch(settingsHtml, /0\.4\.1/, 'settings.html must not contain stale 0.4.1');
   assert.doesNotMatch(settingsJs, /0\.4\.1/, 'settings.js must not contain stale 0.4.1');
 

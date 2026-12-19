@@ -168,7 +168,7 @@ export function buildHostClientScript({
     rev: HOST_SCRIPT_REV,
     port: Number(port),
     token: String(token || ''),
-    version: String(version || '0.5.0'),
+    version: String(version || '0.5.1'),
     pluginId: String(pluginId),
     sidecarId: String(sidecarId),
     displayName: String(displayName),

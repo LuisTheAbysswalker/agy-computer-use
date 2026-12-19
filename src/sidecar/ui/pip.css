@@ -1230,7 +1230,17 @@ html:not(.native-host) .pip-gr-btn.pip-gr-deny:hover:not(:disabled),
 }
 
 .pip-shell:not(.expanded) .pip-handback-bar {
+  align-self: center;
+  width: auto;
   justify-content: center;
+  padding: 2px;
+  border-radius: 999px;
+}
+
+.pip-shell:not(.expanded) .pip-handback-btn {
+  border-radius: 999px;
+  border-color: transparent;
+  padding: 0 10px;
 }
 
 .pip-paused-btn {
