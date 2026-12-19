@@ -207,7 +207,12 @@ export async function createLivePaneServer(options = {}) {
     }
   }
 
-  async function resolveWindowCoordinateSpace({ pid = null, windowId = null, force = false } = {}) {
+  async function resolveWindowCoordinateSpace({
+    pid = null,
+    windowId = null,
+    force = false,
+    groundInput = false,
+  } = {}) {
     const numPid = Number(pid);
     const numWid = Number(windowId);
     const hasPid = Number.isInteger(numPid) && numPid > 0;
@@ -256,51 +261,55 @@ export async function createLivePaneServer(options = {}) {
         cached.windowBounds.y === windowBounds.y &&
         cached.windowBounds.width === windowBounds.width &&
         cached.windowBounds.height === windowBounds.height);
-    if (cached && now - cached.ts < WINDOW_COORD_SPACE_TTL_MS && boundsStillMatch) {
+    if (
+      cached &&
+      now - cached.ts < WINDOW_COORD_SPACE_TTL_MS &&
+      boundsStillMatch &&
+      (!groundInput || cached.grounded === true)
+    ) {
       return {
         win,
         windowBounds: windowBounds || cached.windowBounds,
         screenshotSize: cached.screenshotSize,
         displayId: displayId ?? cached.displayId,
+        grounded: Boolean(cached.grounded),
       };
     }
 
     let screenshotSize = null;
+    let grounded = false;
     if (bridge && typeof bridge.callTool === 'function') {
       try {
+        const baseArgs = {
+          pid: resolvedPid,
+          window_id: resolvedWid,
+          include_screenshot: true,
+          include_accessibility_tree: false,
+          display_only: !groundInput,
+        };
+        if (groundInput) {
+          baseArgs.session = SESSION_LABEL;
+        }
         let stateRes;
         try {
           stateRes = await bridge.callTool(
             'get_window_state',
             {
-              pid: resolvedPid,
-              window_id: resolvedWid,
-              include_screenshot: true,
-              include_accessibility_tree: false,
-              display_only: true,
+              ...baseArgs,
               screenshot_format: 'jpeg',
               screenshot_quality: 50,
             },
             { timeoutMs: 2_500 },
           );
         } catch {
-          stateRes = await bridge.callTool(
-            'get_window_state',
-            {
-              pid: resolvedPid,
-              window_id: resolvedWid,
-              include_screenshot: true,
-              include_accessibility_tree: false,
-              display_only: true,
-            },
-            { timeoutMs: 2_500 },
-          );
+          stateRes = await bridge.callTool('get_window_state', baseArgs, { timeoutMs: 2_500 });
         }
         const sc = extractStructuredContent(stateRes) || {};
         const sw = Number(sc.screenshot_width);
         const sh = Number(sc.screenshot_height);
         if (Number.isFinite(sw) && sw > 0 && Number.isFinite(sh) && sh > 0) {
           screenshotSize = { width: Math.round(sw), height: Math.round(sh) };
+          if (groundInput) grounded = true;
         }
         const wb = sc.window_bounds;
         if (
@@ -341,11 +350,12 @@ export async function createLivePaneServer(options = {}) {
         windowBounds,
         screenshotSize,
         displayId,
+        grounded,
         ts: Date.now(),
       });
     }
 
-    return { win, windowBounds, screenshotSize, displayId };
+    return { win, windowBounds, screenshotSize, displayId, grounded };
   }
 
   async function resolveWindowElements({ pid, windowId, force = false, throwOnError = false } = {}) {

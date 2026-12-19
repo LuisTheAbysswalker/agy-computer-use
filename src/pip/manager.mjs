@@ -2803,8 +2803,18 @@ export function createPipManager({
     if (typeof mainDisplayActionActive === 'boolean') {
       coopConfigState.mainDisplayActionActive = mainDisplayActionActive;
     }
-    if (destroyed || platform !== 'darwin' || !proc || proc.killed || proc.exitCode !== null) {
+    if (destroyed || platform !== 'darwin') {
       return false;
+    }
+    if (!proc || proc.killed || proc.exitCode !== null) {
+      if (
+        mainDisplayActionActive === true &&
+        (coopConfigState.doubleEscPause || coopConfigState.humanOverrideOnMouseMove)
+      ) {
+        if (!ensureHelperProcess()) return false;
+      } else {
+        return false;
+      }
     }
     return sendHelper({
       cmd: 'coopConfig',

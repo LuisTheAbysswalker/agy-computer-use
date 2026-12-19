@@ -1109,13 +1109,21 @@ export function createControlRouteHandler({
         (body.x !== undefined && body.x !== null && body.x !== '') ||
         (body.y !== undefined && body.y !== null && body.y !== '');
 
-      const resolveTakeoverPoint = async () => {
+      const isScreenshotContextMissingError = (err) => {
+        if (!err || typeof err !== 'object') return false;
+        const code = String(err.code || err.details?.code || err.details?.refusal?.code || '').toLowerCase();
+        if (code === 'screenshot_context_missing') return true;
+        const msg = String(err.message || err.details?.message || err.details?.refusal?.message || '');
+        return /screenshot_context_missing/i.test(msg);
+      };
+
+      const resolveTakeoverPoint = async ({ force = false } = {}) => {
         if (hasNorm) {
           const nx = parseNormalizedUnitCoord(body.nx, 'nx');
           const ny = parseNormalizedUnitCoord(body.ny, 'ny');
           const space =
             typeof resolveWindowCoordinateSpace === 'function'
-              ? await resolveWindowCoordinateSpace({ pid, windowId })
+              ? await resolveWindowCoordinateSpace({ pid, windowId, force, groundInput: true })
               : null;
           const sw = Number(space?.screenshotSize?.width || 0);
           const sh = Number(space?.screenshotSize?.height || 0);
@@ -1129,6 +1137,9 @@ export function createControlRouteHandler({
             x: Math.max(0, Math.min(sw, Math.round(nx * sw))),
             y: Math.max(0, Math.min(sh, Math.round(ny * sh))),
           };
+        }
+        if (force && typeof resolveWindowCoordinateSpace === 'function') {
+          await resolveWindowCoordinateSpace({ pid, windowId, force: true, groundInput: true });
         }
         return {
           x: parseTakeoverCoord(body.x, 'x'),
@@ -1225,7 +1236,19 @@ export function createControlRouteHandler({
         }
       }
 
-      const toolRes = await bridge.callTool(toolName, toolArgs);
+      let toolRes;
+      try {
+        toolRes = await bridge.callTool(toolName, toolArgs);
+      } catch (err) {
+        if ((hasNorm || hasRawXY) && isScreenshotContextMissingError(err)) {
+          const pt = await resolveTakeoverPoint({ force: true });
+          toolArgs.x = pt.x;
+          toolArgs.y = pt.y;
+          toolRes = await bridge.callTool(toolName, toolArgs);
+        } else {
+          throw err;
+        }
+      }
       capture.clearCache();
       sendJson(res, 200, {
         ok: true,

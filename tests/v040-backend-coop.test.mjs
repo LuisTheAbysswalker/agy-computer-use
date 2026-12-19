@@ -1164,17 +1164,48 @@ test('8. [Major-2] Unified screenshot-pixel vs window-point resolver maps Takeov
   });
 
   try {
-    // 8a. Takeover with normalized nx/ny -> maps to cua-driver screenshot pixels (1366x793), NOT window points (1728x1003)!
+    // 8a. Takeover with normalized nx/ny -> grounds session with display_only=false + maps to cua-driver screenshot pixels (1366x793), NOT window points (1728x1003)!
     const midRes = await fetch(`${srv.origin}/api/takeover/input`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Sidecar-Token': 'adm-8' },
       body: JSON.stringify({ pid: 53587, windowId: 126703, action: 'click', nx: 0.5, ny: 0.5 }),
     }).then((r) => r.json());
     assert.equal(midRes.ok, true);
+    const groundCall = deps.bridgeCalls.find((c) => c.name === 'get_window_state');
+    assert.ok(groundCall, 'Takeover must resolve screenshot dimensions via get_window_state');
+    assert.equal(groundCall.args.display_only, false, 'Takeover grounding MUST use display_only: false so cua-driver accepts pixel input on this session');
+    assert.equal(groundCall.args.session, 'agy-cu-monitor');
     const clickCall = deps.bridgeCalls.at(-1);
     assert.equal(clickCall.name, 'click');
     assert.equal(clickCall.args.x, 683);
     assert.equal(clickCall.args.y, 397);
+
+    // 8a-2. If cua-driver returns screenshot_context_missing (e.g. another session took a snapshot), Takeover re-grounds once and retries transparently!
+    const origCallTool = deps.bridge.callTool;
+    let failOnce = true;
+    let regroundCalls = 0;
+    deps.bridge.callTool = async (name, args, opts) => {
+      if (name === 'get_window_state' && args?.display_only === false) {
+        regroundCalls += 1;
+      }
+      if (name === 'click' && failOnce) {
+        failOnce = false;
+        const err = new Error('The current screenshot belongs to another session');
+        err.code = 'screenshot_context_missing';
+        throw err;
+      }
+      return origCallTool(name, args, opts);
+    };
+    const retryRes = await fetch(`${srv.origin}/api/takeover/input`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Sidecar-Token': 'adm-8' },
+      body: JSON.stringify({ pid: 53587, windowId: 126703, action: 'click', nx: 0.25, ny: 0.25 }),
+    }).then((r) => r.json());
+    deps.bridge.callTool = origCallTool;
+    assert.equal(retryRes.ok, true, 'Takeover must recover automatically on screenshot_context_missing');
+    assert.equal(regroundCalls, 1, 'Takeover must re-ground exactly once on screenshot_context_missing');
+    assert.equal(deps.bridgeCalls.at(-1).args.x, 342);
+    assert.equal(deps.bridgeCalls.at(-1).args.y, 198);
 
     // Right edge nx=1.0, ny=1.0 stays cleanly inside 1366x793 screenshot image
     await fetch(`${srv.origin}/api/takeover/input`, {
