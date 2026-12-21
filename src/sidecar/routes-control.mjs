@@ -14,6 +14,7 @@ import {
 } from '../shared/constants.mjs';
 import { readJsonBody, sendJson } from './http-utils.mjs';
 import { clampAnnotationDurationMs, normalizeAnnotations, normalizeKeyToken } from './coop.mjs';
+import { isForegroundToolCall } from '../pip/runtime-bridge.mjs';
 
 const TAKEOVER_ACTIONS = new Set([
   'click',
@@ -951,17 +952,20 @@ export function createControlRouteHandler({
       const pid = parsePositiveInt(body.pid);
       const windowId = parsePositiveInt(body.windowId ?? body.window_id);
       let app = typeof body.app === 'string' ? body.app.trim() : '';
+      const foreground =
+        typeof body.foreground === 'boolean' ? body.foreground : isForegroundToolCall(tool, args);
       let inVirtualDisplay =
         typeof body.inVirtualDisplay === 'boolean' ? body.inVirtualDisplay : undefined;
+      let matchedWin = null;
 
       if ((pid || windowId) && (!app || inVirtualDisplay === undefined)) {
-        const win =
+        matchedWin =
           typeof findWindowByTarget === 'function'
             ? await findWindowByTarget({ pid, windowId, force: false })
             : null;
-        if (win) {
-          if (!app && win.appName) app = String(win.appName);
-          if (inVirtualDisplay === undefined) inVirtualDisplay = Boolean(win.inVirtualDisplay);
+        if (matchedWin) {
+          if (!app && matchedWin.appName) app = String(matchedWin.appName);
+          if (inVirtualDisplay === undefined) inVirtualDisplay = Boolean(matchedWin.inVirtualDisplay);
         }
       }
 
@@ -972,6 +976,7 @@ export function createControlRouteHandler({
       res.once('close', onDisconnect);
       req.socket?.once('close', onDisconnect);
       try {
+        const targetDisplayKnown = Boolean(matchedWin) || (typeof body.inVirtualDisplay === 'boolean' && Boolean(pid || windowId));
         const resolvedInVirtual = Boolean(inVirtualDisplay);
         const result = await coop.preflight({
           tool,
@@ -979,6 +984,8 @@ export function createControlRouteHandler({
           pid,
           windowId,
           app,
+          foreground,
+          targetDisplayKnown,
           inVirtualDisplay: resolvedInVirtual,
           conversationId:
             typeof body.conversationId === 'string'
@@ -989,7 +996,7 @@ export function createControlRouteHandler({
           session: typeof body.session === 'string' ? body.session : '',
           signal: ac.signal,
         });
-        sendJson(res, 200, { ok: true, inVirtualDisplay: resolvedInVirtual, app, ...result });
+        sendJson(res, 200, { ok: true, inVirtualDisplay: resolvedInVirtual, foreground, app, ...result });
       } finally {
         res.off?.('close', onDisconnect);
         req.socket?.off?.('close', onDisconnect);

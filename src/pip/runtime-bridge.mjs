@@ -292,15 +292,20 @@ export function sanitizeStepSpec(toolName, args = {}, optionsOrDepth = {}) {
   return { tool: cleanTool, args: cleanArgs };
 }
 
-export function isForegroundToolCall(toolName, args = {}) {
+export function isForegroundToolCall(toolName, args = {}, depth = 0) {
   if (toolName === 'bring_to_front') return true;
   if (args && typeof args === 'object') {
-    if (args.delivery_mode === 'foreground') return true;
-    if (toolName === 'run_steps' && Array.isArray(args.steps)) {
+    if (args.delivery_mode === 'foreground' || args.foreground === true) return true;
+    if (toolName === 'browser' && args.arguments && typeof args.arguments === 'object') {
+      if (args.arguments.delivery_mode === 'foreground' || args.arguments.foreground === true) {
+        return true;
+      }
+    }
+    if (toolName === 'run_steps' && depth < 2 && Array.isArray(args.steps)) {
       for (const step of args.steps) {
         const parsed = parseRunStepItem(step);
         if (!parsed) continue;
-        if (parsed.tool === 'bring_to_front' || parsed.args?.delivery_mode === 'foreground') {
+        if (isForegroundToolCall(parsed.tool, parsed.args, depth + 1)) {
           return true;
         }
       }

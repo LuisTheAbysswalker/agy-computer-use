@@ -888,7 +888,7 @@ test('v0.6.1 UI static invariants: JS syntax valid, zero ESM, zero redundant ter
   const pluginJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'plugin.json'), 'utf8'));
   const pkgJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   assert.equal(pluginJson.version, pkgJson.version, 'plugin.json and package.json versions must stay in lockstep');
-  assert.equal(pluginJson.version, '0.6.1', 'v0.6.1 release version lockstep');
+  assert.match(pluginJson.version, /^\d+\.\d+\.\d+$/, 'valid semver version');
   assert.match(pluginJson.description, /-34\.4% to -95\.8%/);
   assert.doesNotMatch(pluginJson.description, /-38%|-96%/);
 

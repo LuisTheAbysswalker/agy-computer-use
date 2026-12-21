@@ -56,12 +56,12 @@ test('v0.4.0 Swift contract: AnnotationOverlayController click-through panel, li
   assert.ok(SWIFT_SRC.includes('clear(reason: "cmd")'));
 });
 
-test('v0.4.0 Swift contract: GlobalCoopMonitor double-Esc <=400ms, main-display mouse override >=18pt with 180ms cursor suppression, graceful degradation', () => {
+test('v0.4.0 Swift contract: GlobalCoopMonitor double-Esc <=400ms, foreground mouse override >=48pt with HID PID filter & PiP exclusion, graceful degradation', () => {
   assert.ok(SWIFT_SRC.includes('final class GlobalCoopMonitor'));
   assert.ok(SWIFT_SRC.includes('static let escKeyCode: UInt16 = 53'));
   assert.ok(SWIFT_SRC.includes('static let doubleEscWindowSec: TimeInterval = 0.400'));
-  assert.ok(SWIFT_SRC.includes('static let syntheticCursorSuppressionSec: TimeInterval = 0.180'));
-  assert.ok(SWIFT_SRC.includes('static let humanOverrideThresholdPt: CGFloat = 18.0'));
+  assert.ok(SWIFT_SRC.includes('static let syntheticCursorSuppressionSec: TimeInterval = 0.500'));
+  assert.ok(SWIFT_SRC.includes('static let humanOverrideThresholdPt: CGFloat = 48.0'));
 
   // Guard key repeats and modifier combos on Esc
   assert.ok(SWIFT_SRC.includes('guard !event.isARepeat else { return }'));
@@ -73,6 +73,12 @@ test('v0.4.0 Swift contract: GlobalCoopMonitor double-Esc <=400ms, main-display 
   assert.ok(SWIFT_SRC.includes('NSEvent.addGlobalMonitorForEvents(matching: .keyDown)'));
   assert.ok(!SWIFT_SRC.includes('addLocalMonitorForEvents(matching: .keyDown)'),
     'must not count local PiP Esc presses (menu/takeover dismissal) toward global doubleEscPause');
+  assert.ok(!SWIFT_SRC.includes('localMouseMonitor'),
+    'must not install localMouseMonitor (hovering PiP must never trigger humanMouseOverride)');
+  assert.ok(SWIFT_SRC.includes('eventSourceUnixProcessID'),
+    'must filter software-synthesized CGEventPost mouse events by non-zero Unix PID');
+  assert.ok(SWIFT_SRC.includes('shouldIgnoreMouseLocation'),
+    'must exclude mouse movement over Floating PiP frame');
   assert.ok(SWIFT_SRC.includes('"event": "globalMonitorStatus"'));
   assert.ok(SWIFT_SRC.includes('"available": available'));
 

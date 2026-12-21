@@ -899,11 +899,25 @@ test('6. Swift stdout coop events (doubleEscPause, humanMouseOverride, annotatio
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(srv.coop.getState().paused, false, 'Virtual display action must NEVER pause on physical mouse move');
 
-    // Main display action activates mainDisplayActionActive -> humanMouseOverride pauses!
-    const mPre = await fetch(`${srv.origin}/api/agent/preflight`, {
+    // Default BACKGROUND main-display click (cua-driver does NOT move real physical mouse!) MUST NOT arm mouse override
+    const bgMainPre = await fetch(`${srv.origin}/api/agent/preflight`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Sidecar-Token': 'adm-6' },
       body: JSON.stringify({ tool: 'click', pid: 20, windowId: 21, args: { x: 10, y: 10 } }),
+    }).then((r) => r.json());
+    assert.equal(bgMainPre.allow, true);
+    assert.equal(srv.coop.getState().mainDisplayActionActive, false);
+
+    // Explicit FOREGROUND main-display action activates mainDisplayActionActive -> humanMouseOverride pauses!
+    const mPre = await fetch(`${srv.origin}/api/agent/preflight`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Sidecar-Token': 'adm-6' },
+      body: JSON.stringify({
+        tool: 'click',
+        pid: 20,
+        windowId: 21,
+        args: { x: 10, y: 10, delivery_mode: 'foreground' },
+      }),
     }).then((r) => r.json());
     assert.equal(mPre.allow, true);
     assert.equal(srv.coop.getState().mainDisplayActionActive, true);

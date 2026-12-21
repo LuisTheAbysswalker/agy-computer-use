@@ -2287,8 +2287,8 @@ final class AnnotationOverlayController {
 final class GlobalCoopMonitor {
     static let escKeyCode: UInt16 = 53
     static let doubleEscWindowSec: TimeInterval = 0.400
-    static let syntheticCursorSuppressionSec: TimeInterval = 0.180
-    static let humanOverrideThresholdPt: CGFloat = 18.0
+    static let syntheticCursorSuppressionSec: TimeInterval = 0.500
+    static let humanOverrideThresholdPt: CGFloat = 48.0
 
     private var doubleEscPause: Bool = true
     private var humanOverrideOnMouseMove: Bool = true
@@ -2296,7 +2296,6 @@ final class GlobalCoopMonitor {
 
     private var globalKeyMonitor: Any? = nil
     private var globalMouseMonitor: Any? = nil
-    private var localMouseMonitor: Any? = nil
 
     private var lastEscUptime: TimeInterval? = nil
     private var lastSyntheticCursorUptime: TimeInterval = 0
@@ -2307,6 +2306,7 @@ final class GlobalCoopMonitor {
     var onHumanMouseOverride: ((Double, Int64) -> Void)?
     var onClearAnnotationsForEsc: (() -> Void)?
     var onStatusChange: ((Bool) -> Void)?
+    var shouldIgnoreMouseLocation: ((NSPoint) -> Bool)?
 
     private static func nowEpochMs() -> Int64 {
         Int64((Date().timeIntervalSince1970 * 1000.0).rounded())
@@ -2399,14 +2399,10 @@ final class GlobalCoopMonitor {
         if shouldMonitor {
             let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
             if globalMouseMonitor == nil {
-                globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] _ in
-                    self?.handleMouseMovedEvent()
-                }
-            }
-            if localMouseMonitor == nil {
-                localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
-                    self?.handleMouseMovedEvent()
-                    return event
+                // Only monitor global mouse events; never attach a local mouse monitor so moving or hovering
+                // inside our own Floating PiP panel never falsely pauses the Agent.
+                globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
+                    self?.handleMouseMovedEvent(event)
                 }
             }
         } else {
@@ -2418,10 +2414,6 @@ final class GlobalCoopMonitor {
         if let mon = globalMouseMonitor {
             NSEvent.removeMonitor(mon)
             globalMouseMonitor = nil
-        }
-        if let mon = localMouseMonitor {
-            NSEvent.removeMonitor(mon)
-            localMouseMonitor = nil
         }
     }
 
@@ -2449,10 +2441,21 @@ final class GlobalCoopMonitor {
         }
     }
 
-    private func handleMouseMovedEvent() {
+    private func handleMouseMovedEvent(_ event: NSEvent) {
         guard humanOverrideOnMouseMove && mainDisplayActionActive else { return }
         let now = ProcessInfo.processInfo.systemUptime
         let currentLoc = NSEvent.mouseLocation
+        // Filter software-synthesized CGEventPost pointer moves (e.g., cua-driver foreground actions)
+        // which carry a non-zero source Unix PID, unlike real hardware HID events (PID 0).
+        if let cg = event.cgEvent, cg.getIntegerValueField(.eventSourceUnixProcessID) != 0 {
+            lastSyntheticCursorUptime = now
+            baselineMouseLocation = currentLoc
+            return
+        }
+        if shouldIgnoreMouseLocation?(currentLoc) == true {
+            baselineMouseLocation = currentLoc
+            return
+        }
         if lastSyntheticCursorUptime > 0 && (now - lastSyntheticCursorUptime) < Self.syntheticCursorSuppressionSec {
             baselineMouseLocation = currentLoc
             return
@@ -3004,6 +3007,10 @@ final class PipController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
                 "event": "globalMonitorStatus",
                 "available": available,
             ])
+        }
+        monitor.shouldIgnoreMouseLocation = { [weak self] loc in
+            guard let self = self, let panel = self.panel, panel.isVisible else { return false }
+            return panel.frame.insetBy(dx: -8, dy: -8).contains(loc)
         }
         coopMonitor = monitor
     }

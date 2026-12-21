@@ -2,7 +2,7 @@
 
 import { randomBytes } from 'node:crypto';
 import { CuaError } from '../cua/bridge.mjs';
-import { parseRunStepItem } from '../pip/runtime-bridge.mjs';
+import { isForegroundToolCall, parseRunStepItem } from '../pip/runtime-bridge.mjs';
 import { DEFAULT_SETTINGS } from '../shared/settings.mjs';
 
 export const DEFAULT_PAUSE_WAIT_TIMEOUT_MS = 120_000;
@@ -1907,6 +1907,8 @@ export function createCoopCoordinator({
     windowId = null,
     app = '',
     inVirtualDisplay = false,
+    foreground = undefined,
+    targetDisplayKnown = true,
     conversationId = '',
     session = '',
     signal = null,
@@ -2004,9 +2006,12 @@ export function createCoopCoordinator({
       }
     }
 
-    // 3. Allowed post-hooks: main-display human override window + optional single-bubble action annotation.
+    // 3. Allowed post-hooks: foreground main-display human override window + optional single-bubble action annotation.
+    // cua-driver operates in background by default without touching the physical mouse, so ONLY arm physical-mouse
+    // override when the action explicitly operates in foreground on a confirmed main-display target.
     if (isWriteOrInteractiveTool(cleanTool, args)) {
-      if (!inVirtualDisplay) {
+      const isForeground = typeof foreground === 'boolean' ? foreground : isForegroundToolCall(cleanTool, args);
+      if (isForeground && targetDisplayKnown && !inVirtualDisplay) {
         setMainDisplayActionActive(true);
       }
       if (settings.annotateOnAction === true && typeof onActionAnnotate === 'function') {

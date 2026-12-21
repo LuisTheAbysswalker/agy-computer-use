@@ -1980,6 +1980,7 @@ export function createMcpFilterProxy({
           pid: activity?.pid || null,
           windowId: activity?.windowId || null,
           app: activity?.app || '',
+          foreground: Boolean(activity?.foreground),
           conversationId: activity?.conversationId || reqConvId || metaConvId || '',
           session: activity?.session || '',
         };
