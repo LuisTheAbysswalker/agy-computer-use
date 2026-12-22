@@ -63,6 +63,7 @@ import { createControlRouteHandler } from './routes-control.mjs';
 import { createDriverRouteHandler } from './routes-driver.mjs';
 import { createUpdateCoordinator } from './update-coordinator.mjs';
 import { createCoopWatchdog } from './watchdog.mjs';
+import { createMacroStore } from './macros.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..', '..');
@@ -114,7 +115,7 @@ const PACKED_TOOLS_CATALOG = Object.freeze([
   Object.freeze({
     name: 'recording',
     bytes: 706,
-    summary: 'Unified session trajectory recording dispatcher (start_recording, stop_recording, get_recording_state, replay_trajectory).',
+    summary: 'Unified session trajectory recording dispatcher (start_recording, stop_recording, get_recording_state).',
   }),
 ]);
 
@@ -167,6 +168,7 @@ export async function createLivePaneServer(options = {}) {
     });
   const discovery = options.discovery || new DiscoveryService(bridge);
   capture = options.capture || new FrameCaptureService(bridge);
+  const macroStore = options.macroStore || createMacroStore({ dataDir: options.dataDir });
   const popoutLauncher = options.launchPopout || launchPopoutWindow;
   const pluginUpdater = options.pluginUpdater || createPluginUpdater();
   const onUpdateApplied = typeof options.onUpdateApplied === 'function' ? options.onUpdateApplied : null;
@@ -227,7 +229,10 @@ export async function createLivePaneServer(options = {}) {
 
   const windowElementsCache = new Map();
   const windowElementsInflight = new Map();
+  const windowVisualRegionsCache = new Map();
+  const windowVisualRegionsInflight = new Map();
   const WINDOW_ELEMENTS_TTL_MS = 2_500;
+  const WINDOW_VISUAL_REGIONS_TTL_MS = 5_000;
   const WINDOW_META_TTL_MS = 3_000;
   const WINDOW_COORD_SPACE_DISPLAY_TTL_MS = 45_000;
   const WINDOW_COORD_SPACE_GROUNDED_TTL_MS = 2_500;
@@ -677,6 +682,169 @@ export async function createLivePaneServer(options = {}) {
     };
   }
 
+  async function getWindowVisualRegions({ pid, windowId, force = false } = {}) {
+    const numPid = Number(pid);
+    const numWid = Number(windowId);
+    if (!Number.isInteger(numPid) || numPid <= 0 || !Number.isInteger(numWid) || numWid <= 0) {
+      throw new CuaError('INVALID_TARGET', 'pid and window_id must be positive integers');
+    }
+    if (!bridge || typeof bridge.callTool !== 'function') {
+      return {
+        ok: false,
+        available: false,
+        code: 'DISCONNECTED',
+        error: 'cua-driver bridge is unavailable',
+        pid: numPid,
+        windowId: numWid,
+        windowBounds: null,
+        regions: [],
+      };
+    }
+    const key = `${numPid}:${numWid}`;
+    const now = Date.now();
+    const cached = !force ? windowVisualRegionsCache.get(key) : null;
+    if (cached && now - cached.ts < WINDOW_VISUAL_REGIONS_TTL_MS) {
+      return cached.result;
+    }
+    if (!force && windowVisualRegionsInflight.has(key)) {
+      return windowVisualRegionsInflight.get(key);
+    }
+    const reqPromise = (async () => {
+      try {
+        const [toolRes, win] = await Promise.all([
+          bridge.callTool(
+            'parse_visual_regions',
+            { pid: numPid, window_id: numWid },
+            { timeoutMs: 8_000 },
+          ),
+          findWindowByTarget({ pid: numPid, windowId: numWid, force: false }).catch(() => null),
+        ]);
+        const sc = extractStructuredContent(toolRes) || {};
+        const rawList = Array.isArray(sc.regions)
+          ? sc.regions
+          : Array.isArray(sc.elements)
+            ? sc.elements
+            : Array.isArray(sc.boxes)
+              ? sc.boxes
+              : [];
+        const imgW = Number(sc.image_width ?? sc.screenshot_width ?? sc.width ?? win?.bounds?.width ?? 0);
+        const imgH = Number(sc.image_height ?? sc.screenshot_height ?? sc.height ?? win?.bounds?.height ?? 0);
+        const windowBounds =
+          win?.bounds && Number(win.bounds.width) > 0 && Number(win.bounds.height) > 0
+            ? {
+                x: Number(win.bounds.x || 0),
+                y: Number(win.bounds.y || 0),
+                width: Number(win.bounds.width),
+                height: Number(win.bounds.height),
+              }
+            : null;
+        const regions = [];
+        for (let i = 0; i < rawList.length; i += 1) {
+          const item = rawList[i];
+          if (!item || typeof item !== 'object') continue;
+          const b = item.bbox || item.bounds || item.frame || item.rect || item;
+          let rx;
+          let ry;
+          let rw;
+          let rh;
+          if (Array.isArray(b) && b.length >= 4) {
+            const [a, c, d, e] = b.map(Number);
+            if (![a, c, d, e].every(Number.isFinite)) continue;
+            const isNorm = a <= 1.01 && c <= 1.01 && d <= 1.01 && e <= 1.01;
+            if (isNorm) {
+              rx = a;
+              ry = c;
+              rw = d > a ? d - a : d;
+              rh = e > c ? e - c : e;
+            } else if (imgW > 0 && imgH > 0) {
+              rx = a / imgW;
+              ry = c / imgH;
+              rw = (d > a ? d - a : d) / imgW;
+              rh = (e > c ? e - c : e) / imgH;
+            } else {
+              continue;
+            }
+          } else {
+            const x = Number(b.x ?? b.left ?? b.rx);
+            const y = Number(b.y ?? b.top ?? b.ry);
+            const w = Number(b.w ?? b.width ?? b.rw ?? (Number.isFinite(Number(b.right)) ? Number(b.right) - x : NaN));
+            const h = Number(b.h ?? b.height ?? b.rh ?? (Number.isFinite(Number(b.bottom)) ? Number(b.bottom) - y : NaN));
+            if (![x, y, w, h].every(Number.isFinite) || w <= 0 || h <= 0) continue;
+            const isNorm =
+              b.rx !== undefined || (x >= 0 && x <= 1.01 && y >= 0 && y <= 1.01 && w <= 1.01 && h <= 1.01);
+            if (isNorm) {
+              rx = x;
+              ry = y;
+              rw = w;
+              rh = h;
+            } else if (imgW > 0 && imgH > 0) {
+              rx = x / imgW;
+              ry = y / imgH;
+              rw = w / imgW;
+              rh = h / imgH;
+            } else {
+              continue;
+            }
+          }
+          rx = Math.round(Math.max(0, Math.min(1, rx)) * 10000) / 10000;
+          ry = Math.round(Math.max(0, Math.min(1, ry)) * 10000) / 10000;
+          rw = Math.round(Math.max(0, Math.min(1 - rx, rw)) * 10000) / 10000;
+          rh = Math.round(Math.max(0, Math.min(1 - ry, rh)) * 10000) / 10000;
+          if (rw <= 0 || rh <= 0) continue;
+          const label = String(item.label || item.text || item.name || item.description || '').trim().slice(0, 120);
+          const role = String(item.role || item.kind || item.type || 'VisualRegion').trim().slice(0, 48);
+          const confidence = Number.isFinite(Number(item.confidence ?? item.score))
+            ? Math.round(Number(item.confidence ?? item.score) * 1000) / 1000
+            : null;
+          regions.push({
+            index: Number.isInteger(Number(item.index ?? item.id)) ? Number(item.index ?? item.id) : i,
+            id: String(item.id || `vr_${i}`),
+            role,
+            label,
+            name: label || role,
+            confidence,
+            rx,
+            ry,
+            rw,
+            rh,
+          });
+        }
+        const result = {
+          ok: true,
+          available: true,
+          schema: String(sc.schema || 'cua.visual_regions_v1'),
+          pid: numPid,
+          windowId: numWid,
+          windowBounds,
+          regions,
+        };
+        if (windowVisualRegionsCache.size >= 12) {
+          const oldest = windowVisualRegionsCache.keys().next().value;
+          if (oldest !== undefined) windowVisualRegionsCache.delete(oldest);
+        }
+        windowVisualRegionsCache.set(key, { ts: Date.now(), result });
+        return result;
+      } catch (err) {
+        return {
+          ok: false,
+          available: false,
+          code: 'PERCEPTION_UNAVAILABLE',
+          error: err?.message || 'parse_visual_regions is unavailable (install cua-perception extension)',
+          pid: numPid,
+          windowId: numWid,
+          windowBounds: null,
+          regions: [],
+        };
+      } finally {
+        if (windowVisualRegionsInflight.get(key) === reqPromise) {
+          windowVisualRegionsInflight.delete(key);
+        }
+      }
+    })();
+    windowVisualRegionsInflight.set(key, reqPromise);
+    return reqPromise;
+  }
+
   const defaultCaptureThumbnail =
     options.enableFilmstripCapture === false
       ? null
@@ -705,6 +873,7 @@ export async function createLivePaneServer(options = {}) {
           }),
           settingsStore,
           discovery,
+          bridge,
           resolveWindowElements:
             typeof options.resolveWindowElements === 'function'
               ? options.resolveWindowElements
@@ -758,6 +927,10 @@ export async function createLivePaneServer(options = {}) {
         })
       : null);
 
+  if (pipManager && typeof pipManager.grabNativeFrame === 'function' && typeof capture.setNativeFrameProvider === 'function') {
+    capture.setNativeFrameProvider((opts) => pipManager.grabNativeFrame(opts));
+  }
+
   async function surfacePipForCoopAttention(item) {
     if (!pipManager || closingPromise) return;
     try {
@@ -791,6 +964,9 @@ export async function createLivePaneServer(options = {}) {
         pipManager?.syncCoopConfig?.(cfg);
       },
       onGuardrailRequested: surfacePipForCoopAttention,
+      onGuardrailAudited: (ev) => {
+        pipManager?.recordGuardrailAudit?.(ev);
+      },
       onCoopAttention: surfacePipForCoopAttention,
       hasActiveAgentRun: () => {
         if (!pipManager) return false;
@@ -1294,6 +1470,8 @@ export async function createLivePaneServer(options = {}) {
     redactPipForViewer,
     getRecordingStatus,
     getWindowElements,
+    getWindowVisualRegions,
+    macroStore,
     clearToolsCatalogCache,
     syncConversationContextIfIdle,
   });
@@ -1309,6 +1487,7 @@ export async function createLivePaneServer(options = {}) {
     pipManager,
     coop,
     watchdog,
+    macroStore,
     popoutLauncher,
     pluginUpdater,
     updateCoordinator,
@@ -1679,6 +1858,7 @@ export async function createLivePaneServer(options = {}) {
             'X-Frame-Width': String(frame.width || 0),
             'X-Frame-Height': String(frame.height || 0),
             'X-Frame-Format': frame.format || 'jpeg',
+            'X-Frame-Source': frame.source || 'driver',
             'X-Content-Type-Options': 'nosniff',
           };
 
@@ -1843,6 +2023,7 @@ export async function createLivePaneServer(options = {}) {
     pipManager,
     coop,
     watchdog,
+    macroStore,
     eventHub,
     ownedDisplayIds,
     close,

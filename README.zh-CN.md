@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Google Antigravity 桌面操控与仿 Codex 60fps 悬浮 PiP 旗舰插件 —— 基于开源 <a href="https://github.com/trycua/cua"><code>cua-driver</code></a> 构建。</strong><br/>
-  零第三方 npm 依赖 · 60fps 原生悬浮 PiP（自动弹出 / 智能捞回 / 静息半透明 / 1080p MP4 录屏 / 虚拟光标）· 虚拟屏 &amp; X-Ray 控件拾取 · 兼容 `cua-driver 0.77.1+` 精简 MCP 代理（省 34.4%–95.8% Schema）
+  零第三方 npm 依赖 · 60fps 原生悬浮 PiP（SCStream 硬件抓帧桥接 / HEVC&H.264 录屏画廊与动作书签 / 智能捞回 / 虚拟光标）· 时间线一键回放与参数化桌面宏库 · 双模 X-Ray（AX + 视觉）· 规则化安全守卫 · 全兼容 `cua-driver 0.77.1–0.84.0+` 极速聚合 MCP（省 34.4%–96.6% Schema）
 </p>
 
 <p align="center">
@@ -79,7 +79,9 @@
 **AGY Computer Use** 在开源 `trycua/cua` 基础上将两者完整封装为一个 Antigravity 插件：
 
 ### 1. 旗舰亮点：仿 Codex 60 fps 原生悬浮 PiP 小窗（macOS 原生，默认开启）（`src/pip/`）
-- **原生非激活 `NSPanel`、60 fps GPU 硬件流与隐私隔离 1080p MP4 录屏**：使用 Swift + Cocoa + `ScreenCaptureKit` + `WKWebView` 原生构建（后台异步预编译并按哈希缓存）——无 Dock 图标（`.accessory`）、跨全屏/多桌面空间置顶（`.canJoinAllSpaces`），零拷贝 `IOSurface` GPU 直出最高 **60 fps**，放大/拖拽缩放与跨屏移入虚拟屏时自动重建流畅无闪烁，**绝不抢占当前键鼠焦点**。内置 **60 fps 隐私隔离单窗口 1080p H.264 MP4 录制**，直接输出至 `~/Movies/AGY Computer Use/`（失焦自动保活，切换窗口或退出前安全封口）。
+- **原生非激活 `NSPanel`、60 fps GPU 硬件流、Tier-0 硬件抓帧桥接与 HEVC/H.264 录屏画廊**：模块化 Swift（`src/pip/swift/*.swift`）+ `ScreenCaptureKit` + `WKWebView` 原生构建（异步预编译与 SHA-256 哈希缓存）——无 Dock 图标、跨全屏/多桌面空间置顶、零拷贝 `IOSurface` 最高 **60 fps** 与单槽背压合帧，并把 `<10ms` 硬件 JPEG 帧直供 `/api/frame`（`X-Frame-Source: scstream`），**绝不抢占键鼠焦点**。内置 **60 fps 隐私隔离 1080p H.264 / HEVC (H.265，省 ~42% 体积) 单窗口录屏**与 `.events.json` 动作书签，侧栏内置**录屏画廊**（`HTTP Range 206` 播放 + 点击书签秒跳），Windows/Linux 自动回退 `cua-driver` 跨平台录制。
+- **时间线一键回放、参数化桌面宏库、双模 X-Ray 与多会话总览（`v0.7.0`）**：时间线一键回放（全程 fail-closed 安全守卫校验）、参数化桌面宏库（`<INPUT_TEXT>` / `{{param}}`，可选 opt-in `run_macro` MCP 工具）、灯箱 X-Ray 支持 **AX 树 / `cua-perception` 视觉**双模切换与三连浮条（**复制定位 | 直接点击 | 屏幕标注**）、顶栏 **Mission Control 多会话总览**、设置页可定制**敏感窗口标题/URL 关键词与按工具强制确认开关**（时间线附 `🛡️ 已放行 / 🛡️ 已拦截` 审计徽章）、新增 **`390×844` 移动端竖屏虚拟屏预设**，以及**零依赖纯 SVG 帧延迟波形图**（P50/P95/304 省流/SCStream 命中）与 **`packed` 96.6% 省 Token 引导条**。
+- **跨平台宿主双击 Esc 与全面适配 `cua-driver 0.84.0+`**：常驻 CDP WebSocket 连接池 + `Runtime.addBinding` 毫秒推送会话上下文与跨平台宿主双击 Esc 急停；`FrameCaptureService` 在现代驱动上剥离已废弃的 `max_dimension`，无缝兼容 `cua-driver 0.82–0.84.0+` 严格 Schema 及旧版回退。
 - **智能捞回、原生 `NSMenu`、静息半透明与弹性交互**：内置**智能捞回（Smart Rescue）**（点击 `#pip-focus` 自动把虚拟屏窗口拉回主屏并聚焦）、原生 `NSMenu` 窗口切换与右键菜单、空闲态**静息半透明（`0.55`）**、**四角磁吸贴靠**与仿 Codex **内容橡皮筋弹性回弹**，同时支持一键跨应用置顶、无损 PNG 截图复制与光标中心滚轮缩放。
 - **默认 `Auto` 自适应帧率与主内容区动态锚定**：默认按引擎最高流畅度起跑（macOS GPU 60 fps），温控升温、低电量或静止画面自动平滑降档省电，画面一动立即满速回弹；默认锚定在 Antigravity 主对话区左上角（不遮挡侧栏与顶栏），随主窗移动缩放实时重新锚定并记住手动拖拽位置。
 - **多会话隔离、浏览器工具归因与跨平台兜底**：MCP 代理按保序队列成对上报 `start`/`finish` 活动，精准解析 `pid`、`window_id`、`element_token`、`desktop+browser` `target_id` 与中英文应用别名；Windows/Linux 或无 Swift 环境自动兜底展开右侧分屏控制台。

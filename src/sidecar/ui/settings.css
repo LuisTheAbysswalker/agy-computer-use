@@ -2009,10 +2009,144 @@ body {
   color: var(--s-muted);
 }
 
+/* v0.7.0 Phase 3: Packed Guide Banner, Perf Sparkline & Guardrails Tool Switches */
+.packed-guide-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 13px 16px;
+  margin-bottom: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--s-accent-border);
+  background: var(--s-accent-soft);
+}
+
+.packed-guide-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.packed-guide-copy strong {
+  font-size: 13.5px;
+  font-weight: 620;
+  color: var(--s-text);
+}
+
+.packed-guide-copy span {
+  font-size: 12.5px;
+  color: var(--s-muted);
+  line-height: 1.45;
+}
+
+.perf-sparkline-body {
+  padding: 4px 20px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.perf-stats-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.perf-stat-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--s-well-border);
+  background: var(--s-well);
+}
+
+.perf-stat-k {
+  font-size: 11.5px;
+  color: var(--s-muted);
+}
+
+.perf-stat-v {
+  font-size: 15px;
+  font-weight: 620;
+  color: var(--s-text);
+}
+
+.perf-sparkline-wrap {
+  position: relative;
+  height: 64px;
+  border-radius: 10px;
+  border: 1px solid var(--s-well-border);
+  background: var(--s-well);
+  padding: 4px 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.perf-sparkline-svg {
+  width: 100%;
+  height: 56px;
+  color: var(--s-accent);
+  display: block;
+}
+
+.perf-sparkline-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  color: var(--s-muted);
+  text-align: center;
+  padding: 0 12px;
+}
+
+.guardrails-tools-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: 100%;
+}
+
+.guardrail-tool-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--s-well-border);
+  background: var(--s-well);
+  color: var(--s-text);
+  font-size: 12.5px;
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.guardrail-tool-chip:hover {
+  border-color: var(--s-border-strong);
+}
+
+.guardrail-tool-chip input[type='checkbox'] {
+  accent-color: var(--s-accent);
+  cursor: pointer;
+}
+
 /* Responsive */
 @media (max-width: 780px) {
-  .kpi-grid {
+  .kpi-grid,
+  .perf-stats-row {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .packed-guide-banner {
+    flex-direction: column;
+    align-items: flex-start;
   }
   .cu-header-wrap {
     padding: 12px 16px 10px;

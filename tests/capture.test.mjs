@@ -87,7 +87,7 @@ test('FrameCaptureService streams JPEG with max_image_dimension, supports lossle
             data: payload.toString('base64'),
           },
         ],
-        structuredContent: { screenshot_width: args.max_dimension, screenshot_height: 900 },
+        structuredContent: { screenshot_width: args.max_image_dimension || args.max_dimension, screenshot_height: 900 },
       };
     },
   };
@@ -99,12 +99,12 @@ test('FrameCaptureService streams JPEG with max_image_dimension, supports lossle
 
   const svc = new FrameCaptureService(mockBridge, { microCacheTtlMs: 250 });
 
-  // Default live stream uses JPEG + max_image_dimension + screenshot_quality
+  // Default live stream uses JPEG + max_image_dimension + screenshot_quality (no removed legacy max_dimension)
   const f1 = await svc.capture({ pid: 10, windowId: 20, maxDimension: 1600 });
   assert.equal(seenCalls.length, 1);
   assert.equal(seenCalls[0].args.screenshot_format, 'jpeg');
   assert.equal(seenCalls[0].args.screenshot_quality, 82);
-  assert.equal(seenCalls[0].args.max_dimension, 1600);
+  assert.equal('max_dimension' in seenCalls[0].args, false, 'modernArgs must omit removed max_dimension for cua-driver 0.82+ compatibility');
   assert.equal(seenCalls[0].args.max_image_dimension, 1600);
   assert.equal(f1.format, 'jpeg');
 
@@ -160,5 +160,30 @@ test('FrameCaptureService falls back cleanly on older cua-driver schemas and rep
   const frame2 = await svc.capture({ pid: 5, windowId: 6, maxDimension: 680, format: 'jpeg' });
   assert.equal(seenCalls.length, 3);
   assert.equal('screenshot_format' in seenCalls[2], false);
+  assert.equal(seenCalls[2].max_dimension, 680);
+  assert.equal('max_image_dimension' in seenCalls[2], false);
   assert.equal(frame2.format, 'png');
+});
+
+test('FrameCaptureService succeeds on strict cua-driver 0.82+ schema that rejects legacy max_dimension', async () => {
+  const seenCalls = [];
+  const fakeJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+  const strictV084Bridge = {
+    async callTool(name, args) {
+      seenCalls.push(args);
+      if ('max_dimension' in args) {
+        throw new CuaError('INVALID_ARGUMENT', 'unknown field `max_dimension` (additionalProperties: false)');
+      }
+      return {
+        content: [{ type: 'image', mimeType: 'image/jpeg', data: fakeJpeg.toString('base64') }],
+        structuredContent: { screenshot_width: args.max_image_dimension, screenshot_height: 600 },
+      };
+    },
+  };
+  const svc = new FrameCaptureService(strictV084Bridge, { microCacheTtlMs: 0 });
+  const frame = await svc.capture({ pid: 42, windowId: 99, maxDimension: 960, format: 'jpeg', quality: 80 });
+  assert.equal(seenCalls.length, 1);
+  assert.equal(seenCalls[0].max_image_dimension, 960);
+  assert.equal('max_dimension' in seenCalls[0], false);
+  assert.equal(frame.format, 'jpeg');
 });

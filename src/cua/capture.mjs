@@ -37,6 +37,7 @@ export class FrameCaptureService {
   #bridge;
   #timeoutMs;
   #microCacheTtlMs;
+  #nativeFrameProvider = null;
   #legacyCaptureSchema = false;
   #cacheGen = 0;
   #inFlight = new Map();
@@ -44,6 +45,7 @@ export class FrameCaptureService {
   #stats = {
     totalRequests: 0,
     totalCaptures: 0,
+    nativeStreamHits: 0,
     coalescedHits: 0,
     microCacheHits: 0,
     dedup304Hits: 0,
@@ -54,11 +56,16 @@ export class FrameCaptureService {
 
   constructor(
     bridge,
-    { timeoutMs = CAPTURE_TIMEOUT_MS, microCacheTtlMs = FRAME_MICRO_CACHE_TTL_MS } = {},
+    { timeoutMs = CAPTURE_TIMEOUT_MS, microCacheTtlMs = FRAME_MICRO_CACHE_TTL_MS, nativeFrameProvider = null } = {},
   ) {
     this.#bridge = bridge;
     this.#timeoutMs = timeoutMs;
     this.#microCacheTtlMs = Math.max(0, Number(microCacheTtlMs) || 0);
+    this.#nativeFrameProvider = typeof nativeFrameProvider === 'function' ? nativeFrameProvider : null;
+  }
+
+  setNativeFrameProvider(providerFn) {
+    this.#nativeFrameProvider = typeof providerFn === 'function' ? providerFn : null;
   }
 
   clearCache() {
@@ -81,22 +88,34 @@ export class FrameCaptureService {
       samples.length > 0
         ? Math.round(samples.reduce((sum, x) => sum + x, 0) / samples.length)
         : 0;
+    let p50LatencyMs = 0;
+    let p95LatencyMs = 0;
+    if (samples.length > 0) {
+      const sorted = [...samples].sort((a, b) => a - b);
+      p50LatencyMs = Math.round(sorted[Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * 0.5))]);
+      p95LatencyMs = Math.round(sorted[Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * 0.95))]);
+    }
     return {
       totalRequests: this.#stats.totalRequests,
       totalCaptures: this.#stats.totalCaptures,
+      nativeStreamHits: this.#stats.nativeStreamHits,
       coalescedHits: this.#stats.coalescedHits,
       microCacheHits: this.#stats.microCacheHits,
       dedup304Hits: this.#stats.dedup304Hits,
       bytesSaved: this.#stats.bytesSaved,
       lastLatencyMs: Math.round(this.#stats.lastLatencyMs),
       avgLatencyMs,
+      p50LatencyMs,
+      p95LatencyMs,
+      recentLatencies: samples.map((x) => Math.round(x)),
     };
   }
 
   /**
    * Capture a window frame using `display_only: true` and `include_accessibility_tree: false`.
    * - Defaults to JPEG (3.5x-4.3x smaller payloads for smooth live streaming) and supports lossless PNG for snapshots.
-   * - Passes `max_image_dimension` alongside `max_dimension` so HD views bypass the global 1366px cap.
+   * - Sends `max_image_dimension` on modern cua-driver (0.77+/0.82+, where legacy `max_dimension` was removed),
+   *   falling back cleanly to legacy `max_dimension` only on older cua-driver builds.
    * - Coalesces concurrent requests + micro-caches fresh frames across Aux Pane and Pop-out viewers.
    * - Returns `notModified: true` when the frame SHA-1 ETag matches `ifNoneMatch`.
    */
@@ -152,6 +171,7 @@ export class FrameCaptureService {
         height: frame.height,
         mimeType: frame.mimeType,
         format: frame.format,
+        source: frame.source || 'driver',
         latencyMs: frame.latencyMs,
         capturedAt: frame.capturedAt,
       };
@@ -165,21 +185,67 @@ export class FrameCaptureService {
 
   async #performCapture(pid, windowId, maxDimension, format, quality, cacheKey, captureGen) {
     const startedAt = performance.now();
-    const baseArgs = {
+
+    // Tier-0 fast path (macOS SCStream hardware JPEG bridge): <10ms zero-cua-driver-RPC capture
+    // when the native PiP helper is actively streaming this exact windowId.
+    if (format === 'jpeg' && typeof this.#nativeFrameProvider === 'function') {
+      try {
+        const native = await this.#nativeFrameProvider({ pid, windowId, maxDimension, quality });
+        if (native && Buffer.isBuffer(native.buffer) && native.buffer.length > 0) {
+          const latencyMs = performance.now() - startedAt;
+          const digest = createHash('sha1').update(native.buffer).digest('hex').slice(0, 16);
+          const etag = `"sha1:${digest}"`;
+          this.#stats.totalCaptures += 1;
+          this.#stats.nativeStreamHits += 1;
+          this.#stats.lastLatencyMs = latencyMs;
+          this.#stats.latencySamples.push(latencyMs);
+          if (this.#stats.latencySamples.length > 24) {
+            this.#stats.latencySamples.shift();
+          }
+          const frame = {
+            buffer: native.buffer,
+            mimeType: 'image/jpeg',
+            format: 'jpeg',
+            source: 'scstream',
+            etag,
+            width: Number(native.width || 0),
+            height: Number(native.height || 0),
+            latencyMs: Math.round(latencyMs),
+            capturedAt: Date.now(),
+          };
+          if (this.#microCacheTtlMs > 0 && captureGen === this.#cacheGen) {
+            this.#cache.delete(cacheKey);
+            this.#cache.set(cacheKey, frame);
+            while (this.#cache.size > MAX_FRAME_CACHE_ENTRIES) {
+              const oldest = this.#cache.keys().next().value;
+              this.#cache.delete(oldest);
+            }
+          }
+          return frame;
+        }
+      } catch {
+        // Fall through cleanly to cua-driver get_window_state.
+      }
+    }
+
+    const commonArgs = {
       pid,
       window_id: windowId,
       include_accessibility_tree: false,
       include_screenshot: true,
       display_only: true,
+    };
+    const legacyArgs = {
+      ...commonArgs,
       max_dimension: maxDimension,
     };
 
     let res;
     if (this.#legacyCaptureSchema) {
-      res = await this.#bridge.callTool('get_window_state', baseArgs, { timeoutMs: this.#timeoutMs });
+      res = await this.#bridge.callTool('get_window_state', legacyArgs, { timeoutMs: this.#timeoutMs });
     } else {
       const modernArgs = {
-        ...baseArgs,
+        ...commonArgs,
         max_image_dimension: maxDimension,
         screenshot_format: format,
       };
@@ -194,7 +260,7 @@ export class FrameCaptureService {
         if (captureGen === this.#cacheGen) {
           this.#legacyCaptureSchema = true;
         }
-        res = await this.#bridge.callTool('get_window_state', baseArgs, { timeoutMs: this.#timeoutMs });
+        res = await this.#bridge.callTool('get_window_state', legacyArgs, { timeoutMs: this.#timeoutMs });
       }
     }
     const latencyMs = performance.now() - startedAt;
@@ -229,6 +295,7 @@ export class FrameCaptureService {
       buffer,
       mimeType,
       format: actualFormat,
+      source: 'driver',
       etag,
       width: Number(meta.screenshot_width || 0),
       height: Number(meta.screenshot_height || 0),

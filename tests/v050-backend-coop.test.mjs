@@ -219,7 +219,7 @@ test('1. v0.5.0+ profiles (36/48/18/65), Watchdog settings bounds, version locks
   // Backend/manifest version lockstep matches package.json
   const pkg = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8'));
   const manifest = JSON.parse(readFileSync(join(REPO_ROOT, 'plugin.json'), 'utf8'));
-  assert.match(pkg.version, /^0\.6\.\d+$/);
+  assert.match(pkg.version, /^\d+\.\d+\.\d+$/);
   assert.equal(manifest.version, pkg.version);
   assert.equal(PLUGIN_VERSION, pkg.version);
 

@@ -17,7 +17,7 @@
             <div class="cu-brand">
               <img class="cu-brand-logo" src="/assets/logo.svg" alt="AGY Computer Use" />
               <h1 class="cu-brand-title">Computer Use</h1>
-              <span id="nav-version" class="cu-version-text">v0.6.3</span>
+              <span id="nav-version" class="cu-version-text">v0.7.0</span>
               <button type="button" id="nav-update-pill" class="cu-update-pill hidden"></button>
             </div>
 
@@ -103,6 +103,17 @@
                 <div id="kpi-perf" class="kpi-value">--</div>
                 <div id="kpi-perf-sub" class="kpi-sub">--</div>
               </div>
+            </div>
+
+            <!-- v0.7.0 Smart Packed MCP 96.6% Token-Savings Guide Banner (shown when driver >= 0.77 & non-packed) -->
+            <div id="packed-guide-banner" class="packed-guide-banner hidden">
+              <div class="packed-guide-copy">
+                <strong data-i18n="mcp.packed.guide_title">检测到 cua-driver 0.77+：开启「极速聚合」可省 96.6% Schema Token</strong>
+                <span data-i18n="mcp.packed.guide_desc">仅向模型暴露 4 个聚合工具（apps / computer / annotate_screen / wait_for_user_step），显著降低首轮延迟并提升工具选择准确率。</span>
+              </div>
+              <button type="button" id="btn-switch-packed" class="btn-primary" data-i18n="mcp.packed.guide_btn">
+                一键切换极速聚合
+              </button>
             </div>
 
             <!-- Hero Floating PiP Card -->
@@ -456,6 +467,43 @@
             </div>
 
             <!-- About & Auto-Update Card -->
+            <div id="card-perf-sparkline" class="card">
+              <div class="card-head">
+                <div>
+                  <div class="card-title" data-i18n="perf.card.title">实时帧延迟与省流趋势</div>
+                  <div class="card-sub" data-i18n="perf.card.sub">
+                    纯本地采样，展示最近截帧耗时波形、P50/P95 分位、304 省流与 SCStream 硬件直出命中。
+                  </div>
+                </div>
+              </div>
+              <div class="perf-sparkline-body">
+                <div class="perf-stats-row">
+                  <div class="perf-stat-cell">
+                    <span class="perf-stat-k" data-i18n="perf.card.p50">P50 延迟</span>
+                    <span id="perf-p50-val" class="perf-stat-v mono">--</span>
+                  </div>
+                  <div class="perf-stat-cell">
+                    <span class="perf-stat-k" data-i18n="perf.card.p95">P95 延迟</span>
+                    <span id="perf-p95-val" class="perf-stat-v mono">--</span>
+                  </div>
+                  <div class="perf-stat-cell">
+                    <span class="perf-stat-k" data-i18n="perf.card.saved">304 省流</span>
+                    <span id="perf-saved-val" class="perf-stat-v mono">0 KB</span>
+                  </div>
+                  <div class="perf-stat-cell">
+                    <span class="perf-stat-k" data-i18n="perf.card.scstream">硬件直出命中</span>
+                    <span id="perf-scstream-val" class="perf-stat-v mono">0</span>
+                  </div>
+                </div>
+                <div id="perf-sparkline-wrap" class="perf-sparkline-wrap">
+                  <svg id="perf-sparkline-svg" class="perf-sparkline-svg" viewBox="0 0 360 56" preserveAspectRatio="none" aria-hidden="true"></svg>
+                  <div id="perf-sparkline-empty" class="perf-sparkline-empty" data-i18n="perf.card.empty">
+                    暂无截帧样本，展开实时预览后自动绘制延迟波形
+                  </div>
+                </div>
+              </div>
+            </div>
+
             <div id="card-about" class="about-section">
               <div class="card">
                 <div id="row-update-section" class="row-item about-project-row">
@@ -473,7 +521,7 @@
                           <path d="M9.5 2.5h4v4M13.5 2.5L7.5 8.5M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3" />
                         </svg>
                       </button>
-                      <span id="about-version" class="about-ver-pill">v0.6.3</span>
+                      <span id="about-version" class="about-ver-pill">v0.7.0</span>
                     </div>
                     <div id="update-detail" class="row-desc" data-i18n="ops.update.idle">
                       点击检查 GitHub 最新版本，更新完成后自动刷新 Antigravity。
@@ -735,6 +783,46 @@
                         保存列表
                       </button>
                     </div>
+                  </div>
+                </div>
+
+                <div id="row-guardrails-keywords" class="row-item row-stack">
+                  <div class="row-info">
+                    <div class="row-title" data-i18n="settings.coop.keywords_title">敏感窗口标题 / URL 关键词</div>
+                    <div class="row-desc" data-i18n="settings.coop.keywords_desc">
+                      逗号或换行分隔（最多 32 项）；命中窗口标题或网址时触发确认胶囊（如 银行、支付、生产库、prod）。
+                    </div>
+                  </div>
+                  <div class="coop-apps-editor">
+                    <textarea
+                      id="set-guardrails-keywords"
+                      class="coop-apps-textarea mono"
+                      rows="2"
+                      data-i18n-placeholder="settings.coop.keywords_placeholder"
+                      placeholder="例如：银行, 支付, 生产环境, billing, checkout"
+                    ></textarea>
+                    <div class="coop-apps-foot">
+                      <span id="guardrails-keywords-count" class="coop-apps-count">--</span>
+                      <button type="button" id="btn-save-guardrails-keywords" class="btn-secondary" data-i18n="settings.coop.keywords_save">
+                        保存关键词
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div id="row-guardrails-tools" class="row-item row-stack">
+                  <div class="row-info">
+                    <div class="row-title" data-i18n="settings.coop.tools_title">按工具定制强制确认开关</div>
+                    <div class="row-desc" data-i18n="settings.coop.tools_desc">
+                      勾选后，每次调用对应高敏工具前均弹出确认胶囊（默认保护 kill_app 与 replay_trajectory）。
+                    </div>
+                  </div>
+                  <div id="guardrails-tools-grid" class="guardrails-tools-grid">
+                    <label class="guardrail-tool-chip"><input type="checkbox" data-guardrail-tool="kill_app" checked /><span data-i18n="settings.coop.tool_kill_app">kill_app（关闭应用）</span></label>
+                    <label class="guardrail-tool-chip"><input type="checkbox" data-guardrail-tool="replay_trajectory" checked /><span data-i18n="settings.coop.tool_replay_trajectory">replay_trajectory（轨迹回放）</span></label>
+                    <label class="guardrail-tool-chip"><input type="checkbox" data-guardrail-tool="run_script" /><span data-i18n="settings.coop.tool_run_script">run_script（执行脚本）</span></label>
+                    <label class="guardrail-tool-chip"><input type="checkbox" data-guardrail-tool="clipboard_write" /><span data-i18n="settings.coop.tool_clipboard_write">clipboard_write（写入剪贴板）</span></label>
+                    <label class="guardrail-tool-chip"><input type="checkbox" data-guardrail-tool="browser_set_input_files" /><span data-i18n="settings.coop.tool_browser_set_input_files">browser_set_input_files（网页上传）</span></label>
                   </div>
                 </div>
 
@@ -1028,6 +1116,18 @@
                   <option value="png" data-i18n="stream.format.png">PNG（全流程无损）</option>
                 </select>
               </div>
+              <div class="row-item">
+                <div class="row-info">
+                  <div class="row-title" data-i18n="stream.rec_codec.title">录屏视频编码（MP4）</div>
+                  <div class="row-desc" data-i18n="stream.rec_codec.desc">
+                    HEVC (H.265) 可比 H.264 节省约 42% 体积，不支持硬件编码时自动无感回退 H.264。
+                  </div>
+                </div>
+                <select id="set-recording-codec" class="select-field">
+                  <option value="h264" data-i18n="stream.rec_codec.h264">H.264（通用兼容 · 默认）</option>
+                  <option value="hevc" data-i18n="stream.rec_codec.hevc">HEVC / H.265（省 ~42% 体积）</option>
+                </select>
+              </div>
               <details id="stream-advanced-fold" class="stream-advanced-fold">
                 <summary data-i18n="stream.advanced_summary">进阶画质与分辨率参数（4 项）</summary>
                 <div class="stream-advanced-body">
@@ -1194,6 +1294,7 @@
                   <option value="1280x800" data-i18n="host.vdisp.preset_1280">1280 × 800（默认推荐）</option>
                   <option value="1440x900" data-i18n="host.vdisp.preset_1440">1440 × 900（MacBook 比例）</option>
                   <option value="1920x1080" data-i18n="host.vdisp.preset_1920">1920 × 1080（1080p 大屏）</option>
+                  <option value="390x844" data-i18n="host.vdisp.preset_390">390 × 844（移动端竖屏预览）</option>
                 </select>
               </div>
               <div class="row-item">

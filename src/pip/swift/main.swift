@@ -26,4 +26,3 @@ let app = NSApplication.shared
 let delegate = PipController()
 app.delegate = delegate
 app.run()
-

@@ -28,6 +28,54 @@
     'aux.xray.error': 'X-Ray scan failed: {err}',
     'aux.xray.copied': 'Copied: {label}',
     'aux.xray.hint': 'Click element to copy semantic prompt',
+    'aux.xray.mode_ax': 'AX Tree',
+    'aux.xray.mode_vision': 'Vision',
+    'aux.xray.vision_unavailable': 'cua-perception extension not enabled',
+    'aux.xray.action_copy': 'Copy Locator',
+    'aux.xray.action_click': 'Direct Click',
+    'aux.xray.action_annotate': 'Annotate',
+    'aux.xray.click_ok': 'Clicked: {label}',
+    'aux.xray.click_fail': 'Click failed: {err}',
+    'aux.xray.annotate_ok': 'Annotated: {label}',
+    'aux.timeline.replay': 'Replay',
+    'aux.timeline.replaying': 'Replaying…',
+    'aux.timeline.replay_ok': 'Replayed {count} steps ({ms}ms)',
+    'aux.timeline.replay_fail': 'Replay failed: {err}',
+    'aux.timeline.replay_blocked': 'Blocked by Guardrail: {err}',
+    'aux.timeline.save_macro': 'Save Macro',
+    'aux.timeline.badge_guard_allow': '🛡️ Allowed',
+    'aux.timeline.badge_guard_deny': '🛡️ Denied',
+    'aux.macros.title': 'Desktop Macros',
+    'aux.macros.empty': 'No saved macros yet.',
+    'aux.macros.run': 'Run',
+    'aux.macros.running': 'Running…',
+    'aux.macros.delete': 'Delete',
+    'aux.macros.delete_confirm': 'Confirm?',
+    'aux.macros.saved': 'Saved macro "{name}" ({count} steps)',
+    'aux.macros.deleted': 'Macro deleted',
+    'aux.macros.run_ok': 'Macro "{name}" finished ({count} steps)',
+    'aux.macros.run_fail': 'Macro failed: {err}',
+    'aux.macros.steps_count': '{count} steps',
+    'aux.macros.params_title': 'Macro Parameters',
+    'aux.macros.params_run': 'Run Now',
+    'aux.macros.params_cancel': 'Cancel',
+    'aux.gallery.btn': 'Recordings',
+    'aux.gallery.title': 'Recording Gallery & Action Bookmarks',
+    'aux.gallery.empty': 'No recordings saved yet.',
+    'aux.gallery.bookmarks': 'Action Bookmarks',
+    'aux.gallery.no_bookmarks': 'No bookmarks for this recording',
+    'aux.gallery.delete': 'Delete',
+    'aux.gallery.delete_confirm': 'Confirm Delete?',
+    'aux.gallery.deleted': 'Recording deleted',
+    'aux.gallery.reveal': 'Reveal in Finder',
+    'aux.gallery.codec_hevc': 'HEVC',
+    'aux.gallery.codec_h264': 'H.264',
+    'aux.mission.btn': '{count} active',
+    'aux.mission.title': 'Active Missions',
+    'aux.mission.empty': 'No active background runs',
+    'aux.mission.attention': 'Needs Attention',
+    'aux.mission.running': 'Running',
+    'aux.mission.idle': 'Standby',
   });
   const formatTemplate = (str, vars) => {
     if (!vars || typeof str !== 'string') return str;
@@ -167,17 +215,40 @@
     },
     recordingBusy: false,
     exportBusy: false,
+    replayBusy: false,
+    saveMacroOpen: false,
+    saveMacroBusy: false,
+    macros: [],
+    macrosOpen: false,
+    macrosLoaded: false,
+    macroBusyIds: new Set(),
+    macroDeleteArmed: '',
+    macroDeleteTimer: null,
+    macroPromptId: '',
+    lastMacrosSignature: '',
+    activeRuns: [],
+    missionOpen: false,
+    lastMissionSignature: '',
+    galleryOpen: false,
+    recordings: [],
+    recordingsLoading: false,
+    selectedRecordingPath: '',
+    recordingDeleteArmed: '',
+    recordingDeleteTimer: null,
     lastFilmstripSignature: '',
     focusedActivityId: '',
     previewFilmstripId: '',
     xray: {
       enabled: false,
+      mode: 'ax',
+      visionUnavailable: false,
       loading: false,
       error: '',
       elements: [],
       windowBounds: null,
       targetKey: '',
       reqSeq: 0,
+      selectedBox: null,
     },
     coop: {
       paused: false,
@@ -209,6 +280,12 @@
   const el = {
     livePill: document.getElementById('live-pill'),
     livePillText: document.getElementById('live-pill-text'),
+    missionWrap: document.getElementById('mission-wrap'),
+    btnMissionControl: document.getElementById('btn-mission-control'),
+    missionAlertDot: document.getElementById('mission-alert-dot'),
+    missionPillLabel: document.getElementById('mission-pill-label'),
+    missionDropdown: document.getElementById('mission-dropdown'),
+    missionList: document.getElementById('mission-list'),
     sseDot: document.getElementById('sse-dot'),
     guardrailCapsule: document.getElementById('guardrail-capsule'),
     grIcon: document.getElementById('gr-icon'),
@@ -280,17 +357,31 @@
     activityFilmstrip: document.getElementById('activity-filmstrip'),
     filmstripPreview: document.getElementById('filmstrip-preview'),
     activityList: document.getElementById('activity-list'),
+    btnReplayTimeline: document.getElementById('btn-replay-timeline'),
+    replayTimelineLabel: document.getElementById('replay-timeline-label'),
+    btnSaveMacro: document.getElementById('btn-save-macro'),
+    saveMacroLabel: document.getElementById('save-macro-label'),
+    saveMacroBar: document.getElementById('save-macro-bar'),
+    saveMacroName: document.getElementById('save-macro-name'),
+    btnSaveMacroConfirm: document.getElementById('btn-save-macro-confirm'),
+    btnSaveMacroCancel: document.getElementById('btn-save-macro-cancel'),
     btnExportSteps: document.getElementById('btn-export-steps'),
     btnExportScript: document.getElementById('btn-export-script'),
     exportStepsLabel: document.getElementById('export-steps-label'),
     exportScriptLabel: document.getElementById('export-script-label'),
     btnActivityClear: document.getElementById('btn-activity-clear'),
+    macrosPanel: document.getElementById('macros-panel'),
+    macrosHead: document.getElementById('macros-head'),
+    macrosChevron: document.getElementById('macros-chevron'),
+    macrosCountBadge: document.getElementById('macros-count-badge'),
+    macrosList: document.getElementById('macros-list'),
     sessionsPanel: document.getElementById('sessions-panel'),
     sessionsHead: document.getElementById('sessions-head'),
     sessionsChevron: document.getElementById('sessions-chevron'),
     sessionsCountBadge: document.getElementById('sessions-count-badge'),
     sessionsList: document.getElementById('sessions-list'),
     fpsSelect: document.getElementById('fps-select'),
+    btnOpenGallery: document.getElementById('btn-open-gallery'),
     btnOpenSettings: document.getElementById('btn-open-settings'),
     btnPipToggle: document.getElementById('btn-pip-toggle'),
     pipToggleLabel: document.getElementById('pip-toggle-label'),
@@ -337,6 +428,7 @@
     lbXrayToggle: document.getElementById('lb-xray-toggle'),
     lbXrayIcon: document.getElementById('lb-xray-icon'),
     lbXrayLabel: document.getElementById('lb-xray-label'),
+    lbXrayModeWrap: document.getElementById('lb-xray-mode-wrap'),
     lbXrayRefresh: document.getElementById('lb-xray-refresh'),
     lbXrayRefreshIcon: document.getElementById('lb-xray-refresh-icon'),
     lbTitle: document.getElementById('lb-title'),
@@ -350,6 +442,15 @@
     lbCopySnap: document.getElementById('lb-copy-snap'),
     lbPopout: document.getElementById('lb-popout'),
     lbClose: document.getElementById('lb-close'),
+    galleryModal: document.getElementById('gallery-modal'),
+    btnGalleryClose: document.getElementById('btn-gallery-close'),
+    galleryPlayerWrap: document.getElementById('gallery-player-wrap'),
+    galleryVideo: document.getElementById('gallery-video'),
+    galleryActiveName: document.getElementById('gallery-active-name'),
+    btnGalleryReveal: document.getElementById('btn-gallery-reveal'),
+    btnGalleryDelete: document.getElementById('btn-gallery-delete'),
+    galleryBookmarks: document.getElementById('gallery-bookmarks'),
+    galleryList: document.getElementById('gallery-list'),
     toast: document.getElementById('toast'),
   };
 
@@ -981,6 +1082,27 @@
   function syncExportButtonsUI() {
     if (IS_VIEWER) return;
     const busy = Boolean(state.exportBusy);
+    const replayBusy = Boolean(state.replayBusy);
+    const saveBusy = Boolean(state.saveMacroBusy);
+    const hasActivity = Array.isArray(state.recentActivity) && state.recentActivity.length > 0;
+    if (el.replayTimelineLabel) {
+      el.replayTimelineLabel.textContent = replayBusy ? t('aux.timeline.replaying') : t('aux.timeline.replay');
+    }
+    if (el.btnReplayTimeline) {
+      el.btnReplayTimeline.disabled = replayBusy || !hasActivity;
+      el.btnReplayTimeline.title = t('aux.timeline.replay');
+      el.btnReplayTimeline.setAttribute('aria-busy', replayBusy ? 'true' : 'false');
+    }
+    if (el.saveMacroLabel) el.saveMacroLabel.textContent = t('aux.timeline.save_macro');
+    if (el.btnSaveMacro) {
+      el.btnSaveMacro.disabled = saveBusy || !hasActivity;
+      el.btnSaveMacro.title = t('aux.timeline.save_macro');
+      el.btnSaveMacro.classList.toggle('active', Boolean(state.saveMacroOpen));
+    }
+    if (el.saveMacroBar) {
+      el.saveMacroBar.classList.toggle('hidden', !state.saveMacroOpen || !hasActivity);
+    }
+    if (el.btnSaveMacroConfirm) el.btnSaveMacroConfirm.disabled = saveBusy;
     if (el.exportStepsLabel) el.exportStepsLabel.textContent = t('aux.timeline.export_steps');
     if (el.exportScriptLabel) el.exportScriptLabel.textContent = t('aux.timeline.export_script');
     if (el.btnExportSteps) {
@@ -992,6 +1114,653 @@
       el.btnExportScript.disabled = busy;
       el.btnExportScript.title = t('aux.timeline.export_script');
       el.btnExportScript.setAttribute('aria-busy', busy ? 'true' : 'false');
+    }
+  }
+
+  async function replayTimeline() {
+    if (IS_VIEWER || state.replayBusy) return;
+    state.replayBusy = true;
+    syncExportButtonsUI();
+    try {
+      const payload = {};
+      if (activeConversationId) payload.conversationId = activeConversationId;
+      if (state.selected?.pid) payload.pid = state.selected.pid;
+      if (state.selected?.windowId) payload.windowId = state.selected.windowId;
+      const res = await apiFetch('/api/timeline/replay', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (data?.blockedByGuardrail) {
+        showToast(t('aux.timeline.replay_blocked', { err: data.error || data.code || 'blocked' }), { isError: true });
+        return;
+      }
+      if (!res.ok || data?.ok === false) {
+        throw new Error(data?.error || `HTTP ${res.status}`);
+      }
+      showToast(
+        t('aux.timeline.replay_ok', {
+          count: Number(data.completedSteps || 0),
+          ms: Number(data.durationMs || 0),
+        }),
+      );
+      state.lastEtag = '';
+      if (!state.paused && (state.previewOpen || state.expanded)) scheduleNextFrame(40);
+    } catch (err) {
+      showToast(t('aux.timeline.replay_fail', { err: err?.message || 'failed' }), { isError: true });
+    } finally {
+      state.replayBusy = false;
+      syncExportButtonsUI();
+    }
+  }
+
+  function openSaveMacroBar() {
+    if (IS_VIEWER) return;
+    state.saveMacroOpen = !state.saveMacroOpen;
+    syncExportButtonsUI();
+    if (state.saveMacroOpen && el.saveMacroName) {
+      if (!el.saveMacroName.value.trim()) {
+        const win = getSelectedWindow();
+        el.saveMacroName.value = win?.appName ? `${win.appName} Macro` : '';
+      }
+      el.saveMacroName.focus?.();
+      el.saveMacroName.select?.();
+    }
+  }
+
+  function closeSaveMacroBar() {
+    state.saveMacroOpen = false;
+    syncExportButtonsUI();
+  }
+
+  async function confirmSaveMacro() {
+    if (IS_VIEWER || state.saveMacroBusy) return;
+    const name = String(el.saveMacroName?.value || '').trim();
+    if (!name) {
+      el.saveMacroName?.focus?.();
+      return;
+    }
+    state.saveMacroBusy = true;
+    syncExportButtonsUI();
+    try {
+      const res = await apiFetch('/api/macros/save', {
+        method: 'POST',
+        body: JSON.stringify({
+          name,
+          fromTimeline: true,
+          conversationId: activeConversationId || '',
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.ok === false) {
+        throw new Error(data?.error || `HTTP ${res.status}`);
+      }
+      if (Array.isArray(data.macros)) {
+        state.macros = data.macros;
+        state.macrosLoaded = true;
+      }
+      if (el.saveMacroName) el.saveMacroName.value = '';
+      state.saveMacroOpen = false;
+      state.macrosOpen = true;
+      state.lastMacrosSignature = '';
+      renderMacrosPanel();
+      showToast(
+        t('aux.macros.saved', {
+          name: data.macro?.name || name,
+          count: Array.isArray(data.macro?.steps) ? data.macro.steps.length : 0,
+        }),
+      );
+    } catch (err) {
+      showToast(t('aux.macros.run_fail', { err: err?.message || 'failed' }), { isError: true });
+    } finally {
+      state.saveMacroBusy = false;
+      syncExportButtonsUI();
+    }
+  }
+
+  async function loadMacros() {
+    if (IS_VIEWER || unloaded) return;
+    try {
+      const res = await apiFetch('/api/macros');
+      if (!res?.ok) return;
+      const data = await res.json().catch(() => null);
+      if (unloaded || !data || data.ok === false) return;
+      state.macros = Array.isArray(data.macros) ? data.macros : [];
+      state.macrosLoaded = true;
+      state.lastMacrosSignature = '';
+      renderMacrosPanel();
+    } catch {
+      // Non-fatal: keep existing macro list.
+    }
+  }
+
+  function disarmMacroDelete({ rerender = true } = {}) {
+    clearTimeout(state.macroDeleteTimer);
+    state.macroDeleteTimer = null;
+    if (!state.macroDeleteArmed) return;
+    state.macroDeleteArmed = '';
+    if (rerender) {
+      state.lastMacrosSignature = '';
+      renderMacrosPanel();
+    }
+  }
+
+  async function runSavedMacro(macro, paramValues = {}) {
+    if (IS_VIEWER || !macro?.id || state.macroBusyIds.has(macro.id)) return;
+    state.macroBusyIds.add(macro.id);
+    state.macroPromptId = '';
+    state.lastMacrosSignature = '';
+    renderMacrosPanel();
+    try {
+      const payload = {
+        id: macro.id,
+        paramValues,
+        conversationId: activeConversationId || '',
+      };
+      if (state.selected?.pid) payload.pid = state.selected.pid;
+      if (state.selected?.windowId) payload.windowId = state.selected.windowId;
+      const res = await apiFetch('/api/macros/run', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (data?.blockedByGuardrail) {
+        showToast(t('aux.timeline.replay_blocked', { err: data.error || data.code || 'blocked' }), { isError: true });
+        return;
+      }
+      if (!res.ok || data?.ok === false) {
+        throw new Error(data?.error || `HTTP ${res.status}`);
+      }
+      showToast(
+        t('aux.macros.run_ok', {
+          name: macro.name,
+          count: Number(data.completedSteps || 0),
+        }),
+      );
+      state.lastEtag = '';
+      if (!state.paused && (state.previewOpen || state.expanded)) scheduleNextFrame(40);
+      void loadMacros();
+    } catch (err) {
+      showToast(t('aux.macros.run_fail', { err: err?.message || 'failed' }), { isError: true });
+    } finally {
+      state.macroBusyIds.delete(macro.id);
+      state.lastMacrosSignature = '';
+      renderMacrosPanel();
+    }
+  }
+
+  async function handleMacroDeleteClick(macroId) {
+    if (IS_VIEWER || !macroId || state.macroBusyIds.has(macroId)) return;
+    if (state.macroDeleteArmed !== macroId) {
+      clearTimeout(state.macroDeleteTimer);
+      state.macroDeleteArmed = macroId;
+      state.lastMacrosSignature = '';
+      renderMacrosPanel();
+      state.macroDeleteTimer = setTimeout(() => {
+        state.macroDeleteTimer = null;
+        if (state.macroDeleteArmed === macroId) {
+          state.macroDeleteArmed = '';
+          state.lastMacrosSignature = '';
+          renderMacrosPanel();
+        }
+      }, 3500);
+      return;
+    }
+    disarmMacroDelete({ rerender: false });
+    state.macroBusyIds.add(macroId);
+    state.lastMacrosSignature = '';
+    renderMacrosPanel();
+    try {
+      const res = await apiFetch('/api/macros/delete', {
+        method: 'POST',
+        body: JSON.stringify({ id: macroId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.ok === false) {
+        throw new Error(data?.error || `HTTP ${res.status}`);
+      }
+      state.macros = Array.isArray(data.macros)
+        ? data.macros
+        : state.macros.filter((m) => m.id !== macroId);
+      if (state.macroPromptId === macroId) state.macroPromptId = '';
+      showToast(t('aux.macros.deleted'));
+    } catch (err) {
+      showToast(t('aux.macros.run_fail', { err: err?.message || 'failed' }), { isError: true });
+    } finally {
+      state.macroBusyIds.delete(macroId);
+      state.lastMacrosSignature = '';
+      renderMacrosPanel();
+    }
+  }
+
+  function renderMacrosPanel() {
+    if (IS_VIEWER || !el.macrosPanel || !el.macrosList) return;
+    const list = Array.isArray(state.macros) ? state.macros : [];
+    if (el.macrosCountBadge) {
+      el.macrosCountBadge.textContent = String(list.length);
+      el.macrosCountBadge.classList.toggle('active', list.length > 0);
+    }
+    if (el.macrosChevron) {
+      el.macrosChevron.classList.toggle('open', state.macrosOpen);
+    }
+    if (el.macrosHead) {
+      el.macrosHead.setAttribute('aria-expanded', state.macrosOpen ? 'true' : 'false');
+    }
+    el.macrosList.classList.toggle('hidden', !state.macrosOpen);
+    if (!state.macrosOpen) return;
+
+    const langKey = I18N?.lang || 'zh-CN';
+    const busySig = [...state.macroBusyIds].sort().join(',');
+    const sig = `${langKey}|${state.macroDeleteArmed}|${state.macroPromptId}|${busySig}|${list
+      .map((m) => `${m.id}:${m.name}:${m.steps?.length || 0}:${m.runCount || 0}:${m.params?.length || 0}`)
+      .join('|')}`;
+    if (sig === state.lastMacrosSignature) return;
+    state.lastMacrosSignature = sig;
+
+    el.macrosList.innerHTML = '';
+    if (list.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'sessions-list-empty';
+      empty.textContent = t('aux.macros.empty');
+      el.macrosList.append(empty);
+      return;
+    }
+
+    for (const macro of list) {
+      const isBusy = state.macroBusyIds.has(macro.id);
+      const isArmed = !isBusy && state.macroDeleteArmed === macro.id;
+      const params = Array.isArray(macro.params) ? macro.params : [];
+      const rowWrap = document.createElement('div');
+      rowWrap.className = 'macro-item';
+      rowWrap.setAttribute('role', 'listitem');
+
+      const row = document.createElement('div');
+      row.className = 'macro-row';
+
+      const info = document.createElement('div');
+      info.className = 'macro-info';
+      const top = document.createElement('div');
+      top.className = 'macro-top';
+      const nameEl = document.createElement('span');
+      nameEl.className = 'macro-name';
+      nameEl.textContent = macro.name;
+      top.append(nameEl);
+
+      const stepBadge = document.createElement('span');
+      stepBadge.className = 'window-row-badge badge-named';
+      stepBadge.textContent = t('aux.macros.steps_count', { count: Array.isArray(macro.steps) ? macro.steps.length : 0 });
+      top.append(stepBadge);
+
+      if (macro.app) {
+        const appBadge = document.createElement('span');
+        appBadge.className = 'window-row-badge badge-implicit';
+        appBadge.textContent = macro.app;
+        top.append(appBadge);
+      }
+      info.append(top);
+
+      const actions = document.createElement('div');
+      actions.className = 'macro-actions';
+
+      const runBtn = document.createElement('button');
+      runBtn.type = 'button';
+      runBtn.className = 'macro-run-btn';
+      runBtn.disabled = isBusy;
+      runBtn.textContent = isBusy ? t('aux.macros.running') : t('aux.macros.run');
+      runBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        if (params.length > 0 && state.macroPromptId !== macro.id) {
+          state.macroPromptId = macro.id;
+          state.lastMacrosSignature = '';
+          renderMacrosPanel();
+          return;
+        }
+        if (params.length === 0) {
+          void runSavedMacro(macro, {});
+        }
+      });
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = `session-revoke-btn${isArmed ? ' armed' : ''}`;
+      delBtn.disabled = isBusy;
+      delBtn.textContent = isArmed ? t('aux.macros.delete_confirm') : t('aux.macros.delete');
+      delBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        void handleMacroDeleteClick(macro.id);
+      });
+
+      actions.append(runBtn, delBtn);
+      row.append(info, actions);
+      rowWrap.append(row);
+
+      if (state.macroPromptId === macro.id && params.length > 0) {
+        const box = document.createElement('div');
+        box.className = 'macro-params-box';
+        const title = document.createElement('div');
+        title.className = 'macro-params-title';
+        title.textContent = t('aux.macros.params_title');
+        box.append(title);
+
+        const inputs = new Map();
+        for (const p of params) {
+          const field = document.createElement('div');
+          field.className = 'macro-param-field';
+          const lbl = document.createElement('label');
+          lbl.className = 'macro-param-label';
+          lbl.textContent = p.label || p.name;
+          const inp = document.createElement('input');
+          inp.type = 'text';
+          inp.className = 'agent-paused-note';
+          inp.placeholder = p.placeholder || `{{${p.name}}}`;
+          inp.value = p.defaultValue || '';
+          inputs.set(p.name, inp);
+          field.append(lbl, inp);
+          box.append(field);
+        }
+
+        const foot = document.createElement('div');
+        foot.className = 'macro-params-actions';
+        const confirmBtn = document.createElement('button');
+        confirmBtn.type = 'button';
+        confirmBtn.className = 'console-btn console-btn-sm console-btn-primary';
+        confirmBtn.textContent = t('aux.macros.params_run');
+        confirmBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const vals = {};
+          for (const [k, inp] of inputs.entries()) vals[k] = inp.value;
+          void runSavedMacro(macro, vals);
+        });
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'console-btn console-btn-sm';
+        cancelBtn.textContent = t('aux.macros.params_cancel');
+        cancelBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          state.macroPromptId = '';
+          state.lastMacrosSignature = '';
+          renderMacrosPanel();
+        });
+        foot.append(confirmBtn, cancelBtn);
+        box.append(foot);
+        rowWrap.append(box);
+      }
+
+      el.macrosList.append(rowWrap);
+    }
+  }
+
+  function renderMissionControl() {
+    if (IS_VIEWER || !el.missionWrap) return;
+    const runs = Array.isArray(state.activeRuns) ? state.activeRuns.filter((r) => r && !r.dismissed) : [];
+    const needsAttention = Boolean(state.coop.pendingGuardrail || state.coop.watchdogAlert);
+    const show = runs.length > 0 || needsAttention;
+    el.missionWrap.classList.toggle('hidden', !show);
+    if (!show) {
+      state.missionOpen = false;
+      el.missionDropdown?.classList.add('hidden');
+      el.btnMissionControl?.setAttribute('aria-expanded', 'false');
+      return;
+    }
+    const count = Math.max(runs.length, needsAttention ? 1 : 0);
+    if (el.missionAlertDot) {
+      el.missionAlertDot.classList.toggle('hidden', !needsAttention);
+    }
+    if (el.missionPillLabel) {
+      el.missionPillLabel.textContent = t('aux.mission.btn', { count });
+    }
+    if (el.btnMissionControl) {
+      el.btnMissionControl.classList.toggle('has-alert', needsAttention);
+      el.btnMissionControl.setAttribute('aria-expanded', state.missionOpen ? 'true' : 'false');
+    }
+    if (el.missionDropdown) {
+      el.missionDropdown.classList.toggle('hidden', !state.missionOpen);
+    }
+    if (!state.missionOpen || !el.missionList) return;
+
+    const langKey = I18N?.lang || 'zh-CN';
+    const sig = `${langKey}|${needsAttention ? 1 : 0}|${runs
+      .map((r) => `${r.runKey}:${r.appName}:${r.pid}:${r.windowId}:${r.inflightCount}:${r.ended ? 1 : 0}`)
+      .join('|')}`;
+    if (sig === state.lastMissionSignature) return;
+    state.lastMissionSignature = sig;
+
+    el.missionList.innerHTML = '';
+    if (runs.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'mission-empty';
+      empty.textContent = t('aux.mission.empty');
+      el.missionList.append(empty);
+      return;
+    }
+
+    for (const run of runs) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'mission-row';
+      btn.setAttribute('role', 'menuitem');
+
+      const isRunning = !run.ended && Number(run.inflightCount || 0) > 0;
+      const dot = document.createElement('span');
+      dot.className = `mission-row-dot${needsAttention ? ' alert' : isRunning ? ' running' : ''}`;
+
+      const name = document.createElement('span');
+      name.className = 'mission-row-name';
+      name.textContent = run.appName || run.session || run.runKey || 'Agent';
+
+      const status = document.createElement('span');
+      status.className = `mission-row-status${needsAttention ? ' alert' : isRunning ? ' running' : ''}`;
+      status.textContent = needsAttention
+        ? t('aux.mission.attention')
+        : isRunning
+          ? t('aux.mission.running')
+          : t('aux.mission.idle');
+
+      btn.append(dot, name, status);
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        state.missionOpen = false;
+        renderMissionControl();
+        if (run.pid && run.windowId) {
+          selectWindowForInlinePreview({ pid: run.pid, windowId: run.windowId });
+        }
+      });
+      el.missionList.append(btn);
+    }
+  }
+
+  function buildRecordingStreamUrl(filePath) {
+    const qs = new URLSearchParams();
+    qs.set('path', String(filePath || ''));
+    if (TOKEN) qs.set('token', TOKEN);
+    return `/api/recordings/stream?${qs.toString()}`;
+  }
+
+  function formatFileSizeKb(bytes) {
+    const b = Number(bytes || 0);
+    if (b >= 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+    return `${Math.max(1, Math.round(b / 1024))} KB`;
+  }
+
+  function disarmRecordingDelete() {
+    clearTimeout(state.recordingDeleteTimer);
+    state.recordingDeleteTimer = null;
+    state.recordingDeleteArmed = '';
+    if (el.btnGalleryDelete) {
+      el.btnGalleryDelete.classList.remove('armed');
+      el.btnGalleryDelete.textContent = t('aux.gallery.delete');
+    }
+  }
+
+  function selectRecording(rec) {
+    if (IS_VIEWER) return;
+    disarmRecordingDelete();
+    if (!rec || !rec.path) {
+      state.selectedRecordingPath = '';
+      if (el.galleryPlayerWrap) el.galleryPlayerWrap.classList.add('hidden');
+      if (el.galleryVideo) {
+        el.galleryVideo.pause?.();
+        el.galleryVideo.removeAttribute('src');
+        el.galleryVideo.load?.();
+      }
+      return;
+    }
+    state.selectedRecordingPath = rec.path;
+    if (el.galleryPlayerWrap) el.galleryPlayerWrap.classList.remove('hidden');
+    if (el.galleryActiveName) {
+      const codecTag = rec.codec === 'hevc' ? t('aux.gallery.codec_hevc') : t('aux.gallery.codec_h264');
+      el.galleryActiveName.textContent = `${rec.appName || rec.filename} · ${codecTag} · ${formatFileSizeKb(rec.sizeBytes)}`;
+    }
+    if (el.btnGalleryReveal) {
+      el.btnGalleryReveal.classList.toggle('hidden', BOOT.platform !== 'darwin');
+    }
+    if (el.galleryVideo) {
+      const nextSrc = buildRecordingStreamUrl(rec.path);
+      if (el.galleryVideo.getAttribute('src') !== nextSrc) {
+        el.galleryVideo.setAttribute('src', nextSrc);
+        el.galleryVideo.load?.();
+      }
+    }
+    if (el.galleryBookmarks) {
+      el.galleryBookmarks.innerHTML = '';
+      const bms = Array.isArray(rec.bookmarks) ? rec.bookmarks : [];
+      if (bms.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'gallery-bookmarks-empty';
+        empty.textContent = t('aux.gallery.no_bookmarks');
+        el.galleryBookmarks.append(empty);
+      } else {
+        for (const bm of bms) {
+          const chip = document.createElement('button');
+          chip.type = 'button';
+          chip.className = `gallery-bookmark-chip${bm.isError ? ' is-error' : ''}`;
+          const timeStr = formatDurationMMSS(bm.tMs || 0);
+          chip.textContent = `${timeStr} · ${bm.tool || 'action'}`;
+          chip.addEventListener('click', () => {
+            if (!el.galleryVideo) return;
+            try {
+              el.galleryVideo.currentTime = Math.max(0, Number(bm.tMs || 0) / 1000);
+              const playRes = el.galleryVideo.play?.();
+              if (playRes && typeof playRes.catch === 'function') playRes.catch(() => {});
+            } catch {
+              // Ignore seek errors before metadata loads.
+            }
+          });
+          el.galleryBookmarks.append(chip);
+        }
+      }
+    }
+    renderRecordingGalleryList();
+  }
+
+  function renderRecordingGalleryList() {
+    if (IS_VIEWER || !el.galleryList) return;
+    el.galleryList.innerHTML = '';
+    const list = Array.isArray(state.recordings) ? state.recordings : [];
+    if (list.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'sessions-list-empty';
+      empty.textContent = t('aux.gallery.empty');
+      el.galleryList.append(empty);
+      if (el.galleryPlayerWrap) el.galleryPlayerWrap.classList.add('hidden');
+      return;
+    }
+    const langKey = I18N?.lang || 'zh-CN';
+    for (const rec of list) {
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = `gallery-row${rec.path === state.selectedRecordingPath ? ' selected' : ''}`;
+      row.setAttribute('role', 'listitem');
+
+      const left = document.createElement('div');
+      left.className = 'gallery-row-left';
+      const title = document.createElement('span');
+      title.className = 'gallery-row-title';
+      title.textContent = rec.appName ? `${rec.appName} — ${rec.filename}` : rec.filename;
+      const meta = document.createElement('span');
+      meta.className = 'gallery-row-meta';
+      const durPart = rec.durationMs > 0 ? `${formatDurationMMSS(rec.durationMs)} · ` : '';
+      const bmPart = Array.isArray(rec.bookmarks) && rec.bookmarks.length > 0 ? ` · ${rec.bookmarks.length} 🔖` : '';
+      meta.textContent = `${durPart}${formatFileSizeKb(rec.sizeBytes)} · ${SHARED.formatRelativeTime(rec.mtimeMs, langKey)}${bmPart}`;
+      left.append(title, meta);
+
+      const badge = document.createElement('span');
+      badge.className = 'window-row-badge badge-named';
+      badge.textContent = rec.codec === 'hevc' ? t('aux.gallery.codec_hevc') : t('aux.gallery.codec_h264');
+
+      row.append(left, badge);
+      row.addEventListener('click', () => selectRecording(rec));
+      el.galleryList.append(row);
+    }
+  }
+
+  async function loadRecordings() {
+    if (IS_VIEWER || unloaded) return;
+    state.recordingsLoading = true;
+    try {
+      const res = await apiFetch('/api/recordings');
+      const data = await res.json().catch(() => ({}));
+      if (unloaded || !res.ok || data?.ok === false) return;
+      state.recordings = Array.isArray(data.recordings) ? data.recordings : [];
+      const current = state.recordings.find((r) => r.path === state.selectedRecordingPath) || state.recordings[0] || null;
+      selectRecording(current);
+      renderRecordingGalleryList();
+    } catch {
+      renderRecordingGalleryList();
+    } finally {
+      state.recordingsLoading = false;
+    }
+  }
+
+  function openRecordingGallery() {
+    if (IS_VIEWER || !el.galleryModal) return;
+    state.galleryOpen = true;
+    el.galleryModal.classList.remove('hidden');
+    void loadRecordings();
+  }
+
+  function closeRecordingGallery() {
+    if (IS_VIEWER || !el.galleryModal) return;
+    state.galleryOpen = false;
+    disarmRecordingDelete();
+    if (el.galleryVideo) {
+      el.galleryVideo.pause?.();
+      el.galleryVideo.removeAttribute('src');
+      el.galleryVideo.load?.();
+    }
+    el.galleryModal.classList.add('hidden');
+  }
+
+  async function handleGalleryDeleteClick() {
+    if (IS_VIEWER || !state.selectedRecordingPath) return;
+    const targetPath = state.selectedRecordingPath;
+    if (state.recordingDeleteArmed !== targetPath) {
+      clearTimeout(state.recordingDeleteTimer);
+      state.recordingDeleteArmed = targetPath;
+      if (el.btnGalleryDelete) {
+        el.btnGalleryDelete.classList.add('armed');
+        el.btnGalleryDelete.textContent = t('aux.gallery.delete_confirm');
+      }
+      state.recordingDeleteTimer = setTimeout(() => {
+        disarmRecordingDelete();
+      }, 3500);
+      return;
+    }
+    disarmRecordingDelete();
+    try {
+      const res = await apiFetch('/api/recordings/delete', {
+        method: 'POST',
+        body: JSON.stringify({ path: targetPath }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.ok === false) {
+        throw new Error(data?.error || `HTTP ${res.status}`);
+      }
+      showToast(t('aux.gallery.deleted'));
+      state.selectedRecordingPath = '';
+      await loadRecordings();
+    } catch (err) {
+      showToast(t('aux.rec_fail', { err: err?.message || 'failed' }), { isError: true });
     }
   }
 
@@ -1205,6 +1974,14 @@
       b.textContent = t('aux.timeline.badge_kill');
       badgesEl.append(b);
     }
+    if (item.guardrailAudit && typeof item.guardrailAudit === 'object') {
+      const b = document.createElement('span');
+      const allowed = item.guardrailAudit.decision === 'allow';
+      b.className = `activity-badge ${allowed ? 'badge-guard-allow' : 'badge-guard-deny'}`;
+      b.textContent = allowed ? t('aux.timeline.badge_guard_allow') : t('aux.timeline.badge_guard_deny');
+      if (item.guardrailAudit.reason) b.title = item.guardrailAudit.reason;
+      badgesEl.append(b);
+    }
   }
 
   function updateActivityRowInPlace(row, item, langKey) {
@@ -1226,7 +2003,7 @@
     }
     const badgesEl = row.querySelector('.activity-badges');
     if (badgesEl) {
-      const badgeSig = `${langKey}|${item.isError ? 1 : 0}|${item.errorCode || ''}|${item.foreground ? 1 : 0}|${item.tool || ''}`;
+      const badgeSig = `${langKey}|${item.isError ? 1 : 0}|${item.errorCode || ''}|${item.foreground ? 1 : 0}|${item.tool || ''}|${item.guardrailAudit?.decision || ''}`;
       if (badgesEl.dataset.badgeSig !== badgeSig) {
         badgesEl.dataset.badgeSig = badgeSig;
         buildActivityBadges(badgesEl, item);
@@ -1913,6 +2690,7 @@
     syncRecordingUI();
     syncXrayUI();
     syncSseIndicator();
+    renderMissionControl();
   }
 
   function escapePromptValue(str) {
@@ -1952,6 +2730,14 @@
       el.lbXrayToggle.setAttribute('aria-pressed', enabled ? 'true' : 'false');
       el.lbXrayToggle.title = t('aux.xray.toggle');
     }
+    if (el.lbXrayModeWrap) {
+      el.lbXrayModeWrap.classList.toggle('hidden', !enabled);
+      el.lbXrayModeWrap.querySelectorAll('[data-xray-mode]').forEach((btn) => {
+        const isActive = btn.dataset.xrayMode === state.xray.mode;
+        btn.classList.toggle('active', isActive);
+        btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+      });
+    }
     if (el.lbXrayRefresh) {
       el.lbXrayRefresh.classList.toggle('hidden', !enabled);
       el.lbXrayRefresh.disabled = loading;
@@ -1973,10 +2759,12 @@
       state.xray.enabled = false;
     }
     state.xray.loading = false;
+    state.xray.visionUnavailable = false;
     state.xray.error = '';
     state.xray.elements = [];
     state.xray.windowBounds = null;
     state.xray.targetKey = '';
+    state.xray.selectedBox = null;
     if (el.lbXrayLayer) {
       el.lbXrayLayer.innerHTML = '';
       el.lbXrayLayer.classList.add('hidden');
@@ -2025,6 +2813,121 @@
       box.style.height = `${height}px`;
       box._xrayRect = { left, top, width, height };
     }
+    positionXrayQuickBar();
+  }
+
+  function positionXrayQuickBar() {
+    if (!el.lbXrayLayer) return;
+    const bar = el.lbXrayLayer.querySelector('.xray-quick-bar');
+    const sel = state.xray.selectedBox;
+    if (!bar || !sel?.box?._xrayRect) return;
+    const vRect = el.lbViewport?.getBoundingClientRect?.() || { width: 420, height: 320 };
+    const bRect = sel.box._xrayRect;
+    const left = Math.max(8, Math.min(Math.max(8, vRect.width - 230), bRect.left));
+    const top = bRect.top + bRect.height + 6 <= vRect.height - 34 ? bRect.top + bRect.height + 6 : Math.max(8, bRect.top - 34);
+    bar.style.left = `${Math.round(left)}px`;
+    bar.style.top = `${Math.round(top)}px`;
+  }
+
+  async function xrayDirectClickItem(item, label) {
+    if (IS_VIEWER || !item || !state.selected?.pid || !state.selected?.windowId) return;
+    const nx = Math.max(0, Math.min(1, Number(item.rx || 0) + Number(item.rw || 0) / 2));
+    const ny = Math.max(0, Math.min(1, Number(item.ry || 0) + Number(item.rh || 0) / 2));
+    try {
+      const res = await apiFetch('/api/takeover/input', {
+        method: 'POST',
+        body: JSON.stringify({
+          pid: state.selected.pid,
+          windowId: state.selected.windowId,
+          action: 'click',
+          nx,
+          ny,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.ok === false) throw new Error(data?.error || `HTTP ${res.status}`);
+      showToast(t('aux.xray.click_ok', { label }));
+      state.lastEtag = '';
+      scheduleNextFrame(40);
+    } catch (err) {
+      showToast(t('aux.xray.click_fail', { err: err?.message || 'failed' }), { isError: true });
+    }
+  }
+
+  async function xrayAnnotateItem(item, label) {
+    if (IS_VIEWER || !item || !state.selected?.pid || !state.selected?.windowId) return;
+    const wb = state.xray.windowBounds || getSelectedWindow()?.bounds || null;
+    const ann = {
+      type: 'box',
+      label: String(label || item.role || 'Target').slice(0, 60),
+      color: '#38bdf8',
+    };
+    if (wb && Number(wb.width) > 0 && Number(wb.height) > 0) {
+      ann.coordSpace = 'screen';
+      ann.x = Math.round(Number(wb.x || 0) + Number(item.rx || 0) * Number(wb.width));
+      ann.y = Math.round(Number(wb.y || 0) + Number(item.ry || 0) * Number(wb.height));
+      ann.width = Math.max(12, Math.round(Number(item.rw || 0) * Number(wb.width)));
+      ann.height = Math.max(12, Math.round(Number(item.rh || 0) * Number(wb.height)));
+    } else {
+      const src = getXraySourceSize() || { width: 1000, height: 700 };
+      ann.x = Math.round(Number(item.rx || 0) * Number(src.width));
+      ann.y = Math.round(Number(item.ry || 0) * Number(src.height));
+      ann.width = Math.max(12, Math.round(Number(item.rw || 0) * Number(src.width)));
+      ann.height = Math.max(12, Math.round(Number(item.rh || 0) * Number(src.height)));
+    }
+    try {
+      const res = await apiFetch('/api/annotate', {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'show',
+          pid: state.selected.pid,
+          windowId: state.selected.windowId,
+          durationMs: 8000,
+          annotations: [ann],
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.ok === false) throw new Error(data?.error || `HTTP ${res.status}`);
+      if (data?.coop) applyCoopState(data.coop);
+      showToast(t('aux.xray.annotate_ok', { label }));
+    } catch (err) {
+      showToast(t('aux.xray.click_fail', { err: err?.message || 'failed' }), { isError: true });
+    }
+  }
+
+  function showXrayQuickBar(box, item, promptText, label) {
+    if (IS_VIEWER || !el.lbXrayLayer || !box) return;
+    el.lbXrayLayer.querySelector('.xray-quick-bar')?.remove?.();
+    state.xray.selectedBox = { box, item, promptText, label };
+
+    const bar = document.createElement('div');
+    bar.className = 'xray-quick-bar';
+    const stopAll = (ev) => ev.stopPropagation();
+    bar.addEventListener('pointerdown', stopAll);
+    bar.addEventListener('pointerup', stopAll);
+    bar.addEventListener('click', stopAll);
+
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'xray-quick-btn';
+    copyBtn.textContent = t('aux.xray.action_copy');
+    copyBtn.addEventListener('click', () => void copyXrayPromptForBox(box, promptText, label));
+
+    const clickBtn = document.createElement('button');
+    clickBtn.type = 'button';
+    clickBtn.className = 'xray-quick-btn xray-quick-accent';
+    clickBtn.textContent = t('aux.xray.action_click');
+    clickBtn.addEventListener('click', () => void xrayDirectClickItem(item, label));
+
+    const annBtn = document.createElement('button');
+    annBtn.type = 'button';
+    annBtn.className = 'xray-quick-btn';
+    annBtn.textContent = t('aux.xray.action_annotate');
+    annBtn.addEventListener('click', () => void xrayAnnotateItem(item, label));
+
+    bar.append(copyBtn, clickBtn, annBtn);
+    el.lbXrayLayer.append(bar);
+    positionXrayQuickBar();
   }
 
   async function copyXrayPromptForBox(box, promptText, label) {
@@ -2046,6 +2949,7 @@
   function renderXrayBoxes() {
     if (IS_VIEWER || !el.lbXrayLayer) return;
     clearXrayFlashTimers();
+    state.xray.selectedBox = null;
     el.lbXrayLayer.innerHTML = '';
     syncXrayUI();
     if (!state.xray.enabled || !state.expanded) return;
@@ -2055,6 +2959,12 @@
 
     if (state.xray.loading) {
       statusBadge.textContent = t('aux.xray.loading');
+      el.lbXrayLayer.append(statusBadge);
+      return;
+    }
+
+    if (state.xray.visionUnavailable) {
+      statusBadge.textContent = t('aux.xray.vision_unavailable');
       el.lbXrayLayer.append(statusBadge);
       return;
     }
@@ -2224,6 +3134,7 @@
           }
         }
         void copyXrayPromptForBox(box, promptText, label);
+        showXrayQuickBar(box, item, promptText, label);
       });
 
       el.lbXrayLayer.append(box);
@@ -2247,13 +3158,16 @@
     const seq = ++state.xray.reqSeq;
     state.xray.targetKey = `${pid}:${windowId}`;
     state.xray.loading = true;
+    state.xray.visionUnavailable = false;
     state.xray.error = '';
     renderXrayBoxes();
 
     try {
-      const res = await apiFetch(
-        `/api/window/elements?pid=${encodeURIComponent(pid)}&window_id=${encodeURIComponent(windowId)}&force=${force ? '1' : '0'}`,
-      );
+      const endpoint =
+        state.xray.mode === 'vision'
+          ? `/api/window/visual-regions?pid=${encodeURIComponent(pid)}&window_id=${encodeURIComponent(windowId)}&force=${force ? '1' : '0'}`
+          : `/api/window/elements?pid=${encodeURIComponent(pid)}&window_id=${encodeURIComponent(windowId)}&force=${force ? '1' : '0'}`;
+      const res = await apiFetch(endpoint);
       let data = null;
       try {
         data = await res.json();
@@ -2261,13 +3175,32 @@
         data = null;
       }
       if (seq !== state.xray.reqSeq || !state.xray.enabled || !state.expanded) return;
+      if (state.xray.mode === 'vision' && res.ok && data && data.available === false) {
+        state.xray.loading = false;
+        state.xray.visionUnavailable = true;
+        state.xray.error = '';
+        state.xray.windowBounds = data.windowBounds || null;
+        state.xray.elements = [];
+        renderXrayBoxes();
+        return;
+      }
       if (!res.ok || !data || data.ok === false) {
         throw new Error(data?.error || `HTTP ${res.status}`);
       }
       state.xray.loading = false;
+      state.xray.visionUnavailable = false;
       state.xray.error = '';
       state.xray.windowBounds = data.windowBounds || null;
-      state.xray.elements = Array.isArray(data.elements) ? data.elements : [];
+      state.xray.elements =
+        state.xray.mode === 'vision'
+          ? Array.isArray(data.regions)
+            ? data.regions
+            : Array.isArray(data.elements)
+              ? data.elements
+              : []
+          : Array.isArray(data.elements)
+            ? data.elements
+            : [];
       renderXrayBoxes();
     } catch (err) {
       if (seq !== state.xray.reqSeq || !state.xray.enabled || !state.expanded) return;
@@ -2585,6 +3518,7 @@
     syncGuidedStepUI();
     syncWatchdogUI();
     syncHandbackUI();
+    renderMissionControl();
 
     if (notifyReasonToast && !wasPaused && state.coop.paused) {
       const r = String(state.coop.reason || '').toLowerCase();
@@ -3125,6 +4059,7 @@
     syncGuidedStepUI();
     syncWatchdogUI();
     syncHandbackUI();
+    renderMissionControl();
     syncOverLightboxLayout();
     if (typeof requestAnimationFrame === 'function') {
       requestAnimationFrame(() => syncOverLightboxLayout());
@@ -3148,6 +4083,7 @@
     syncGuidedStepUI();
     syncWatchdogUI();
     syncHandbackUI();
+    renderMissionControl();
     syncOverLightboxLayout();
     repositionAnnotationsOverlay();
     scheduleNextFrame(10);
@@ -3166,6 +4102,7 @@
     }
     if (pip.activeTargetBounds !== undefined) state.activeTargetBounds = pip.activeTargetBounds || null;
     if (pip.cursor !== undefined) state.pipCursor = pip.cursor || null;
+    if (Array.isArray(pip.activeRuns)) state.activeRuns = pip.activeRuns;
 
     const lastDirect = Number(pip.lastDirectActivityAt || 0);
     const hasRecentDirectTool =
@@ -3416,6 +4353,12 @@
     const reason = typeof payload?.reason === 'string' ? payload.reason : '';
     if (reason === 'settings_updated' || reason === 'settings_reset') {
       void loadUserSettings({ initial: false });
+    }
+    if (!IS_VIEWER && (reason === 'macros_updated' || reason === 'macro_executed')) {
+      void loadMacros();
+    }
+    if (!IS_VIEWER && state.galleryOpen && reason === 'recordings_updated') {
+      void loadRecordings();
     }
     clearTimeout(stateHintTimer);
     const force = Boolean(payload?.force);
@@ -4106,6 +5049,80 @@
         ev.stopPropagation();
         void toggleRecording();
       });
+      el.btnOpenGallery?.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        openRecordingGallery();
+      });
+      el.btnGalleryClose?.addEventListener('click', closeRecordingGallery);
+      el.galleryModal?.addEventListener('click', (ev) => {
+        if (ev.target === el.galleryModal) closeRecordingGallery();
+      });
+      el.btnGalleryReveal?.addEventListener('click', () => {
+        if (state.selectedRecordingPath) void revealRecordingInFinder(state.selectedRecordingPath);
+      });
+      el.btnGalleryDelete?.addEventListener('click', () => void handleGalleryDeleteClick());
+
+      el.btnMissionControl?.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        state.missionOpen = !state.missionOpen;
+        state.lastMissionSignature = '';
+        renderMissionControl();
+      });
+      document.addEventListener('click', (ev) => {
+        if (state.missionOpen && el.missionWrap && !el.missionWrap.contains?.(ev.target)) {
+          state.missionOpen = false;
+          renderMissionControl();
+        }
+      });
+
+      el.btnReplayTimeline?.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        void replayTimeline();
+      });
+      el.btnSaveMacro?.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        openSaveMacroBar();
+      });
+      el.btnSaveMacroConfirm?.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        void confirmSaveMacro();
+      });
+      el.btnSaveMacroCancel?.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        closeSaveMacroBar();
+      });
+      el.saveMacroName?.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          void confirmSaveMacro();
+        } else if (ev.key === 'Escape') {
+          ev.preventDefault();
+          closeSaveMacroBar();
+        }
+      });
+
+      const toggleMacros = () => {
+        state.macrosOpen = !state.macrosOpen;
+        if (!state.macrosOpen) {
+          disarmMacroDelete({ rerender: false });
+          state.macroPromptId = '';
+        } else if (!state.macrosLoaded) {
+          void loadMacros();
+        }
+        state.lastMacrosSignature = '';
+        renderMacrosPanel();
+      };
+      el.macrosHead?.addEventListener('click', (ev) => {
+        if (ev.target.closest('button')) return;
+        toggleMacros();
+      });
+      el.macrosHead?.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          toggleMacros();
+        }
+      });
+
       el.btnExportSteps?.addEventListener('click', (ev) => {
         ev.stopPropagation();
         void exportActivity('run_steps');
@@ -4116,6 +5133,18 @@
       });
       el.lbXrayToggle?.addEventListener('click', () => {
         toggleXray();
+      });
+      el.lbXrayModeWrap?.querySelectorAll('[data-xray-mode]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const nextMode = btn.dataset.xrayMode === 'vision' ? 'vision' : 'ax';
+          if (state.xray.mode === nextMode) return;
+          state.xray.mode = nextMode;
+          state.xray.selectedBox = null;
+          syncXrayUI();
+          if (state.xray.enabled && state.expanded) {
+            void fetchXrayElements({ force: false });
+          }
+        });
       });
       el.lbXrayRefresh?.addEventListener('click', () => {
         if (state.xray.enabled && state.expanded) {
@@ -4611,6 +5640,9 @@
         // Fire copy directly on lbViewport pointerup so Chromium 136+ pointer capture at zoom > 1 still copies!
         lastXrayPointerOutcome = { box: down.box, kind: 'copied', at: Date.now() };
         void copyXrayPromptForBox(down.box, down.promptText, down.label);
+        if (down.box?._xrayItem) {
+          showXrayQuickBar(down.box, down.box._xrayItem, down.promptText, down.label);
+        }
       });
       el.lbViewport.addEventListener('pointercancel', (ev) => {
         if (!xrayPointerDown) return;
@@ -4666,6 +5698,11 @@
     window.addEventListener('keydown', (ev) => {
       const tag = document.activeElement?.tagName;
       if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+      if (ev.key === 'Escape' && state.galleryOpen && !IS_VIEWER) {
+        ev.preventDefault?.();
+        closeRecordingGallery();
+        return;
+      }
       if (ev.key === 'Escape' && state.expanded && !IS_VIEWER) {
         if (state.takeover) {
           ev.preventDefault?.();
@@ -4832,6 +5869,8 @@
       blobRevokeTimers.clear();
       clearTimeout(state.revokeTimer);
       clearTimeout(state.sessionRevokeTimer);
+      clearTimeout(state.macroDeleteTimer);
+      clearTimeout(state.recordingDeleteTimer);
       stageCursorOverlay?.destroy();
       lbCursorOverlay?.destroy();
       viewport.destroy();
@@ -4924,6 +5963,7 @@
     syncGuidedStepUI();
     syncWatchdogUI();
     syncHandbackUI();
+    renderMissionControl();
     syncTakeoverUI();
     syncAnnotationsButtons();
   }
@@ -4941,12 +5981,20 @@
       syncHandbackUI();
       syncTakeoverUI();
       syncAnnotationsButtons();
+      state.lastMacrosSignature = '';
+      renderMacrosPanel();
+      state.lastMissionSignature = '';
+      renderMissionControl();
+      if (state.galleryOpen) renderRecordingGalleryList();
     }
     if (state.xray.enabled && state.expanded) renderXrayBoxes();
   });
   wireEvents();
   requestHostContext();
   requestHostTheme();
+  if (!IS_VIEWER) {
+    void loadMacros();
+  }
   loadUserSettings({ initial: true })
     .then(() => (unloaded ? null : pollState({ force: true })))
     .then(() => {

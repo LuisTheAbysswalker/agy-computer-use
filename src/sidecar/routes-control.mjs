@@ -14,6 +14,8 @@ import {
 } from '../shared/constants.mjs';
 import { readJsonBody, sendJson } from './http-utils.mjs';
 import { clampAnnotationDurationMs, normalizeAnnotations, normalizeKeyToken } from './coop.mjs';
+import { generateActivityExport } from './exporter.mjs';
+import { executeStepsWithPreflight } from './macros.mjs';
 import { isForegroundToolCall } from '../pip/runtime-bridge.mjs';
 
 const TAKEOVER_ACTIONS = new Set([
@@ -152,6 +154,7 @@ export function createControlRouteHandler({
   pipManager,
   coop = null,
   watchdog = null,
+  macroStore = null,
   popoutLauncher,
   pluginUpdater,
   updateCoordinator,
@@ -182,8 +185,8 @@ export function createControlRouteHandler({
         return;
       }
       const body = await readJsonBody(req);
-      const width = Math.max(800, Math.min(2560, Math.round(Number(body.width) || DEFAULT_VIRTUAL_DISPLAY.width)));
-      const height = Math.max(600, Math.min(1600, Math.round(Number(body.height) || DEFAULT_VIRTUAL_DISPLAY.height)));
+      const width = Math.max(360, Math.min(2560, Math.round(Number(body.width) || DEFAULT_VIRTUAL_DISPLAY.width)));
+      const height = Math.max(480, Math.min(1600, Math.round(Number(body.height) || DEFAULT_VIRTUAL_DISPLAY.height)));
       const name = String(body.name || DEFAULT_VIRTUAL_DISPLAY.name).slice(0, 64);
 
       const resTool = await bridge.callTool('agent_display', {
@@ -996,14 +999,17 @@ export function createControlRouteHandler({
       let inVirtualDisplay =
         typeof body.inVirtualDisplay === 'boolean' ? body.inVirtualDisplay : undefined;
       let matchedWin = null;
+      let title = typeof body.title === 'string' ? body.title.trim() : '';
+      const url = typeof body.url === 'string' ? body.url.trim() : '';
 
-      if ((pid || windowId) && (!app || inVirtualDisplay === undefined)) {
+      if ((pid || windowId) && (!app || !title || inVirtualDisplay === undefined)) {
         matchedWin =
           typeof findWindowByTarget === 'function'
             ? await findWindowByTarget({ pid, windowId, force: false })
             : null;
         if (matchedWin) {
           if (!app && matchedWin.appName) app = String(matchedWin.appName);
+          if (!title && matchedWin.title) title = String(matchedWin.title);
           if (inVirtualDisplay === undefined) inVirtualDisplay = Boolean(matchedWin.inVirtualDisplay);
         }
       }
@@ -1023,6 +1029,8 @@ export function createControlRouteHandler({
           pid,
           windowId,
           app,
+          title,
+          url,
           foreground,
           targetDisplayKnown,
           inVirtualDisplay: resolvedInVirtual,
@@ -1659,6 +1667,167 @@ export function createControlRouteHandler({
         result: extractStructuredContent(toolRes),
         takeoverSummary,
       });
+      return;
+    }
+
+    if (pathname === '/api/timeline/replay') {
+      const body = await readJsonBody(req);
+      const conversationId = typeof body.conversationId === 'string' ? body.conversationId.trim() : '';
+      let steps = Array.isArray(body.steps) ? body.steps : null;
+      if (!steps) {
+        const entries =
+          typeof pipManager?.getActivityLog === 'function'
+            ? pipManager.getActivityLog({ limit: 40, conversationId })
+            : [];
+        const exported = generateActivityExport(entries, { format: 'run_steps' });
+        steps = Array.isArray(exported?.payload?.steps) ? exported.payload.steps : [];
+      }
+      if (!steps || steps.length === 0) {
+        sendJson(res, 400, {
+          ok: false,
+          code: 'NO_REPLAYABLE_STEPS',
+          error: 'No replayable action steps found in the current timeline',
+        });
+        return;
+      }
+      const pipSt = getPipStatus?.() || {};
+      const pid = parsePositiveInt(body.pid) || pipSt.activeTarget?.pid || null;
+      const windowId = parsePositiveInt(body.windowId ?? body.window_id) || pipSt.activeTarget?.windowId || null;
+      const matchedWin =
+        (pid || windowId) && typeof findWindowByTarget === 'function'
+          ? await findWindowByTarget({ pid, windowId, force: false }).catch(() => null)
+          : null;
+      const ac = new AbortController();
+      const onDisconnect = () => {
+        if (!res.writableEnded) ac.abort();
+      };
+      res.once('close', onDisconnect);
+      req.socket?.once('close', onDisconnect);
+      try {
+        const replayRes = await executeStepsWithPreflight({
+          steps,
+          paramValues: body.paramValues || body.params || {},
+          pid,
+          windowId,
+          app: typeof body.app === 'string' && body.app ? body.app : matchedWin?.appName || pipSt.activeTarget?.appName || '',
+          title: matchedWin?.title || '',
+          inVirtualDisplay: Boolean(matchedWin?.inVirtualDisplay),
+          targetDisplayKnown: Boolean(matchedWin),
+          bridge,
+          coop,
+          conversationId,
+          session: SESSION_LABEL,
+          signal: ac.signal,
+        });
+        capture.clearCache();
+        onStateMutated?.('timeline_replayed');
+        sendJson(res, 200, replayRes);
+      } finally {
+        res.off?.('close', onDisconnect);
+        req.socket?.off?.('close', onDisconnect);
+      }
+      return;
+    }
+
+    if (pathname === '/api/macros/save') {
+      if (!macroStore) {
+        throw new CuaError('UNSUPPORTED', 'Macro store unavailable');
+      }
+      const body = await readJsonBody(req);
+      let steps = Array.isArray(body.steps) ? body.steps : null;
+      let app = typeof body.app === 'string' ? body.app.trim() : '';
+      if (!steps || body.fromTimeline === true) {
+        const conversationId = typeof body.conversationId === 'string' ? body.conversationId.trim() : '';
+        const entries =
+          typeof pipManager?.getActivityLog === 'function'
+            ? pipManager.getActivityLog({ limit: 40, conversationId })
+            : [];
+        const exported = generateActivityExport(entries, { format: 'run_steps' });
+        steps = Array.isArray(exported?.payload?.steps) ? exported.payload.steps : [];
+        if (!app && entries.length > 0) {
+          const lastWithApp = [...entries].reverse().find((e) => e.app);
+          if (lastWithApp?.app) app = lastWithApp.app;
+        }
+      }
+      const macro = macroStore.save({
+        id: body.id || '',
+        name: body.name || '',
+        description: body.description || '',
+        app,
+        steps: steps || [],
+      });
+      onStateMutated?.('macros_updated');
+      sendJson(res, 200, { ok: true, macro, macros: macroStore.list() });
+      return;
+    }
+
+    if (pathname === '/api/macros/delete') {
+      if (!macroStore) {
+        throw new CuaError('UNSUPPORTED', 'Macro store unavailable');
+      }
+      const body = await readJsonBody(req);
+      const delRes = macroStore.remove(body.id);
+      if (!delRes.deleted) {
+        sendJson(res, 404, { ok: false, code: 'MACRO_NOT_FOUND', error: 'Macro not found' });
+        return;
+      }
+      onStateMutated?.('macros_updated');
+      sendJson(res, 200, { ok: true, deleted: true, id: delRes.id, macros: macroStore.list() });
+      return;
+    }
+
+    if (pathname === '/api/macros/run') {
+      if (!macroStore) {
+        throw new CuaError('UNSUPPORTED', 'Macro store unavailable');
+      }
+      const body = await readJsonBody(req);
+      const macro = macroStore.findByIdOrName(body.id || body.name || '');
+      if (!macro) {
+        sendJson(res, 404, { ok: false, code: 'MACRO_NOT_FOUND', error: 'Saved macro not found' });
+        return;
+      }
+      const pipSt = getPipStatus?.() || {};
+      const pid = parsePositiveInt(body.pid) || pipSt.activeTarget?.pid || null;
+      const windowId = parsePositiveInt(body.windowId ?? body.window_id) || pipSt.activeTarget?.windowId || null;
+      const matchedWin =
+        (pid || windowId) && typeof findWindowByTarget === 'function'
+          ? await findWindowByTarget({ pid, windowId, force: false }).catch(() => null)
+          : null;
+      const ac = new AbortController();
+      const onDisconnect = () => {
+        if (!res.writableEnded) ac.abort();
+      };
+      res.once('close', onDisconnect);
+      req.socket?.once('close', onDisconnect);
+      try {
+        const runRes = await executeStepsWithPreflight({
+          steps: macro.steps,
+          paramValues: body.paramValues || body.params || {},
+          pid,
+          windowId,
+          app: matchedWin?.appName || macro.app || pipSt.activeTarget?.appName || '',
+          title: matchedWin?.title || '',
+          inVirtualDisplay: Boolean(matchedWin?.inVirtualDisplay),
+          targetDisplayKnown: Boolean(matchedWin),
+          bridge,
+          coop,
+          conversationId: typeof body.conversationId === 'string' ? body.conversationId : '',
+          session: SESSION_LABEL,
+          signal: ac.signal,
+        });
+        if (runRes.ok) {
+          macroStore.recordRun(macro.id);
+        }
+        capture.clearCache();
+        onStateMutated?.('macro_executed');
+        sendJson(res, 200, {
+          ...runRes,
+          macro: macroStore.get(macro.id) || macro,
+        });
+      } finally {
+        res.off?.('close', onDisconnect);
+        req.socket?.off?.('close', onDisconnect);
+      }
       return;
     }
 

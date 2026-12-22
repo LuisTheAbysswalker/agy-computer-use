@@ -1039,13 +1039,13 @@ final class PipController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         ])
     }
 
-    private func startRecordingCommand(outputPath: String, fps: Int, windowId requestedWindowId: CGWindowID = 0) {
+    private func startRecordingCommand(outputPath: String, fps: Int, windowId requestedWindowId: CGWindowID = 0, codec: String = "h264") {
         #if canImport(ScreenCaptureKit) && canImport(AVFoundation)
         if #available(macOS 12.3, *),
            let recorder = videoRecorderAny as? WindowVideoRecorder,
            let streamer = nativeStreamerAny as? NativeWindowStreamer {
             if recorder.isActive {
-                recorder.start(outputPath: outputPath, fps: fps)
+                recorder.start(outputPath: outputPath, fps: fps, codec: codec)
                 return
             }
             guard hasNativeScreenAccess() else {
@@ -1077,11 +1077,52 @@ final class PipController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
                 return
             }
             let seedBuffer = streamer.latestCapturedPixelBuffer(for: targetWid)
-            recorder.start(outputPath: outputPath, fps: safeRecFps, windowId: targetWid, seedPixelBuffer: seedBuffer)
+            recorder.start(outputPath: outputPath, fps: safeRecFps, windowId: targetWid, seedPixelBuffer: seedBuffer, codec: codec)
             return
         }
         #endif
         emitRecordingError("recording_unavailable", outputPath: outputPath)
+    }
+
+    private func handleGrabFrameCommand(reqId: String, windowId: CGWindowID, maxDimension: Int, quality: Int) {
+        guard !reqId.isEmpty else { return }
+        #if canImport(ScreenCaptureKit)
+        if #available(macOS 12.3, *),
+           let streamer = nativeStreamerAny as? NativeWindowStreamer,
+           nativeStreamActive,
+           windowId > 0 {
+            streamer.grabJpegFrame(windowId: windowId, maxDimension: maxDimension, quality: quality) { [weak self] data, width, height in
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    if let jpeg = data, !jpeg.isEmpty, width > 0, height > 0 {
+                        self.emit([
+                            "event": "frameGrabbed",
+                            "reqId": reqId,
+                            "ok": true,
+                            "windowId": Int(windowId),
+                            "width": width,
+                            "height": height,
+                            "data": jpeg.base64EncodedString(),
+                        ])
+                    } else {
+                        self.emit([
+                            "event": "frameGrabbed",
+                            "reqId": reqId,
+                            "ok": false,
+                            "reason": "no_frame",
+                        ])
+                    }
+                }
+            }
+            return
+        }
+        #endif
+        emit([
+            "event": "frameGrabbed",
+            "reqId": reqId,
+            "ok": false,
+            "reason": "stream_inactive",
+        ])
     }
 
     private func stopRecordingCommand(emitIfIdle: Bool = true) {
@@ -2086,7 +2127,15 @@ final class PipController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
             let reqWid = (msg["windowId"] as? NSNumber)?.uint32Value ?? 0
             let outPath = (msg["outputPath"] as? String) ?? ""
             let recFps = (msg["fps"] as? NSNumber)?.intValue ?? 60
-            startRecordingCommand(outputPath: outPath, fps: recFps, windowId: reqWid)
+            let recCodec = (msg["codec"] as? String) ?? "h264"
+            startRecordingCommand(outputPath: outPath, fps: recFps, windowId: reqWid, codec: recCodec)
+
+        case "grabFrame":
+            let reqId = (msg["reqId"] as? String) ?? ""
+            let reqWid = (msg["windowId"] as? NSNumber)?.uint32Value ?? 0
+            let maxDim = (msg["maxDimension"] as? NSNumber)?.intValue ?? 960
+            let quality = (msg["quality"] as? NSNumber)?.intValue ?? 82
+            handleGrabFrameCommand(reqId: reqId, windowId: reqWid, maxDimension: maxDim, quality: quality)
 
         case "stopRecording":
             let emitIfIdle = (msg["emitIfIdle"] as? Bool) ?? true
@@ -2488,4 +2537,3 @@ final class PipController: NSObject, NSApplicationDelegate, NSWindowDelegate, WK
         }
     }
 }
-

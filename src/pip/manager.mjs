@@ -257,6 +257,7 @@ export function createPipManager({
   getServerInfo,
   settingsStore,
   discovery = null,
+  bridge = null,
   resolveWindowElements = null,
   resolveCoordinateSpace = null,
   captureThumbnail = null,
@@ -311,8 +312,11 @@ export function createPipManager({
       ? Number(thumbnailMinIntervalMs)
       : DEFAULT_THUMBNAIL_MIN_INTERVAL_MS;
 
+  const canUseDriverRecording = Boolean(bridge && typeof bridge.callTool === 'function');
   let recordingState = {
-    supported: platform === 'darwin',
+    supported: platform === 'darwin' || canUseDriverRecording,
+    backend: platform === 'darwin' ? 'native' : canUseDriverRecording ? 'driver' : 'none',
+    codec: settingsStore?.get?.()?.recordingCodec === 'hevc' ? 'hevc' : 'h264',
     active: false,
     starting: false,
     stopping: false,
@@ -331,6 +335,56 @@ export function createPipManager({
   let pendingRecordingStart = null;
   let pendingRecordingStop = null;
   let deferredReconcileAfterRecording = false;
+  const MAX_RECORDING_BOOKMARKS = 200;
+  let activeRecordingBookmarks = [];
+  const pendingFrameGrabs = new Map(); // reqId -> { resolve, timer }
+  let frameGrabSeq = 0;
+
+  function failAllFrameGrabs() {
+    for (const [, waiter] of pendingFrameGrabs) {
+      clearTimeout(waiter.timer);
+      try {
+        waiter.resolve(null);
+      } catch {
+        // Ignore settlement errors.
+      }
+    }
+    pendingFrameGrabs.clear();
+  }
+
+  function appendRecordingBookmark({ tool = '', app = '', isError = false, guardrail = null, now = Date.now() } = {}) {
+    if (!recordingState.active || !recordingState.startedAt) return;
+    if (activeRecordingBookmarks.length >= MAX_RECORDING_BOOKMARKS) return;
+    activeRecordingBookmarks.push({
+      tMs: Math.max(0, now - recordingState.startedAt),
+      ts: now,
+      tool: String(tool || 'action'),
+      app: String(app || ''),
+      label: formatActionLabel(tool || 'action', app || ''),
+      isError: Boolean(isError),
+      guardrail: guardrail ? { decision: guardrail.decision, code: guardrail.code || '', reason: guardrail.reason || '' } : null,
+    });
+  }
+
+  function persistRecordingBookmarks(outputPath) {
+    if (!outputPath || typeof outputPath !== 'string' || !outputPath.toLowerCase().endsWith('.mp4')) return;
+    try {
+      if (!existsSync(outputPath)) return;
+      const sidecarPath = outputPath.replace(/\.mp4$/i, '.events.json');
+      const payload = {
+        version: 1,
+        filename: basename(outputPath),
+        appName: recordingState.appName || '',
+        codec: recordingState.codec || 'h264',
+        startedAt: recordingState.startedAt || 0,
+        durationMs: recordingState.durationMs || 0,
+        bookmarks: activeRecordingBookmarks.slice(0, MAX_RECORDING_BOOKMARKS),
+      };
+      writeFileSync(sidecarPath, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
+    } catch {
+      // Non-fatal bookmark sidecar persistence failure must never disrupt recording finalization.
+    }
+  }
 
   function emitLiveEvent(type, payload, opts = {}) {
     if (destroyed || typeof onEvent !== 'function') return;
@@ -399,6 +453,7 @@ export function createPipManager({
     const bytes =
       Number.isFinite(Number(ev.bytes)) && Number(ev.bytes) >= 0 ? Number(ev.bytes) : recordingState.bytes;
 
+    const wasActive = recordingState.active || recordingState.stopping;
     const shouldSettleStop = Boolean(pendingRecordingStop) && (!active || Boolean(errText));
     recordingState = {
       ...recordingState,
@@ -413,6 +468,10 @@ export function createPipManager({
       bytes,
       error: errText,
     };
+
+    if (!active && wasActive && !errText && outputPath) {
+      persistRecordingBookmarks(outputPath);
+    }
 
     const snapshot = getRecordingStatus();
     emitLiveEvent('recording', snapshot);
@@ -1064,8 +1123,89 @@ export function createPipManager({
       if (phase === 'finish' && !ended) {
         scheduleActivityThumbnail(affectedRow);
       }
+      if ((phase === 'finish' || phase === 'instant') && !ended) {
+        appendRecordingBookmark({
+          tool: affectedRow.tool,
+          app: affectedRow.app,
+          isError: affectedRow.isError,
+          guardrail: affectedRow.guardrailAudit || null,
+          now,
+        });
+      }
     }
     return affectedRow;
+  }
+
+  function recordGuardrailAudit({
+    tool = '',
+    app = '',
+    pid = null,
+    windowId = null,
+    conversationId = '',
+    decision = 'allow',
+    reason = '',
+    summary = '',
+    code = '',
+    category = '',
+    ts = Date.now(),
+  } = {}) {
+    if (destroyed || !tool) return null;
+    const rawDecision = String(decision || '').trim().toLowerCase();
+    const isAllowed =
+      rawDecision === 'allow' ||
+      rawDecision === 'allow_once' ||
+      rawDecision === 'allow_session' ||
+      rawDecision === 'allow_session_cached';
+    const cleanDecision = isAllowed ? 'allow' : 'deny';
+    const audit = {
+      decision: cleanDecision,
+      rawDecision: rawDecision || cleanDecision,
+      reason: String(reason || summary || '').slice(0, 200),
+      code: String(code || category || '').slice(0, 64),
+      ts,
+    };
+    const cleanConv = String(conversationId || '');
+    for (let i = activityLog.length - 1; i >= 0; i -= 1) {
+      const row = activityLog[i];
+      const convMatches = !row.conversationId || !cleanConv || row.conversationId === cleanConv;
+      if (row.tool === tool && convMatches && Math.abs(ts - row.ts) <= 15_000) {
+        row.guardrailAudit = audit;
+        if (cleanDecision !== 'allow') {
+          row.isError = true;
+          row.errorCode = audit.code || 'GUARDRAIL_DENIED';
+        }
+        emitLiveEvent('activity', { ...row }, { conversationId: row.conversationId });
+        appendRecordingBookmark({ tool, app: row.app || app, isError: cleanDecision !== 'allow', guardrail: audit, now: ts });
+        return row;
+      }
+    }
+    const row = {
+      id: ++activityLogSeq,
+      ts,
+      tool: String(tool),
+      app: String(app || ''),
+      session: '',
+      conversationId: cleanConv,
+      pid: pid || null,
+      windowId: windowId || null,
+      phase: cleanDecision === 'allow' ? 'finish' : 'blocked',
+      durationMs: 0,
+      ended: false,
+      source: 'guardrail',
+      isError: cleanDecision !== 'allow',
+      errorCode: cleanDecision !== 'allow' ? audit.code || 'GUARDRAIL_DENIED' : null,
+      foreground: false,
+      stepSpec: null,
+      thumbnailId: null,
+      guardrailAudit: audit,
+    };
+    activityLog.push(row);
+    while (activityLog.length > MAX_ACTIVITY_LOG) {
+      activityLog.shift();
+    }
+    emitLiveEvent('activity', { ...row }, { conversationId: row.conversationId });
+    appendRecordingBookmark({ tool, app, isError: cleanDecision !== 'allow', guardrail: audit, now: ts });
+    return row;
   }
   let displayedRunKey = '';
   let lastShownSnapshot = null;
@@ -1283,6 +1423,39 @@ export function createPipManager({
             emitLiveEvent('pip', getStatus());
           } else if (ev.event === 'recordingState') {
             handleRecordingHelperEvent(ev);
+          } else if (ev.event === 'frameGrabbed') {
+            const reqId = typeof ev.reqId === 'string' ? ev.reqId : '';
+            const waiter = reqId ? pendingFrameGrabs.get(reqId) : null;
+            if (waiter) {
+              pendingFrameGrabs.delete(reqId);
+              clearTimeout(waiter.timer);
+              const rawB64 =
+                typeof ev.data === 'string' && ev.data.length > 0
+                  ? ev.data
+                  : typeof ev.b64 === 'string' && ev.b64.length > 0
+                    ? ev.b64
+                    : '';
+              if (ev.ok === true && rawB64) {
+                try {
+                  const buf = Buffer.from(rawB64, 'base64');
+                  if (buf.length > 0) {
+                    waiter.resolve({
+                      buffer: buf,
+                      width: Number(ev.width) || 0,
+                      height: Number(ev.height) || 0,
+                      format: 'jpeg',
+                      mimeType: 'image/jpeg',
+                    });
+                  } else {
+                    waiter.resolve(null);
+                  }
+                } catch {
+                  waiter.resolve(null);
+                }
+              } else {
+                waiter.resolve(null);
+              }
+            }
           } else if (
             ev.event === 'doubleEscPause' ||
             ev.event === 'humanMouseOverride' ||
@@ -1326,6 +1499,7 @@ export function createPipManager({
         expanded = false;
         globalMonitorAvailable = null;
         lastShownSnapshot = null;
+        failAllFrameGrabs();
         abortActiveRecordingOnHelperDrop('PiP helper exited during recording');
         emitLiveEvent('pip', getStatus());
       }
@@ -1339,6 +1513,7 @@ export function createPipManager({
         expanded = false;
         globalMonitorAvailable = null;
         lastShownSnapshot = null;
+        failAllFrameGrabs();
         abortActiveRecordingOnHelperDrop(`PiP helper error: ${err.message}`);
         emitLiveEvent('pip', getStatus());
       }
@@ -2780,11 +2955,12 @@ export function createPipManager({
     };
   }
 
-  async function startRecording({ pid = null, windowId = null, appName = '', fps = 60 } = {}) {
+  async function startRecording({ pid = null, windowId = null, appName = '', fps = 60, codec: requestedCodec = '' } = {}) {
     if (destroyed) {
       throw new CuaError('DISCONNECTED', 'PiP manager has been destroyed');
     }
-    if (platform !== 'darwin') {
+    const useDriverBackend = platform !== 'darwin' && canUseDriverRecording;
+    if (platform !== 'darwin' && !useDriverBackend) {
       throw new CuaError('UNSUPPORTED_PLATFORM', 'Window recording is supported on macOS only');
     }
     if (recordingState.stopping || pendingRecordingStop) {
@@ -2794,9 +2970,15 @@ export function createPipManager({
       throw new CuaError('RECORDING_ALREADY_ACTIVE', 'A recording is already in progress');
     }
 
+    const configuredCodec = settingsStore?.get?.()?.recordingCodec === 'hevc' ? 'hevc' : 'h264';
+    const codec = requestedCodec === 'hevc' ? 'hevc' : requestedCodec === 'h264' ? 'h264' : configuredCodec;
+    activeRecordingBookmarks = [];
+
     // Acquire starting lock atomically BEFORE any await so concurrent callers fail closed immediately.
     recordingState = {
       ...recordingState,
+      backend: useDriverBackend ? 'driver' : 'native',
+      codec,
       starting: true,
       error: null,
     };
@@ -2806,6 +2988,52 @@ export function createPipManager({
       const numWid = Number(windowId);
       const hasPid = Number.isInteger(numPid) && numPid > 0;
       const hasWid = Number.isInteger(numWid) && numWid > 0;
+
+      if (useDriverBackend) {
+        const activeRun =
+          runs.get(displayedRunKey) ||
+          selectBestRun(activeConversationId, { includeAutoDisabled: true, includeDismissed: true });
+        const resolvedPid = hasPid ? numPid : activeRun?.activeTarget?.pid || null;
+        const resolvedWid = hasWid ? numWid : activeRun?.activeTarget?.windowId || null;
+        const resolvedApp =
+          String(appName || activeRun?.activeTarget?.appName || activeRun?.actionApp || '').trim() || 'Window';
+        try {
+          mkdirSync(resolvedRecordingDir, { recursive: true });
+        } catch {
+          throw new CuaError('RECORDING_DIR_ERROR', 'Unable to create recordings directory');
+        }
+        const filename = buildRecordingFilename(resolvedApp);
+        const outputPath = join(resolvedRecordingDir, filename);
+        const safeFps = Math.max(15, Math.min(60, Math.round(Number(fps) || 30)));
+        const args = { output_path: outputPath, fps: safeFps };
+        if (resolvedPid) args.pid = resolvedPid;
+        if (resolvedWid) args.window_id = resolvedWid;
+        await bridge.callTool('start_recording', args, { timeoutMs: safeRecordingTimeoutMs });
+        recordingState = {
+          ...recordingState,
+          supported: true,
+          backend: 'driver',
+          codec,
+          active: true,
+          starting: false,
+          stopping: false,
+          outputPath,
+          filename,
+          dir: resolvedRecordingDir,
+          pid: resolvedPid,
+          windowId: resolvedWid,
+          appName: resolvedApp,
+          startedAt: Date.now(),
+          durationMs: 0,
+          frameCount: 0,
+          bytes: 0,
+          error: null,
+        };
+        const snap = getRecordingStatus();
+        emitLiveEvent('recording', snap);
+        return snap;
+      }
+
       const currentRun = runs.get(displayedRunKey) || null;
       const targetDiffers =
         (hasPid && currentRun?.activeTarget?.pid !== numPid) ||
@@ -2855,6 +3083,8 @@ export function createPipManager({
       recordingState = {
         ...recordingState,
         supported: true,
+        backend: 'native',
+        codec,
         active: false,
         starting: true,
         stopping: false,
@@ -2888,7 +3118,7 @@ export function createPipManager({
         pendingRecordingStart = { resolve: resolvePromise, reject: rejectPromise, timer };
       });
 
-      if (!sendHelper({ cmd: 'startRecording', outputPath, fps: safeFps, windowId: resolvedWid })) {
+      if (!sendHelper({ cmd: 'startRecording', outputPath, fps: safeFps, windowId: resolvedWid, codec })) {
         const w = clearRecordingWaiter('start');
         recordingState = {
           ...recordingState,
@@ -2920,6 +3150,33 @@ export function createPipManager({
       throw new CuaError('DISCONNECTED', 'PiP manager has been destroyed');
     }
     if (!recordingState.active && !recordingState.starting && !recordingState.stopping) {
+      return getRecordingStatus();
+    }
+    if (recordingState.backend === 'driver' && canUseDriverRecording) {
+      recordingState = { ...recordingState, stopping: true };
+      try {
+        await bridge.callTool('stop_recording', {}, { timeoutMs: Math.max(safeRecordingTimeoutMs, 6_000) });
+      } finally {
+        const durationMs = recordingState.startedAt ? Math.max(0, Date.now() - recordingState.startedAt) : recordingState.durationMs;
+        let bytes = recordingState.bytes || 0;
+        try {
+          if (recordingState.outputPath && existsSync(recordingState.outputPath)) {
+            bytes = statSync(recordingState.outputPath).size;
+          }
+        } catch {
+          // Ignore stat error.
+        }
+        recordingState = {
+          ...recordingState,
+          active: false,
+          starting: false,
+          stopping: false,
+          durationMs,
+          bytes,
+        };
+        persistRecordingBookmarks(recordingState.outputPath);
+        emitLiveEvent('recording', getRecordingStatus());
+      }
       return getRecordingStatus();
     }
     if (!proc || proc.killed) {
@@ -2979,9 +3236,60 @@ export function createPipManager({
     return waitPromise;
   }
 
+  function grabNativeFrame({ windowId = null, maxDimension = 960, quality = 72, timeoutMs = 450 } = {}) {
+    if (
+      destroyed ||
+      platform !== 'darwin' ||
+      !proc ||
+      proc.killed ||
+      proc.exitCode !== null ||
+      streamMode !== 'scstream'
+    ) {
+      return Promise.resolve(null);
+    }
+    const targetWid = Number(windowId);
+    if (!Number.isInteger(targetWid) || targetWid <= 0) {
+      return Promise.resolve(null);
+    }
+    const displayedWid =
+      runs.get(displayedRunKey)?.activeTarget?.windowId ||
+      lastShownSnapshot?.windowId ||
+      recordingState.windowId ||
+      0;
+    if (!displayedWid || displayedWid !== targetWid) {
+      return Promise.resolve(null);
+    }
+    if (pendingFrameGrabs.size >= 4) {
+      return Promise.resolve(null);
+    }
+    const reqId = `fg_${++frameGrabSeq}`;
+    const safeTimeout = Math.max(100, Math.min(2_000, Math.round(Number(timeoutMs) || 450)));
+    return new Promise((resolvePromise) => {
+      const timer = setTimeout(() => {
+        pendingFrameGrabs.delete(reqId);
+        resolvePromise(null);
+      }, safeTimeout);
+      timer.unref?.();
+      pendingFrameGrabs.set(reqId, { resolve: resolvePromise, timer });
+      const sent = sendHelper({
+        cmd: 'grabFrame',
+        reqId,
+        windowId: targetWid,
+        maxDimension: Math.max(160, Math.min(2560, Math.round(Number(maxDimension) || 960))),
+        quality: Math.max(30, Math.min(95, Math.round(Number(quality) || 72))),
+      });
+      if (!sent) {
+        pendingFrameGrabs.delete(reqId);
+        clearTimeout(timer);
+        resolvePromise(null);
+      }
+    });
+  }
+
   function destroy() {
     destroyed = true;
     activityLogGen += 1;
+    failAllFrameGrabs();
     const wasRecording = Boolean(
       recordingState.active || recordingState.starting || recordingState.stopping,
     );
@@ -3374,9 +3682,11 @@ export function createPipManager({
     setExpanded,
     setPinned,
     reportActivity,
+    recordGuardrailAudit,
     getActivityLog,
     clearActivityLog,
     getThumbnail,
+    grabNativeFrame,
     startRecording,
     stopRecording,
     getRecordingStatus,

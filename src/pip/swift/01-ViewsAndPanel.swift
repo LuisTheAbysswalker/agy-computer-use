@@ -199,4 +199,3 @@ final class VideoHostView: NSView {
         CATransaction.commit()
     }
 }
-

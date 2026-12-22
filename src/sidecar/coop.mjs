@@ -337,6 +337,7 @@ export function createCoopCoordinator({
   onEvent = null,
   onSyncCoopConfig = null,
   onGuardrailRequested = null,
+  onGuardrailAudited = null,
   onCoopAttention = null,
   onActionAnnotate = null,
   onClearAnnotations = null,
@@ -1093,6 +1094,8 @@ export function createCoopCoordinator({
     pid = null,
     windowId = null,
     app = '',
+    title = '',
+    url = '',
     inVirtualDisplay = false,
     foreground = undefined,
     targetDisplayKnown = true,
@@ -1134,12 +1137,34 @@ export function createCoopCoordinator({
     // 2. Sensitive Action Guardrails (fail-closed on timeout / deny / disconnect).
     const settings = settingsStore?.get?.() || DEFAULT_SETTINGS;
     let guardrailResult = null;
+    const emitGuardrailAudit = (decision, classification) => {
+      if (typeof onGuardrailAudited !== 'function') return;
+      try {
+        onGuardrailAudited({
+          tool: cleanTool,
+          app: cleanText(app, 96),
+          pid: Number.isInteger(Number(pid)) && Number(pid) > 0 ? Number(pid) : null,
+          windowId: Number.isInteger(Number(windowId)) && Number(windowId) > 0 ? Number(windowId) : null,
+          category: classification?.category || '',
+          summary: classification?.summary || cleanTool,
+          decision,
+          conversationId: cleanText(conversationId, 128),
+          session: cleanText(session, 96),
+        });
+      } catch {
+        // Non-fatal audit hook failure.
+      }
+    };
     if (settings.guardrailsEnabled !== false) {
       const classification = classifyGuardrailAction({
         tool: cleanTool,
         args,
         app,
+        title,
+        url,
         protectedApps: settings.guardrailsProtectedApps,
+        sensitiveKeywords: settings.guardrailsSensitiveKeywords,
+        guardedTools: settings.guardrailsGuardedTools,
       });
       if (classification.highRisk) {
         const scopeKey = cleanText(conversationId, 128) || cleanText(session, 96) || '__default__';
@@ -1150,6 +1175,7 @@ export function createCoopCoordinator({
             category: classification.category,
             signature: classification.signature,
           };
+          emitGuardrailAudit('allow_session_cached', classification);
         } else {
           const decisionOutcome = await requestGuardrailApproval({
             tool: cleanTool,
@@ -1163,6 +1189,7 @@ export function createCoopCoordinator({
             signal,
           });
           if (!decisionOutcome.allow) {
+            emitGuardrailAudit(decisionOutcome.code === 'GUARDRAIL_TIMEOUT' ? 'timeout' : 'deny', classification);
             return {
               allow: false,
               code: decisionOutcome.code || 'GUARDRAIL_DENIED',
@@ -1173,6 +1200,7 @@ export function createCoopCoordinator({
               coop: getState(),
             };
           }
+          emitGuardrailAudit(decisionOutcome.decision || 'allow_once', classification);
           guardrailResult = {
             decision: decisionOutcome.decision,
             category: classification.category,
@@ -1723,6 +1751,12 @@ export function createCoopCoordinator({
     guardrailQueue.length = 0;
   }
 
+  function handleDoubleEsc() {
+    const wasPaused = paused;
+    handleHelperCoopEvent({ event: 'doubleEscPause' });
+    return { paused, triggered: !wasPaused && paused };
+  }
+
   return {
     getState,
     pause,
@@ -1738,6 +1772,7 @@ export function createCoopCoordinator({
     recordTakeoverAction,
     getTakeoverSummary,
     handbackTakeover,
+    handleDoubleEsc,
     handleHelperCoopEvent,
     syncHelperConfig,
     destroy,

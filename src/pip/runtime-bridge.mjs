@@ -1487,3 +1487,65 @@ export async function waitForSidecarUserStep(
     };
   }
 }
+
+/**
+ * Forward optional local synthetic `run_macro` MCP calls directly to Sidecar `POST /api/macros/run`.
+ */
+export async function runSidecarMacro(
+  payload,
+  { filePath = resolveRuntimeFilePath(), fetchFn = globalThis.fetch, timeoutMs = 120_000, signal = null } = {},
+) {
+  if (typeof fetchFn !== 'function') {
+    return { ok: false, reachable: false, code: 'SIDECAR_UNAVAILABLE', error: 'Fetch implementation unavailable' };
+  }
+  if (signal?.aborted) {
+    return { ok: false, reachable: false, aborted: true, code: 'CANCELLED', error: 'Macro run aborted by caller' };
+  }
+  const endpoint = readRuntimeEndpoint(filePath);
+  if (!endpoint) {
+    return {
+      ok: false,
+      reachable: false,
+      code: 'SIDECAR_UNAVAILABLE',
+      error: 'AGY Computer Use Sidecar is not running; cannot execute desktop macro.',
+    };
+  }
+  const safeTimeout =
+    Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0 ? Number(timeoutMs) : 120_000;
+  const timeoutSignal = AbortSignal.timeout(safeTimeout);
+  const combinedSignal =
+    signal && typeof AbortSignal.any === 'function'
+      ? AbortSignal.any([signal, timeoutSignal])
+      : signal || timeoutSignal;
+  try {
+    const res = await fetchFn(`${endpoint.origin}/api/macros/run`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Sidecar-Token': endpoint.token,
+      },
+      body: JSON.stringify(payload || {}),
+      signal: combinedSignal,
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data || typeof data !== 'object') {
+      return {
+        ok: false,
+        reachable: true,
+        code: data?.code || 'MACRO_RUN_FAILED',
+        error: data?.error || `Sidecar /api/macros/run returned HTTP ${res.status}`,
+      };
+    }
+    return { reachable: true, ...data };
+  } catch (err) {
+    if (signal?.aborted) {
+      return { ok: false, reachable: false, aborted: true, code: 'CANCELLED', error: 'Macro run aborted by caller' };
+    }
+    return {
+      ok: false,
+      reachable: false,
+      code: 'SIDECAR_UNAVAILABLE',
+      error: err?.message || 'Sidecar /api/macros/run request failed',
+    };
+  }
+}

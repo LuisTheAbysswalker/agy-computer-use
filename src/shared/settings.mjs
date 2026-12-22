@@ -20,6 +20,14 @@ const VALID_FORMATS = new Set(['jpeg', 'png']);
 const VALID_PIP_CORNERS = new Set(['top-right', 'bottom-right', 'top-left', 'bottom-left']);
 const VALID_PIP_SIZES = new Set(['compact', 'medium', 'large']);
 const VALID_LANGUAGES = new Set(['auto', 'zh-CN', 'en']);
+const VALID_RECORDING_CODECS = new Set(['h264', 'hevc']);
+const VALID_GUARDED_TOOLS = new Set([
+  'kill_app',
+  'run_script',
+  'replay_trajectory',
+  'clipboard_write',
+  'browser_set_input_files',
+]);
 const TOOL_NAME_RE = /^[a-z][a-z0-9_]{0,63}$/;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 
@@ -67,6 +75,11 @@ export const DEFAULT_SETTINGS = Object.freeze({
     'System Settings',
     'Bitwarden',
   ]),
+  // Customizable Guardrail Policy Engine (v0.7.0)
+  guardrailsSensitiveKeywords: Object.freeze([]),
+  guardrailsGuardedTools: Object.freeze(['kill_app', 'replay_trajectory']),
+  // Native Recording Codec ('h264' | 'hevc', v0.7.0)
+  recordingCodec: 'h264',
   // Lightweight Background Watchdog (v0.5.0, zero external API keys)
   watchdogEnabled: true,
   watchdogStallSec: 25,
@@ -167,6 +180,19 @@ function sanitizeProtectedAppsArray(raw, fallback = DEFAULT_SETTINGS.guardrailsP
     seenLower.add(key);
     out.push(bounded);
     if (out.length >= 32) break;
+  }
+  return out;
+}
+
+function sanitizeGuardedToolsArray(raw, fallback = DEFAULT_SETTINGS.guardrailsGuardedTools) {
+  if (!Array.isArray(raw)) return [...fallback];
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    const clean = String(item || '').trim().toLowerCase();
+    if (!VALID_GUARDED_TOOLS.has(clean) || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
   }
   return out;
 }
@@ -297,7 +323,7 @@ export function sanitizeSettings(patch = {}, base = DEFAULT_SETTINGS) {
         : Boolean(current.autoFollow ?? DEFAULT_SETTINGS.autoFollow),
     virtualDisplayWidth: clampInt(
       input.virtualDisplayWidth ?? current.virtualDisplayWidth,
-      800,
+      360,
       2560,
       DEFAULT_SETTINGS.virtualDisplayWidth,
     ),
@@ -347,6 +373,17 @@ export function sanitizeSettings(patch = {}, base = DEFAULT_SETTINGS) {
       input.guardrailsProtectedApps !== undefined
         ? sanitizeProtectedAppsArray(input.guardrailsProtectedApps)
         : sanitizeProtectedAppsArray(current.guardrailsProtectedApps),
+    guardrailsSensitiveKeywords:
+      input.guardrailsSensitiveKeywords !== undefined
+        ? sanitizeProtectedAppsArray(input.guardrailsSensitiveKeywords, [])
+        : sanitizeProtectedAppsArray(current.guardrailsSensitiveKeywords, []),
+    guardrailsGuardedTools:
+      input.guardrailsGuardedTools !== undefined
+        ? sanitizeGuardedToolsArray(input.guardrailsGuardedTools)
+        : sanitizeGuardedToolsArray(current.guardrailsGuardedTools),
+    recordingCodec: VALID_RECORDING_CODECS.has(String(input.recordingCodec ?? current.recordingCodec).trim().toLowerCase())
+      ? String(input.recordingCodec ?? current.recordingCodec).trim().toLowerCase()
+      : DEFAULT_SETTINGS.recordingCodec,
     watchdogEnabled:
       typeof input.watchdogEnabled === 'boolean'
         ? input.watchdogEnabled
@@ -411,6 +448,8 @@ export function createSettingsStore({ filePath = resolveSettingsPath() } = {}) {
       extraTools: [...snap.extraTools],
       disableTools: [...snap.disableTools],
       guardrailsProtectedApps: [...snap.guardrailsProtectedApps],
+      guardrailsSensitiveKeywords: [...snap.guardrailsSensitiveKeywords],
+      guardrailsGuardedTools: [...snap.guardrailsGuardedTools],
     };
   }
 

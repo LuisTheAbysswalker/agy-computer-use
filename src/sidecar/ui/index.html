@@ -20,6 +20,16 @@
             <span class="dot"></span>
             <span id="live-pill-text">IDLE</span>
           </span>
+          <div id="mission-wrap" class="mission-wrap hidden">
+            <button type="button" id="btn-mission-control" class="mission-pill" aria-expanded="false">
+              <span id="mission-alert-dot" class="mission-alert-dot hidden" aria-hidden="true"></span>
+              <span id="mission-pill-label">1 会话</span>
+            </button>
+            <div id="mission-dropdown" class="mission-dropdown hidden" role="menu">
+              <div class="mission-dropdown-head" data-i18n="aux.mission.title">活跃任务总览</div>
+              <div id="mission-list" class="mission-list"></div>
+            </div>
+          </div>
           <span id="sse-dot" class="sse-dot hidden" data-i18n-title="aux.sse_live" title="Real-time SSE connected" aria-hidden="true"></span>
         </div>
         <div class="topbar-actions">
@@ -29,6 +39,12 @@
               <rect x="7.8" y="7.4" width="4.8" height="4.2" rx="1" fill="currentColor" fill-opacity="0.22" />
             </svg>
             <span id="pip-toggle-label" data-i18n="aux.pip_btn">悬浮 PiP</span>
+          </button>
+          <button id="btn-open-gallery" class="icon-btn" data-i18n-title="aux.gallery.btn" title="录屏画廊" aria-label="Recordings">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="1.8" y="3.2" width="12.4" height="9.6" rx="1.8" />
+              <path d="M6.6 6.2l3.4 1.8-3.4 1.8V6.2z" fill="currentColor" stroke="none" />
+            </svg>
           </button>
           <button id="btn-open-settings" class="icon-btn" data-i18n-title="aux.settings_title" title="打开设置与诊断页" aria-label="Settings">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45">
@@ -233,6 +249,12 @@
               <span id="activity-count-badge" class="count-badge">0</span>
             </div>
             <div class="activity-head-actions">
+              <button type="button" id="btn-replay-timeline" class="activity-action-btn activity-action-accent" data-i18n-title="aux.timeline.replay" title="回放">
+                <span id="replay-timeline-label" data-i18n="aux.timeline.replay">回放</span>
+              </button>
+              <button type="button" id="btn-save-macro" class="activity-action-btn" data-i18n-title="aux.timeline.save_macro" title="存为宏">
+                <span id="save-macro-label" data-i18n="aux.timeline.save_macro">存为宏</span>
+              </button>
               <button type="button" id="btn-export-steps" class="activity-action-btn" data-i18n-title="aux.timeline.export_steps" title="Export Steps">
                 <span id="export-steps-label" data-i18n="aux.timeline.export_steps">Steps</span>
               </button>
@@ -244,9 +266,26 @@
               </button>
             </div>
           </div>
+          <div id="save-macro-bar" class="save-macro-bar hidden">
+            <input type="text" id="save-macro-name" class="agent-paused-note" maxlength="80" data-i18n-placeholder="aux.timeline.save_macro_placeholder" placeholder="输入宏名称…" />
+            <button type="button" id="btn-save-macro-confirm" class="console-btn console-btn-sm console-btn-primary" data-i18n="aux.timeline.save_macro_confirm">保存</button>
+            <button type="button" id="btn-save-macro-cancel" class="console-btn console-btn-sm" data-i18n="aux.macros.params_cancel">取消</button>
+          </div>
           <div id="activity-filmstrip" class="activity-filmstrip hidden" role="list"></div>
           <div id="filmstrip-preview" class="filmstrip-preview hidden"></div>
           <div id="activity-list" class="activity-list hidden" role="list"></div>
+        </section>
+
+        <!-- Collapsible Desktop Macros Library (Admin Aux Pane only) -->
+        <section id="macros-panel" class="sessions-panel macros-panel">
+          <div class="sessions-head" id="macros-head" role="button" tabindex="0" aria-expanded="false">
+            <div class="activity-head-left">
+              <span class="activity-chevron" id="macros-chevron">▸</span>
+              <span class="window-panel-title" data-i18n="aux.macros.title">桌面宏库</span>
+              <span id="macros-count-badge" class="count-badge">0</span>
+            </div>
+          </div>
+          <div id="macros-list" class="sessions-list hidden" role="list"></div>
         </section>
 
         <!-- Collapsible Active Sessions Manager (Admin Aux Pane only) -->
@@ -320,6 +359,10 @@
             </span>
             <span id="lb-xray-label" data-i18n="aux.xray.toggle">X-Ray</span>
           </button>
+          <div id="lb-xray-mode-wrap" class="xray-mode-switch hidden" role="group" aria-label="X-Ray source">
+            <button type="button" class="xray-mode-btn active" data-xray-mode="ax" data-i18n="aux.xray.mode_ax">AX 树</button>
+            <button type="button" class="xray-mode-btn" data-xray-mode="vision" data-i18n="aux.xray.mode_vision">视觉</button>
+          </div>
           <button id="lb-xray-refresh" class="glass-btn glass-btn-icon hidden" type="button" data-i18n-title="aux.xray.refresh" title="Refresh X-Ray" aria-label="Refresh X-Ray">
             <span id="lb-xray-refresh-icon" class="svg-glyph" aria-hidden="true">
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6M13.5 2.5v2.9h-2.9"/></svg>
@@ -362,6 +405,33 @@
       <div class="lightbox-foot">
         <span data-i18n="aux.lb_foot">滚轮缩放 · 按住拖拽平移 · 双击重置 · Esc 退出</span>
         <span id="lb-perf">--</span>
+      </div>
+    </div>
+
+    <!-- Admin-only Recording Gallery & Action Bookmarks Modal -->
+    <div id="gallery-modal" class="gallery-modal hidden" role="dialog" aria-modal="true" aria-label="Recording Gallery">
+      <div class="gallery-dialog">
+        <div class="gallery-head">
+          <span class="gallery-title" data-i18n="aux.gallery.title">录屏画廊与动作书签</span>
+          <button type="button" id="btn-gallery-close" class="icon-btn icon-btn-sm" aria-label="Close">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg>
+          </button>
+        </div>
+        <div class="gallery-body">
+          <div id="gallery-player-wrap" class="gallery-player-wrap hidden">
+            <video id="gallery-video" class="gallery-video" controls playsinline preload="metadata"></video>
+            <div class="gallery-player-meta">
+              <span id="gallery-active-name" class="gallery-active-name"></span>
+              <div class="gallery-player-actions">
+                <button type="button" id="btn-gallery-reveal" class="console-btn console-btn-sm" data-i18n="aux.gallery.reveal">在访达中显示</button>
+                <button type="button" id="btn-gallery-delete" class="console-btn console-btn-sm console-btn-danger" data-i18n="aux.gallery.delete">删除</button>
+              </div>
+            </div>
+            <div class="gallery-bookmarks-head" data-i18n="aux.gallery.bookmarks">动作书签（点击跳转）</div>
+            <div id="gallery-bookmarks" class="gallery-bookmarks"></div>
+          </div>
+          <div id="gallery-list" class="gallery-list" role="list"></div>
+        </div>
       </div>
     </div>
 

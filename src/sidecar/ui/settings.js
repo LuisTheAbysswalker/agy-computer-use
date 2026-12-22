@@ -85,13 +85,13 @@
       name: 'recording',
       bytes: 706,
       summary: 'Record session actions and screenshots via action + arguments (filtered by default).',
-      description: 'Record this session actions and screenshots. Pass action (start_recording, stop_recording, get_recording_state, replay_trajectory, or install_ffmpeg) and arguments holding its input object. Filtered off by default.',
+      description: 'Record this session actions and screenshots. Pass action (start_recording, stop_recording, or get_recording_state) and arguments holding its input object. Filtered off by default.',
       params: [
         {
           name: 'action',
           type: 'string',
           required: true,
-          enumValues: ['start_recording', 'stop_recording', 'get_recording_state', 'replay_trajectory', 'install_ffmpeg'],
+          enumValues: ['start_recording', 'stop_recording', 'get_recording_state'],
           description: 'Name of the recording tool to invoke.',
         },
         { name: 'arguments', type: 'object', required: false, description: 'Input object for the selected recording tool.' },
@@ -376,6 +376,10 @@
     if (!state.settings) return;
     const s = state.settings;
     const packedMode = isPackedProfile(s.toolProfile);
+    $('btn-switch-packed')?.addEventListener('click', () => {
+      savePatch({ toolProfile: 'packed' }, t('toast.profile_switched', { profile: 'packed' }));
+    });
+
     document.querySelectorAll('#profile-segmented .seg-btn').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.profile === s.toolProfile);
     });
@@ -623,6 +627,76 @@
     if (state.selectedToolName) {
       renderToolModal();
     }
+    renderPackedGuideBanner();
+  }
+
+  function renderPackedGuideBanner() {
+    const banner = $('packed-guide-banner');
+    if (!banner) return;
+    const show = Boolean(
+      state.driverStatus?.available &&
+        state.driverStatus?.capabilities?.packedMcp === true &&
+        state.settings &&
+        !isPackedProfile(state.settings.toolProfile),
+    );
+    banner.classList.toggle('hidden', !show);
+  }
+
+  function renderPerfSparkline(cs) {
+    const p50El = $('perf-p50-val');
+    const p95El = $('perf-p95-val');
+    const savedEl = $('perf-saved-val');
+    const scEl = $('perf-scstream-val');
+    const svgEl = $('perf-sparkline-svg');
+    const emptyEl = $('perf-sparkline-empty');
+    if (!p50El && !svgEl) return;
+
+    const stats = cs && typeof cs === 'object' ? cs : {};
+    const savedKb = Math.round((Number(stats.bytesSaved) || 0) / 1024);
+    if (p50El) p50El.textContent = stats.p50LatencyMs ? `${stats.p50LatencyMs} ms` : '--';
+    if (p95El) p95El.textContent = stats.p95LatencyMs ? `${stats.p95LatencyMs} ms` : '--';
+    if (savedEl) savedEl.textContent = `${savedKb} KB`;
+    if (scEl) scEl.textContent = String(Number(stats.nativeStreamHits || 0));
+
+    if (!svgEl) return;
+    const samples = Array.isArray(stats.recentLatencies)
+      ? stats.recentLatencies.map(Number).filter((n) => Number.isFinite(n) && n >= 0)
+      : [];
+    if (samples.length < 2) {
+      svgEl.innerHTML = '';
+      emptyEl?.classList.remove('hidden');
+      return;
+    }
+    emptyEl?.classList.add('hidden');
+
+    const W = 360;
+    const H = 56;
+    const padX = 4;
+    const padY = 6;
+    const maxVal = Math.max(10, ...samples);
+    const minVal = Math.min(...samples);
+    const span = Math.max(1, maxVal - minVal);
+    const stepX = (W - padX * 2) / Math.max(1, samples.length - 1);
+
+    const pts = samples.map((val, idx) => {
+      const x = Math.round((padX + idx * stepX) * 10) / 10;
+      const norm = (val - minVal) / span;
+      const y = Math.round((H - padY - norm * (H - padY * 2)) * 10) / 10;
+      return { x, y };
+    });
+    const linePts = pts.map((p) => `${p.x},${p.y}`).join(' ');
+    const lastPt = pts[pts.length - 1];
+    const firstPt = pts[0];
+    const areaPts = `${firstPt.x},${H - 2} ${linePts} ${lastPt.x},${H - 2}`;
+
+    svgEl.innerHTML =
+      `<defs><linearGradient id="perf-spark-grad" x1="0" y1="0" x2="0" y2="1">` +
+      `<stop offset="0%" stop-color="currentColor" stop-opacity="0.28"/>` +
+      `<stop offset="100%" stop-color="currentColor" stop-opacity="0.02"/>` +
+      `</linearGradient></defs>` +
+      `<polygon class="perf-spark-area" points="${areaPts}" fill="url(#perf-spark-grad)"/>` +
+      `<polyline class="perf-spark-line" points="${linePts}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>` +
+      `<circle class="perf-spark-dot" cx="${lastPt.x}" cy="${lastPt.y}" r="3" fill="currentColor"/>`;
   }
 
   function openToolModal(toolName) {
@@ -827,6 +901,9 @@
       }
     }
     $('set-format').value = s.streamFormat;
+    if ($('set-recording-codec')) {
+      $('set-recording-codec').value = s.recordingCodec === 'hevc' ? 'hevc' : 'h264';
+    }
     $('set-quality').value = String(s.jpegQuality);
     $('set-quality-val').textContent = String(s.jpegQuality);
     const isPng = s.streamFormat === 'png';
@@ -877,6 +954,27 @@
     if ($('guardrails-apps-count')) {
       $('guardrails-apps-count').textContent = t('settings.coop.apps_count', { count: protectedApps.length });
     }
+    const sensitiveKeywords = Array.isArray(s.guardrailsSensitiveKeywords) ? s.guardrailsSensitiveKeywords : [];
+    if ($('set-guardrails-keywords')) {
+      $('set-guardrails-keywords').value = sensitiveKeywords.join(', ');
+      $('set-guardrails-keywords').disabled = !guardrailsEnabled;
+    }
+    if ($('guardrails-keywords-count')) {
+      $('guardrails-keywords-count').textContent = t('settings.coop.keywords_count', { count: sensitiveKeywords.length });
+    }
+    if ($('btn-save-guardrails-keywords')) {
+      $('btn-save-guardrails-keywords').disabled = !guardrailsEnabled;
+    }
+    $('row-guardrails-keywords')?.classList.toggle('row-disabled', !guardrailsEnabled);
+
+    const guardedToolsSet = new Set(
+      Array.isArray(s.guardrailsGuardedTools) ? s.guardrailsGuardedTools : ['kill_app', 'replay_trajectory'],
+    );
+    document.querySelectorAll('#guardrails-tools-grid input[data-guardrail-tool]').forEach((cb) => {
+      cb.checked = guardedToolsSet.has(cb.dataset.guardrailTool);
+      cb.disabled = !guardrailsEnabled;
+    });
+    $('row-guardrails-tools')?.classList.toggle('row-disabled', !guardrailsEnabled);
     const watchdogEnabled = s.watchdogEnabled !== false;
     const watchdogStallSec = Math.max(10, Math.min(120, Math.round(Number(s.watchdogStallSec ?? 25) || 25)));
     if ($('set-watchdog-enabled')) $('set-watchdog-enabled').checked = watchdogEnabled;
@@ -943,7 +1041,7 @@
     const d = state.diagnostics;
     if (!d) return;
 
-    const verText = `v${d.version || BOOT.version || '0.6.3'}`;
+    const verText = `v${d.version || BOOT.version || '0.7.0'}`;
     if ($('nav-version')) $('nav-version').textContent = verText;
     if ($('about-version')) $('about-version').textContent = verText;
 
@@ -1051,6 +1149,7 @@
     if ($('kpi-perf-dot')) {
       $('kpi-perf-dot').className = `status-dot ${cs.avgLatencyMs ? 'dot-ok' : 'dot-accent'}`;
     }
+    renderPerfSparkline(cs);
 
     // Telemetry toggle
     if (typeof d.telemetryEnabled === 'boolean') {
@@ -1893,6 +1992,7 @@
         diagOut.textContent = state.driverDiagnoseText;
       }
     }
+    renderPackedGuideBanner();
   }
 
   function renderCursorWorkshop() {
@@ -2804,6 +2904,10 @@
       }
     });
 
+    $('btn-switch-packed')?.addEventListener('click', () => {
+      savePatch({ toolProfile: 'packed' }, t('toast.profile_switched', { profile: 'packed' }));
+    });
+
     document.querySelectorAll('#profile-segmented .seg-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         savePatch(
@@ -2946,6 +3050,31 @@
       savePatch({ guardrailsProtectedApps: list }, t('settings.coop.apps_saved', { count: list.length }));
     };
     $('btn-save-guardrails-apps')?.addEventListener('click', saveProtectedApps);
+    const saveSensitiveKeywords = () => {
+      const ta = $('set-guardrails-keywords');
+      if (!ta) return;
+      const list =
+        typeof SHARED?.parseProtectedAppsInput === 'function'
+          ? SHARED.parseProtectedAppsInput(ta.value)
+          : String(ta.value || '')
+              .split(/[\n,;]+/)
+              .map((x) => x.trim())
+              .filter(Boolean)
+              .slice(0, 32);
+      savePatch({ guardrailsSensitiveKeywords: list }, t('settings.coop.keywords_saved', { count: list.length }));
+    };
+    $('btn-save-guardrails-keywords')?.addEventListener('click', saveSensitiveKeywords);
+    document.querySelectorAll('#guardrails-tools-grid input[data-guardrail-tool]').forEach((cb) => {
+      cb.addEventListener('change', () => {
+        const checked = [];
+        document.querySelectorAll('#guardrails-tools-grid input[data-guardrail-tool]').forEach((elCb) => {
+          if (elCb.checked && elCb.dataset.guardrailTool) {
+            checked.push(elCb.dataset.guardrailTool);
+          }
+        });
+        savePatch({ guardrailsGuardedTools: checked });
+      });
+    });
     $('set-watchdog-enabled')?.addEventListener('change', (ev) => {
       savePatch({ watchdogEnabled: Boolean(ev.target.checked) });
     });
@@ -2967,6 +3096,9 @@
     });
     $('set-format')?.addEventListener('change', (ev) => {
       savePatch({ streamFormat: ev.target.value });
+    });
+    $('set-recording-codec')?.addEventListener('change', (ev) => {
+      savePatch({ recordingCodec: ev.target.value });
     });
     $('set-quality')?.addEventListener('input', (ev) => {
       $('set-quality-val').textContent = ev.target.value;
@@ -3009,7 +3141,7 @@
       const blobUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = blobUrl;
-      a.download = `agy-computer-use-settings-v${BOOT.version || '0.6.3'}.json`;
+      a.download = `agy-computer-use-settings-v${BOOT.version || '0.7.0'}.json`;
       document.body.append(a);
       a.click();
       a.remove();
@@ -3104,7 +3236,13 @@
             count: state.settings.guardrailsProtectedApps.length,
           });
         }
+        if ($('guardrails-keywords-count') && Array.isArray(state.settings.guardrailsSensitiveKeywords)) {
+          $('guardrails-keywords-count').textContent = t('settings.coop.keywords_count', {
+            count: state.settings.guardrailsSensitiveKeywords.length,
+          });
+        }
         renderToolsSection();
+        renderPackedGuideBanner();
       }
       if (state.resetArmed && $('btn-reset-all')) {
         $('btn-reset-all').textContent = t('host.reset.confirm');

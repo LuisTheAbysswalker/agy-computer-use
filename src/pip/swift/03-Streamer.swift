@@ -58,6 +58,9 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
     private var pendingSourceScale: CGFloat? = nil
     private let outputQueue = DispatchQueue(label: "agy.cu.pip.sck", qos: .userInteractive)
     private let windowBoundsQueue = DispatchQueue(label: "agy.cu.pip.bounds", qos: .utility)
+    private let grabQueue = DispatchQueue(label: "agy.cu.pip.grab", qos: .userInitiated)
+    private static let grabColorSpace: CGColorSpace = CGColorSpaceCreateDeviceRGB()
+    private lazy var grabCiContext: CIContext = CIContext(options: [.useSoftwareRenderer: false])
     private var windowBoundsProbeInFlight: Bool = false
 
     var onStateChange: ((Bool, Int, Bool) -> Void)?
@@ -86,6 +89,53 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
             return nil
         }
         return lastCapturedPixelBuffer
+    }
+
+    /// Hardware-encode the latest SCStream pixel buffer as a resized JPEG off the capture queue
+    /// and release the CVPixelBuffer reference immediately to preserve SCStream's queueDepth=6 pool.
+    func grabJpegFrame(
+        windowId: CGWindowID,
+        maxDimension: Int,
+        quality: Int,
+        completion: @escaping (Data?, Int, Int) -> Void
+    ) {
+        guard let pixelBuffer = latestCapturedPixelBuffer(for: windowId) else {
+            completion(nil, 0, 0)
+            return
+        }
+        let clampedEdge = max(120, min(2400, maxDimension))
+        let clampedQuality = max(20, min(100, quality))
+        grabQueue.async { [weak self] in
+            guard let self = self else {
+                completion(nil, 0, 0)
+                return
+            }
+            let srcW = CVPixelBufferGetWidth(pixelBuffer)
+            let srcH = CVPixelBufferGetHeight(pixelBuffer)
+            guard srcW >= 16, srcH >= 16 else {
+                completion(nil, 0, 0)
+                return
+            }
+            var image = CIImage(cvPixelBuffer: pixelBuffer)
+            let maxSrc = max(srcW, srcH)
+            var outW = srcW
+            var outH = srcH
+            if maxSrc > clampedEdge {
+                let scale = CGFloat(clampedEdge) / CGFloat(maxSrc)
+                image = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+                outW = max(16, Int((CGFloat(srcW) * scale).rounded()))
+                outH = max(16, Int((CGFloat(srcH) * scale).rounded()))
+            }
+            let opts: [CIImageRepresentationOption: Any] = [
+                kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: CGFloat(clampedQuality) / 100.0
+            ]
+            let jpegData = self.grabCiContext.jpegRepresentation(
+                of: image,
+                colorSpace: Self.grabColorSpace,
+                options: opts
+            )
+            completion(jpegData, outW, outH)
+        }
     }
 
     func isStreamingOrStarting(windowId: CGWindowID) -> Bool {
@@ -672,4 +722,3 @@ final class NativeWindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @u
     }
 }
 #endif
-

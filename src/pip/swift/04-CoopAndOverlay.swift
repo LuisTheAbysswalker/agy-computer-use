@@ -977,4 +977,3 @@ final class GlobalCoopMonitor {
         onHumanMouseOverride?(roundedDist, Self.nowEpochMs())
     }
 }
-

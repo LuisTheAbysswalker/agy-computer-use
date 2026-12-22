@@ -23,6 +23,7 @@ import {
   parseElementsFromTreeMarkdown,
   preflightSidecarAction,
   resolveRuntimeFilePath,
+  runSidecarMacro,
   waitForSidecarUserStep,
 } from '../pip/runtime-bridge.mjs';
 import { DEFAULT_SETTINGS } from '../shared/settings.mjs';
@@ -157,6 +158,30 @@ export const WAIT_FOR_USER_STEP_TOOL = Object.freeze({
       conversation_id: CONVERSATION_ID_PROP_SCHEMA,
     },
     required: ['instruction'],
+  },
+});
+
+export const RUN_MACRO_TOOL = Object.freeze({
+  name: 'run_macro',
+  description:
+    'Execute a saved AGY Computer Use desktop macro by ID or name through the local Sidecar with full Pause & Guardrail protection and optional parameter substitution.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      macro: {
+        type: 'string',
+        description: 'Saved macro ID or exact name.',
+      },
+      params: {
+        type: 'object',
+        description: 'Optional parameter map substituting <INPUT_TEXT> or {{param}} placeholders.',
+        additionalProperties: { type: 'string' },
+      },
+      pid: { type: 'integer', description: 'Optional target process ID override.' },
+      window_id: { type: 'integer', description: 'Optional target window ID override.' },
+      conversation_id: CONVERSATION_ID_PROP_SCHEMA,
+    },
+    required: ['macro'],
   },
 });
 
@@ -302,6 +327,7 @@ export function createMcpFilterProxy({
   onPreflight = null,
   onAnnotate = null,
   onWaitForUserStep = null,
+  onRunMacro = null,
   runtimeFilePath = null,
   fetchFn = globalThis.fetch,
   preflightTimeoutMs = 185_000,
@@ -537,6 +563,25 @@ export function createMcpFilterProxy({
       }
     }
     return annotateSidecarScreen(payload, {
+      filePath: getSidecarRuntimePath(),
+      fetchFn,
+      signal,
+    });
+  }
+
+  async function invokeSidecarRunMacro(payload, { signal = null } = {}) {
+    if (signal?.aborted) {
+      return { ok: false, reachable: false, aborted: true, code: 'CANCELLED', error: 'Macro run aborted by caller' };
+    }
+    if (typeof onRunMacro === 'function') {
+      try {
+        const res = await onRunMacro(payload, { signal });
+        return res && typeof res === 'object' ? { reachable: res.reachable !== false, ...res } : { ok: false, code: 'MACRO_RUN_FAILED', error: 'Invalid response' };
+      } catch (err) {
+        return { ok: false, code: 'MACRO_RUN_FAILED', error: err?.message || 'Macro handler failed' };
+      }
+    }
+    return runSidecarMacro(payload, {
       filePath: getSidecarRuntimePath(),
       fetchFn,
       signal,
@@ -1313,7 +1358,14 @@ export function createMcpFilterProxy({
 
           const effectivePolicy = getEffectivePolicy();
           const filtered = augmentToolSchemasWithConversationId(effectivePolicy.filterTools(upstreamTools));
-          for (const localTool of [ANNOTATE_SCREEN_TOOL, WAIT_FOR_USER_STEP_TOOL]) {
+          const localToolsToInject = [ANNOTATE_SCREEN_TOOL, WAIT_FOR_USER_STEP_TOOL];
+          if (
+            Array.isArray(effectivePolicy.extraTools) &&
+            effectivePolicy.extraTools.includes(RUN_MACRO_TOOL.name)
+          ) {
+            localToolsToInject.push(RUN_MACRO_TOOL);
+          }
+          for (const localTool of localToolsToInject) {
             if (
               effectivePolicy.isAllowed(localTool.name) &&
               !filtered.some((t) => t && t.name === localTool.name)
@@ -1720,6 +1772,65 @@ export function createMcpFilterProxy({
     emitActivity(activity);
   }
 
+  async function handleSyntheticRunMacro(msg, preflightEntry = null) {
+    const entry =
+      preflightEntry ||
+      (() => {
+        const created = { abortController: new AbortController(), cancelled: false };
+        if (hasRequestId(msg)) preflightEntries.set(msg.id, created);
+        return created;
+      })();
+    const cleanupEntry = () => {
+      if (hasRequestId(msg) && preflightEntries.get(msg.id) === entry) {
+        preflightEntries.delete(msg.id);
+      }
+    };
+    const args = msg.params?.arguments && typeof msg.params.arguments === 'object' ? msg.params.arguments : {};
+    const macroRef = String(args.macro || args.id || args.name || '').trim();
+    if (!macroRef) {
+      cleanupEntry();
+      if (!closed && !entry.cancelled && hasRequestId(msg)) {
+        writeToolCallError(msg.id, 'INVALID_ARGUMENT', 'macro must be a non-empty macro ID or name', { tool: 'run_macro' });
+      }
+      return;
+    }
+    const payload = {
+      id: macroRef,
+      name: macroRef,
+      paramValues: args.params && typeof args.params === 'object' ? args.params : {},
+      conversationId: String(args.conversation_id || args._conversation_id || msg.params?._meta?.conversationId || '').trim(),
+    };
+    if (args.pid !== undefined) payload.pid = args.pid;
+    if (args.window_id !== undefined || args.windowId !== undefined) payload.windowId = args.window_id ?? args.windowId;
+    let res;
+    try {
+      res = await invokeSidecarRunMacro(payload, { signal: entry.abortController.signal });
+    } finally {
+      cleanupEntry();
+    }
+    if (closed || entry.cancelled || res?.aborted || !hasRequestId(msg)) return;
+    if (!res?.ok) {
+      writeToolCallError(msg.id, res?.code || 'MACRO_RUN_FAILED', res?.error || 'Desktop macro execution failed', {
+        tool: 'run_macro',
+        ...(res && typeof res === 'object' ? { completedSteps: res.completedSteps, totalSteps: res.totalSteps } : {}),
+      });
+      return;
+    }
+    writeClient({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        content: [
+          {
+            type: 'text',
+            text: `Executed macro "${res.macroName || macroRef}" (${res.completedSteps ?? 0}/${res.totalSteps ?? 0} steps in ${res.durationMs ?? 0}ms).`,
+          },
+        ],
+        structuredContent: res,
+      },
+    });
+  }
+
   async function handleSyntheticAnnotateScreen(msg, preflightEntry = null) {
     const entry =
       preflightEntry ||
@@ -2005,6 +2116,9 @@ export function createMcpFilterProxy({
       if (toolName === 'wait_for_user_step') {
         return handleSyntheticWaitForUserStep(msg, preflightEntry);
       }
+      if (toolName === 'run_macro') {
+        return handleSyntheticRunMacro(msg, preflightEntry);
+      }
 
       const rawArgs = msg.params?.arguments && typeof msg.params.arguments === 'object' ? msg.params.arguments : {};
       const metaConvId = String(
@@ -2020,12 +2134,18 @@ export function createMcpFilterProxy({
         const currentSettings = settingsStore?.get?.() || null;
         const guardrailsEnabled = currentSettings ? currentSettings.guardrailsEnabled !== false : true;
         const protectedApps = currentSettings?.guardrailsProtectedApps || DEFAULT_SETTINGS.guardrailsProtectedApps;
+        const sensitiveKeywords =
+          currentSettings?.guardrailsSensitiveKeywords || DEFAULT_SETTINGS.guardrailsSensitiveKeywords;
+        const guardedTools =
+          currentSettings?.guardrailsGuardedTools || DEFAULT_SETTINGS.guardrailsGuardedTools;
         const localClass = guardrailsEnabled
           ? classifyGuardrailAction({
               tool: toolName,
               args: rawArgs,
               app: activity?.app || '',
               protectedApps,
+              sensitiveKeywords,
+              guardedTools,
             })
           : { highRisk: false, category: '', signature: '', summary: '' };
 
@@ -2210,13 +2330,15 @@ export function createMcpFilterProxy({
     const isAllowedToolCall = msg.method === 'tools/call' && getEffectivePolicy().isAllowed(toolName);
     const isSyntheticWaitStep = isAllowedToolCall && toolName === 'wait_for_user_step';
     const isSyntheticAnnotate = isAllowedToolCall && toolName === 'annotate_screen';
+    const isSyntheticMacro = isAllowedToolCall && toolName === 'run_macro';
     const isAsyncWriteCall =
       isAllowedToolCall &&
       !isSyntheticAnnotate &&
       !isSyntheticWaitStep &&
+      !isSyntheticMacro &&
       isWriteOrInteractiveTool(toolName, rawToolArgs) &&
       (typeof onPreflight === 'function' || hasSidecarRuntime);
-    const isQueuedAsyncTool = isAsyncWriteCall || isSyntheticAnnotate || isSyntheticWaitStep;
+    const isQueuedAsyncTool = isAsyncWriteCall || isSyntheticAnnotate || isSyntheticWaitStep || isSyntheticMacro;
 
     const shardKey = extractQueueShardKey(msg);
     const existingShard = dispatchShards.get(shardKey);

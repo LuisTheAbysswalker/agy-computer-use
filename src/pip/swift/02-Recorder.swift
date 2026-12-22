@@ -30,7 +30,7 @@ private protocol PixelBufferWriterSession: AnyObject {
 }
 
 private protocol PixelBufferWriterFactory {
-    func makeSession(outputURL: URL, width: Int, height: Int, fps: Int) throws -> PixelBufferWriterSession
+    func makeSession(outputURL: URL, width: Int, height: Int, fps: Int, useHevc: Bool) throws -> PixelBufferWriterSession
 }
 
 @available(*, deprecated, message: "macOS 12.3+ AVAssetWriter compatibility backend")
@@ -39,21 +39,25 @@ private final class CompatAssetWriterSession: PixelBufferWriterSession {
     private let input: AVAssetWriterInput
     private let adaptor: AVAssetWriterInputPixelBufferAdaptor
 
-    init(outputURL: URL, width: Int, height: Int, fps: Int) throws {
+    init(outputURL: URL, width: Int, height: Int, fps: Int, useHevc: Bool = false) throws {
         let nextWriter = try AVAssetWriter(outputURL: outputURL, fileType: .mp4)
         nextWriter.shouldOptimizeForNetworkUse = false
         nextWriter.movieFragmentInterval = CMTime(seconds: 2, preferredTimescale: 600)
 
         let pixels = Double(width * height)
-        let targetBitrate = max(2_500_000, min(18_000_000, Int(pixels * Double(max(15, fps)) * 0.09)))
-        let compressionProps: [String: Any] = [
+        let baseBitrate = max(2_500_000, min(18_000_000, Int(pixels * Double(max(15, fps)) * 0.09)))
+        let targetBitrate = useHevc ? max(1_500_000, Int(Double(baseBitrate) * 0.58)) : baseBitrate
+        var compressionProps: [String: Any] = [
             AVVideoAverageBitRateKey: targetBitrate,
             AVVideoExpectedSourceFrameRateKey: fps,
             AVVideoMaxKeyFrameIntervalKey: max(30, fps * 2),
-            AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
         ]
+        if !useHevc {
+            compressionProps[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel
+        }
+        let codecType: AVVideoCodecType = useHevc ? AVVideoCodecType.hevc : AVVideoCodecType.h264
         let videoSettings: [String: Any] = [
-            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoCodecKey: codecType,
             AVVideoWidthKey: width,
             AVVideoHeightKey: height,
             AVVideoCompressionPropertiesKey: compressionProps,
@@ -115,23 +119,23 @@ private final class CompatAssetWriterSession: PixelBufferWriterSession {
 
 private struct CompatAssetWriterFactory: PixelBufferWriterFactory {
     @available(*, deprecated)
-    private func createCompatSession(outputURL: URL, width: Int, height: Int, fps: Int) throws -> PixelBufferWriterSession {
-        try CompatAssetWriterSession(outputURL: outputURL, width: width, height: height, fps: fps)
+    private func createCompatSession(outputURL: URL, width: Int, height: Int, fps: Int, useHevc: Bool) throws -> PixelBufferWriterSession {
+        try CompatAssetWriterSession(outputURL: outputURL, width: width, height: height, fps: fps, useHevc: useHevc)
     }
 
-    func makeSession(outputURL: URL, width: Int, height: Int, fps: Int) throws -> PixelBufferWriterSession {
-        return try (self as CompatAssetWriterFactoryBridge).bridgeMakeSession(outputURL: outputURL, width: width, height: height, fps: fps)
+    func makeSession(outputURL: URL, width: Int, height: Int, fps: Int, useHevc: Bool) throws -> PixelBufferWriterSession {
+        return try (self as CompatAssetWriterFactoryBridge).bridgeMakeSession(outputURL: outputURL, width: width, height: height, fps: fps, useHevc: useHevc)
     }
 }
 
 private protocol CompatAssetWriterFactoryBridge {
-    func bridgeMakeSession(outputURL: URL, width: Int, height: Int, fps: Int) throws -> PixelBufferWriterSession
+    func bridgeMakeSession(outputURL: URL, width: Int, height: Int, fps: Int, useHevc: Bool) throws -> PixelBufferWriterSession
 }
 
 extension CompatAssetWriterFactory: CompatAssetWriterFactoryBridge {
     @available(*, deprecated)
-    func bridgeMakeSession(outputURL: URL, width: Int, height: Int, fps: Int) throws -> PixelBufferWriterSession {
-        try createCompatSession(outputURL: outputURL, width: width, height: height, fps: fps)
+    func bridgeMakeSession(outputURL: URL, width: Int, height: Int, fps: Int, useHevc: Bool) throws -> PixelBufferWriterSession {
+        try createCompatSession(outputURL: outputURL, width: width, height: height, fps: fps, useHevc: useHevc)
     }
 }
 
@@ -151,6 +155,7 @@ final class WindowVideoRecorder: @unchecked Sendable {
     private var outputURL: URL? = nil
     private var outputPath: String = ""
     private var targetFps: Int = 60
+    private var targetUseHevc: Bool = false
     private var writerWidth: Int = 0
     private var writerHeight: Int = 0
     private var startedAtMs: Int64 = 0
@@ -246,10 +251,12 @@ final class WindowVideoRecorder: @unchecked Sendable {
         outputPath rawPath: String,
         fps: Int = 60,
         windowId: CGWindowID = 0,
-        seedPixelBuffer: CVPixelBuffer? = nil
+        seedPixelBuffer: CVPixelBuffer? = nil,
+        codec rawCodec: String = "h264"
     ) {
         let cleanPath = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
         let clampedFps = max(1, min(60, fps))
+        let wantHevc = rawCodec.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "hevc"
         var claimedStart = false
         stateLock.lock()
         if !_isRecording && !_isStarting && !_isStopping {
@@ -324,6 +331,7 @@ final class WindowVideoRecorder: @unchecked Sendable {
             self.outputURL = url
             self.outputPath = cleanPath
             self.targetFps = clampedFps
+            self.targetUseHevc = wantHevc
             self.startedAtMs = self.nowEpochMs()
             self.setStateFlags(recording: true, starting: false, stopping: false, windowId: windowId)
 
@@ -407,12 +415,26 @@ final class WindowVideoRecorder: @unchecked Sendable {
         let alignedH = max(16, rawH & ~1)
 
         do {
-            let session = try writerFactory.makeSession(outputURL: url, width: alignedW, height: alignedH, fps: targetFps)
+            let session = try writerFactory.makeSession(outputURL: url, width: alignedW, height: alignedH, fps: targetFps, useHevc: targetUseHevc)
             self.writerSession = session
             self.writerWidth = alignedW
             self.writerHeight = alignedH
             return true
         } catch {
+            if targetUseHevc {
+                // Graceful fallback to H.264 if hardware HEVC encoder is unavailable on older Macs.
+                do {
+                    let fallback = try writerFactory.makeSession(outputURL: url, width: alignedW, height: alignedH, fps: targetFps, useHevc: false)
+                    self.targetUseHevc = false
+                    self.writerSession = fallback
+                    self.writerWidth = alignedW
+                    self.writerHeight = alignedH
+                    return true
+                } catch {
+                    failActiveRecordingOnQueue(reason: "writer_init_failed: \(error.localizedDescription)")
+                    return false
+                }
+            }
             failActiveRecordingOnQueue(reason: "writer_init_failed: \(error.localizedDescription)")
             return false
         }
@@ -729,4 +751,3 @@ final class WindowVideoRecorder: @unchecked Sendable {
     }
 }
 #endif
-
