@@ -1,0 +1,316 @@
+// Shared zero-build Coop HTTP & state controller for Aux Pane (`app.js`) and Floating PiP (`pip.js`).
+// Classic IIFE (zero ES module imports) for 100% compatibility with Antigravity `plugin://` and WKWebView.
+(function (globalScope) {
+  function parseSseData(ev) {
+    try {
+      return ev && typeof ev.data === 'string' ? JSON.parse(ev.data) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function normalizeGuardrailEvent(raw) {
+    if (!raw || typeof raw !== 'object') return undefined;
+    if (raw.cleared === true || raw.resolved === true || raw.pendingGuardrail === null || raw.pending === null) {
+      return null;
+    }
+    if (raw.pendingGuardrail && raw.pendingGuardrail.id) {
+      return raw.pendingGuardrail;
+    }
+    if (raw.guardrail && raw.guardrail.id) {
+      return raw.guardrail;
+    }
+    if (raw.id) {
+      return raw;
+    }
+    return null;
+  }
+
+  async function postJson(apiFetch, url, payload = {}) {
+    const res = await apiFetch(url, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data?.ok === false) {
+      const err = new Error(data?.error || `HTTP ${res.status}`);
+      err.status = res.status;
+      err.code = data?.code || '';
+      err.data = data;
+      throw err;
+    }
+    return data;
+  }
+
+  function createCoopClient({
+    apiFetch,
+    state,
+    isReadOnly = () => false,
+    getConversationId = () => '',
+    applyCoopState,
+    syncGuidedStep,
+    syncWatchdog,
+    syncHandback,
+    syncGuardrail,
+    syncAgentPause,
+    showToast,
+    formatMessage,
+    defaultErrorText = 'failed',
+    onHandbackCleared = null,
+    onResumeCleared = null,
+  }) {
+    const msg = (key, fallback, vars) => formatMessage(key, fallback, vars);
+
+    function applyGuardrailEvent(raw) {
+      if (isReadOnly()) return;
+      const normalized = normalizeGuardrailEvent(raw);
+      if (normalized === undefined) return;
+      state.coop.pendingGuardrail = normalized;
+      syncGuardrail?.();
+    }
+
+    async function resolveGuidedStep(action) {
+      if (isReadOnly() || state.guidedStepBusy) return;
+      const gs = state.coop.guidedStep;
+      if (!gs?.id) return;
+      state.guidedStepBusy = true;
+      syncGuidedStep?.();
+      try {
+        const data = await postJson(apiFetch, '/api/coop/step/resolve', { id: gs.id, action });
+        if (data?.coop) {
+          applyCoopState(data.coop);
+        } else {
+          state.coop.guidedStep = null;
+          syncGuidedStep?.();
+        }
+        const toastKey =
+          action === 'next'
+            ? 'coop.step.toast_next'
+            : action === 'skip'
+              ? 'coop.step.toast_skip'
+              : 'coop.step.toast_cancel';
+        showToast(msg(toastKey, action));
+      } catch (err) {
+        showToast(msg('coop.step.toast_fail', 'Step failed: {err}', { err: err?.message || defaultErrorText }), {
+          isError: true,
+        });
+      } finally {
+        state.guidedStepBusy = false;
+        syncGuidedStep?.();
+      }
+    }
+
+    async function dismissWatchdogAlert() {
+      if (isReadOnly() || state.watchdogBusy) return;
+      const wd = state.coop.watchdogAlert;
+      if (!wd?.id) return;
+      state.watchdogBusy = true;
+      syncWatchdog?.();
+      try {
+        const data = await postJson(apiFetch, '/api/coop/watchdog/dismiss', { id: wd.id });
+        if (data?.coop) {
+          applyCoopState(data.coop);
+        } else {
+          state.coop.watchdogAlert = null;
+          syncWatchdog?.();
+        }
+        showToast(msg('coop.watchdog.toast_dismissed', 'Watchdog alert dismissed'));
+      } catch (err) {
+        showToast(
+          msg('coop.watchdog.toast_dismiss_fail', 'Dismiss failed: {err}', { err: err?.message || defaultErrorText }),
+          { isError: true },
+        );
+      } finally {
+        state.watchdogBusy = false;
+        syncWatchdog?.();
+      }
+    }
+
+    async function commitWatchdogTakeover({ wdId = '' } = {}) {
+      const needPause = !state.coop.paused;
+      if (!needPause && !wdId) return;
+      state.watchdogBusy = true;
+      syncWatchdog?.();
+      try {
+        if (needPause) {
+          try {
+            const pauseData = await postJson(apiFetch, '/api/agent/pause', { reason: 'watchdog_takeover' });
+            if (pauseData?.coop) {
+              applyCoopState(pauseData.coop);
+            } else {
+              state.coop.paused = true;
+              state.coop.reason = 'watchdog_takeover';
+              syncAgentPause?.();
+            }
+          } catch (err) {
+            showToast(
+              msg('coop.toast_pause_fail', 'Pause failed: {err}', { err: err?.message || defaultErrorText }),
+              { isError: true },
+            );
+          }
+        }
+        if (wdId) {
+          try {
+            const disData = await postJson(apiFetch, '/api/coop/watchdog/dismiss', { id: wdId });
+            if (disData?.coop) {
+              applyCoopState(disData.coop);
+            } else {
+              state.coop.watchdogAlert = null;
+              syncWatchdog?.();
+            }
+          } catch (err) {
+            showToast(
+              msg('coop.watchdog.toast_dismiss_fail', 'Dismiss failed: {err}', { err: err?.message || defaultErrorText }),
+              { isError: true },
+            );
+          }
+        }
+      } finally {
+        state.watchdogBusy = false;
+        syncWatchdog?.();
+      }
+    }
+
+    async function handBackToAgent({ note = '' } = {}) {
+      if (isReadOnly() || state.handbackBusy) return;
+      const cleanNote = String(note || '').trim();
+      state.handbackBusy = true;
+      syncHandback?.();
+      try {
+        const payload = { resumeAgent: true };
+        if (cleanNote) payload.note = cleanNote;
+        const convId = getConversationId();
+        if (convId) payload.conversationId = convId;
+        const data = await postJson(apiFetch, '/api/takeover/handback', payload);
+        state.localTakeoverCount = 0;
+        state.coop.takeoverSummary = null;
+        if (data?.coop) {
+          applyCoopState(data.coop);
+        }
+        onHandbackCleared?.(data);
+        syncHandback?.();
+        showToast(
+          data?.resumed
+            ? msg('coop.handback.toast_ok_resumed', 'Handed back & resumed Agent')
+            : msg('coop.handback.toast_ok', 'Handed control back to Agent'),
+        );
+      } catch (err) {
+        showToast(
+          msg('coop.handback.toast_fail', 'Hand-back failed: {err}', { err: err?.message || defaultErrorText }),
+          { isError: true },
+        );
+      } finally {
+        state.handbackBusy = false;
+        syncHandback?.();
+      }
+    }
+
+    async function resolveGuardrailDecision(decision) {
+      if (isReadOnly() || state.guardrailBusy) return;
+      const gr = state.coop.pendingGuardrail;
+      if (!gr?.id) return;
+      state.guardrailBusy = true;
+      syncGuardrail?.();
+      try {
+        const data = await postJson(apiFetch, '/api/guardrail/resolve', { id: gr.id, decision });
+        if (data?.coop) {
+          applyCoopState(data.coop);
+        } else {
+          state.coop.pendingGuardrail = null;
+          syncGuardrail?.();
+        }
+        const msgKey =
+          decision === 'allow_once'
+            ? 'coop.guardrail.toast_allowed_once'
+            : decision === 'allow_session'
+              ? 'coop.guardrail.toast_allowed_session'
+              : 'coop.guardrail.toast_denied';
+        showToast(msg(msgKey, decision));
+      } catch (err) {
+        showToast(
+          msg('coop.guardrail.toast_fail', 'Guardrail failed: {err}', { err: err?.message || defaultErrorText }),
+          { isError: true },
+        );
+      } finally {
+        state.guardrailBusy = false;
+        syncGuardrail?.();
+      }
+    }
+
+    async function pauseAgentExecution(reason = 'manual') {
+      if (isReadOnly() || state.coopBusy) return;
+      state.coopBusy = true;
+      syncAgentPause?.();
+      try {
+        const data = await postJson(apiFetch, '/api/agent/pause', { reason });
+        if (data?.coop) {
+          applyCoopState(data.coop);
+        } else {
+          state.coop.paused = true;
+          state.coop.reason = reason;
+          syncAgentPause?.();
+        }
+        showToast(msg('coop.toast_paused', 'Agent paused'));
+      } catch (err) {
+        showToast(msg('coop.toast_pause_fail', 'Pause failed: {err}', { err: err?.message || defaultErrorText }), {
+          isError: true,
+        });
+      } finally {
+        state.coopBusy = false;
+        syncAgentPause?.();
+      }
+    }
+
+    async function resumeAgentExecution({ abort = false, note = '' } = {}) {
+      if (isReadOnly() || state.coopBusy) return;
+      state.coopBusy = true;
+      syncAgentPause?.();
+      try {
+        const payload = abort ? { abort: true } : {};
+        const cleanNote = String(note || '').trim();
+        if (!abort && cleanNote) payload.note = cleanNote;
+        const convId = getConversationId();
+        if (convId) payload.conversationId = convId;
+        const data = await postJson(apiFetch, '/api/agent/resume', payload);
+        onResumeCleared?.(data);
+        if (data?.coop) {
+          applyCoopState(data.coop);
+        } else {
+          state.coop.paused = false;
+          state.coop.reason = '';
+          syncAgentPause?.();
+        }
+        showToast(
+          abort
+            ? msg('coop.toast_aborted', 'Aborted pending action')
+            : msg('coop.toast_resumed', 'Agent resumed'),
+        );
+      } catch (err) {
+        showToast(msg('coop.toast_resume_fail', 'Resume failed: {err}', { err: err?.message || defaultErrorText }), {
+          isError: true,
+        });
+      } finally {
+        state.coopBusy = false;
+        syncAgentPause?.();
+      }
+    }
+
+    return {
+      applyGuardrailEvent,
+      resolveGuidedStep,
+      dismissWatchdogAlert,
+      commitWatchdogTakeover,
+      handBackToAgent,
+      resolveGuardrailDecision,
+      pauseAgentExecution,
+      resumeAgentExecution,
+    };
+  }
+
+  globalScope.AgyCuCoopClient = {
+    parseSseData,
+    normalizeGuardrailEvent,
+    postJson,
+    createCoopClient,
+  };
+})(window);

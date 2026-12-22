@@ -491,7 +491,7 @@ test('v0.3.25 macos-pip.swift contracts: forceRebuild, cold-start recording sync
   // 1. Cross-display SCContentFilter forceRebuild
   assert.ok(SWIFT_SRC.includes('forceRebuild: Bool = false'));
   assert.ok(SWIFT_SRC.includes('if !forceRebuild, (stream != nil || isStarting), activeWindowId == windowId'));
-  assert.ok(SWIFT_SRC.includes('maxEdge: self.activeMaxEdge,\n                                forceRebuild: true'));
+  assert.match(SWIFT_SRC, /maxEdge:\s*self\.activeMaxEdge,\s*forceRebuild:\s*true/);
   assert.ok(SWIFT_SRC.includes('case "refreshStream":'));
 
   // 2. Hidden-panel cold-start recording + 1080p tier + 0.09 bitrate factor + restore on stop

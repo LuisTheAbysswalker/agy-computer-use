@@ -72,6 +72,7 @@ const ASSETS_DIR = join(REPO_ROOT, 'assets');
 const STATIC_ALLOWLIST = new Map([
   ['/assets/styles.css', { path: join(UI_DIR, 'styles.css'), contentType: 'text/css; charset=utf-8' }],
   ['/assets/shared.js', { path: join(UI_DIR, 'shared.js'), contentType: 'application/javascript; charset=utf-8' }],
+  ['/assets/coop-client.js', { path: join(UI_DIR, 'coop-client.js'), contentType: 'application/javascript; charset=utf-8' }],
   ['/assets/tool-docs-zh.js', { path: join(UI_DIR, 'tool-docs-zh.js'), contentType: 'application/javascript; charset=utf-8' }],
   ['/assets/i18n.js', { path: join(UI_DIR, 'i18n.js'), contentType: 'application/javascript; charset=utf-8' }],
   ['/assets/viewport.js', { path: join(UI_DIR, 'viewport.js'), contentType: 'application/javascript; charset=utf-8' }],
@@ -199,6 +200,17 @@ export async function createLivePaneServer(options = {}) {
       ? createHostSidebarInjector({
           enabled: initialSettings.leftSidebarEntry,
           getServerInfo: () => ({ port: actualPort, adminToken: auth.adminToken }),
+          onHostEvent: (ev) => {
+            if (!ev || typeof ev !== 'object' || closingPromise) return;
+            if (ev.type === 'host_context' && typeof ev.conversationId === 'string') {
+              const cleanConv = ev.conversationId.trim().slice(0, 128);
+              if (pipManager && typeof pipManager.setActiveConversation === 'function') {
+                void pipManager.setActiveConversation(cleanConv).catch(() => {});
+              }
+            } else if (ev.type === 'double_esc') {
+              coop?.handleDoubleEsc?.();
+            }
+          },
         })
       : null);
 

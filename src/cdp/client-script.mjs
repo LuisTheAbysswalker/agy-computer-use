@@ -357,10 +357,25 @@ export function buildHostClientScript({
       return /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(seg) ? seg : '';
     }
 
+    function pushCdpHostEvent(payload) {
+      if (typeof globalThis.__agyCuEvent !== 'function') return false;
+      try {
+        globalThis.__agyCuEvent(JSON.stringify(payload));
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
     function pushHostContextToIframes(force = false) {
       const convId = extractConversationId(location.pathname);
       if (!force && convId === lastReportedConv) return;
       lastReportedConv = convId;
+      pushCdpHostEvent({
+        type: 'host_context',
+        conversationId: convId,
+        path: location.pathname,
+      });
       const msg = {
         type: 'agy-cu-host-context',
         conversationId: convId,
@@ -606,6 +621,7 @@ export function buildHostClientScript({
       }
       const initialW = navBtn.getBoundingClientRect().width;
       updateNavButtonState(initialW > 0 ? initialW : null);
+      syncDomObserverScope();
       return true;
     }
 
@@ -864,9 +880,32 @@ export function buildHostClientScript({
       }
     }
 
+    let lastHostEscAt = 0;
+
     function onKeyDown(ev) {
-      if (ev.key === 'Escape' && overlayOpen) {
+      if (ev.key !== 'Escape') return;
+      if (overlayOpen) {
         closeSettings();
+        lastHostEscAt = 0;
+        return;
+      }
+      if (ev.repeat || ev.metaKey || ev.ctrlKey || ev.altKey || ev.shiftKey) return;
+      // Cross-platform emergency Double-Esc pause inside Antigravity Hub (parity for Windows/Linux & macOS).
+      const now = Date.now();
+      if (lastHostEscAt > 0 && now - lastHostEscAt <= 400) {
+        lastHostEscAt = 0;
+        const sentViaCdp = pushCdpHostEvent({ type: 'double_esc' });
+        if (!sentViaCdp) {
+          document.querySelectorAll('iframe').forEach((f) => {
+            if (isOwnPluginFrameUrl(f.getAttribute('src')) && f.contentWindow) {
+              try {
+                f.contentWindow.postMessage({ type: 'agy-cu-host-double-esc' }, '*');
+              } catch {}
+            }
+          });
+        }
+      } else {
+        lastHostEscAt = now;
       }
     }
 
@@ -1072,12 +1111,35 @@ export function buildHostClientScript({
       }
     }
 
+    let domObserverTarget = null;
+
+    function syncDomObserverScope() {
+      if (disposed || !domObserver) return;
+      // Narrow observer to navWrap's direct parent (childList only, NO subtree) once mounted so
+      // Antigravity LLM token streaming generates zero Blink MutationRecord allocations.
+      const desiredTarget = navWrap && navWrap.isConnected && navWrap.parentElement ? navWrap.parentElement : document.body;
+      if (!desiredTarget || desiredTarget === domObserverTarget) return;
+      domObserver.disconnect();
+      domObserverTarget = desiredTarget;
+      if (desiredTarget === document.body) {
+        domObserver.observe(document.body, { childList: true, subtree: true });
+      } else {
+        domObserver.observe(desiredTarget, { childList: true });
+      }
+    }
+
     function scheduleSync() {
       // Fast O(1) guard: never trigger rAF, DOM queries, or layout reflows during LLM streaming while already mounted!
-      if (disposed || mutationRaf || (navWrap && navWrap.isConnected)) return;
+      if (disposed || mutationRaf) return;
+      if (navWrap && navWrap.isConnected) {
+        syncDomObserverScope();
+        return;
+      }
+      syncDomObserverScope();
       mutationRaf = requestAnimationFrame(() => {
         mutationRaf = 0;
         ensureNavMounted();
+        syncDomObserverScope();
       });
     }
 
@@ -1097,9 +1159,7 @@ export function buildHostClientScript({
     document.addEventListener('visibilitychange', onStorageOrVisibility);
 
     domObserver = new MutationObserver(scheduleSync);
-    if (document.body) {
-      domObserver.observe(document.body, { childList: true, subtree: true });
-    }
+    syncDomObserverScope();
 
     themeObserver = new MutationObserver(() => {
       if (!disposed) pushThemeToIframe();
@@ -1152,6 +1212,7 @@ export function buildHostClientScript({
         if (mutationRaf) cancelAnimationFrame(mutationRaf);
         if (pathTimer) clearInterval(pathTimer);
         domObserver?.disconnect();
+        domObserverTarget = null;
         themeObserver?.disconnect();
         navResizeObserver?.disconnect();
         document.removeEventListener('click', onDocumentClickCapture, true);

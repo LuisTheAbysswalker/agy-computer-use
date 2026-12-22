@@ -942,6 +942,15 @@ export function createControlRouteHandler({
       return;
     }
 
+    if (pathname === '/api/coop/double-esc') {
+      if (!coop) {
+        throw new CuaError('UNSUPPORTED', 'Coop coordinator unavailable');
+      }
+      const resEsc = coop.handleDoubleEsc();
+      sendJson(res, 200, { ok: true, ...resEsc, coop: coop.getState() });
+      return;
+    }
+
     if (pathname === '/api/agent/pause') {
       if (!coop) {
         throw new CuaError('UNSUPPORTED', 'Coop coordinator unavailable');

@@ -429,6 +429,7 @@ function createPipHarness({ fetchHandler, nativeMessages = [] } = {}) {
 
   vm.createContext(sandbox);
   vm.runInContext(readUi('shared.js'), sandbox);
+  vm.runInContext(readUi('coop-client.js'), sandbox);
   vm.runInContext(readUi('i18n.js'), sandbox);
   vm.runInContext(readUi('pip.js'), sandbox);
   return { sandbox, doc, timers, esInstances };
@@ -602,6 +603,7 @@ function createAuxHarness({ mode = 'auxpane', fetchHandler } = {}) {
 
   vm.createContext(sandbox);
   vm.runInContext(readUi('shared.js'), sandbox);
+  vm.runInContext(readUi('coop-client.js'), sandbox);
   vm.runInContext(readUi('i18n.js'), sandbox);
   vm.runInContext(readUi('viewport.js'), sandbox);
   vm.runInContext(readUi('app.js'), sandbox);
@@ -691,6 +693,7 @@ function createSettingsHarness({ fetchHandler } = {}) {
 
   vm.createContext(sandbox);
   vm.runInContext(readUi('shared.js'), sandbox);
+  vm.runInContext(readUi('coop-client.js'), sandbox);
   vm.runInContext(readUi('tool-docs-zh.js'), sandbox);
   vm.runInContext(readUi('i18n.js'), sandbox);
   vm.runInContext(readUi('settings.js'), sandbox);
@@ -698,7 +701,7 @@ function createSettingsHarness({ fetchHandler } = {}) {
 }
 
 test('zero ES module syntax, v0.4.0 version lockstep, 4-tab settings invariant, and viewer.html admin isolation', () => {
-  const uiJsFiles = ['shared.js', 'i18n.js', 'tool-docs-zh.js', 'pip.js', 'app.js', 'settings.js'];
+  const uiJsFiles = ['shared.js', 'coop-client.js', 'i18n.js', 'tool-docs-zh.js', 'pip.js', 'app.js', 'settings.js'];
   for (const file of uiJsFiles) {
     const src = readUi(file);
     assert.doesNotMatch(src, /^\s*(import|export)\s/m, `${file} must be zero-build classic IIFE without ES module syntax`);
@@ -772,6 +775,7 @@ test('SHARED.mapClientPointToTarget round-trips createVirtualCursorOverlay.mapPo
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(readUi('shared.js'), sandbox);
+  vm.runInContext(readUi('coop-client.js'), sandbox);
   const S = sandbox.AgyCuShared;
 
   // Viewport 800x600 showing a 1600x800 (2:1) source -> letterboxed top=100, height=400, width=800

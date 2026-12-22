@@ -26,7 +26,7 @@ import {
   waitForSidecarUserStep,
 } from '../pip/runtime-bridge.mjs';
 import { DEFAULT_SETTINGS } from '../shared/settings.mjs';
-import { classifyGuardrailAction, isWriteOrInteractiveTool } from '../sidecar/coop.mjs';
+import { classifyGuardrailAction, isWriteOrInteractiveTool } from '../shared/guardrail-rules.mjs';
 import { createToolPolicy, isPackedProfile } from './profiles.mjs';
 
 const PREVIEW_HINT =

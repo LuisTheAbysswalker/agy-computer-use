@@ -412,6 +412,7 @@ function loadSharedAndI18n({ lang = 'zh-CN', search = '' } = {}) {
   sandbox.removeEventListener = () => {};
   vm.createContext(sandbox);
   vm.runInContext(readUi('shared.js'), sandbox);
+  vm.runInContext(readUi('coop-client.js'), sandbox);
   vm.runInContext(readUi('i18n.js'), sandbox);
   return { sandbox, doc };
 }
@@ -535,6 +536,7 @@ test('#7 SHARED.createVirtualCursorOverlay maps resizeAspect + zoom/pan, renders
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(readUi('shared.js'), sandbox);
+  vm.runInContext(readUi('coop-client.js'), sandbox);
 
   const viewportEl = createFakeElement('div', doc, { rect: { left: 0, top: 0, width: 400, height: 300 } });
   const layerEl = createFakeElement('div', doc);
@@ -803,6 +805,7 @@ function createAppHarness({ mode = 'auxpane', fetchHandler }) {
 
   vm.createContext(sandbox);
   vm.runInContext(readUi('shared.js'), sandbox);
+  vm.runInContext(readUi('coop-client.js'), sandbox);
   vm.runInContext(readUi('i18n.js'), sandbox);
   vm.runInContext(readUi('viewport.js'), sandbox);
   vm.runInContext(readUi('app.js'), sandbox);
@@ -1348,6 +1351,7 @@ test('#6 Settings page renders 4th desktop+browser profile, computes effective t
 
   vm.createContext(sandbox);
   vm.runInContext(readUi('shared.js'), sandbox);
+  vm.runInContext(readUi('coop-client.js'), sandbox);
   vm.runInContext(readUi('i18n.js'), sandbox);
   vm.runInContext(readUi('settings.js'), sandbox);
   await flushMicrotasks();

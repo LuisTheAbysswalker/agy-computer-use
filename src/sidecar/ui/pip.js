@@ -362,7 +362,7 @@
   }
 
   function applyAgentCursorEvent(payload) {
-    if (!payload || typeof payload !== 'object') return;
+    if (panelHidden || !payload || typeof payload !== 'object') return;
     if (isVirtualCursorSuppressed()) {
       hideAgentCursor();
       return;
@@ -1243,73 +1243,40 @@
     }
   }
 
+  const COOP_CLIENT = window.AgyCuCoopClient;
+  const coopCtrl = COOP_CLIENT?.createCoopClient({
+    apiFetch,
+    state,
+    isReadOnly: () => false,
+    getConversationId: () => state.conversationId,
+    applyCoopState,
+    syncGuidedStep: syncGuidedStepUi,
+    syncWatchdog: syncWatchdogUi,
+    syncHandback: syncHandbackUi,
+    syncGuardrail: syncGuardrailUi,
+    syncAgentPause: syncAgentPauseUi,
+    showToast: showMiniToast,
+    formatMessage: tf,
+    defaultErrorText: 'network_error',
+    onHandbackCleared: () => {
+      if (el.handbackNote) {
+        el.handbackNote.value = '';
+        el.handbackNote.blur?.();
+      }
+      setTakeoverMode(false, { silent: true });
+      syncNativeKeyInput();
+    },
+    onResumeCleared: () => {
+      if (el.pausedNote) el.pausedNote.value = '';
+    },
+  });
+
   async function resolveGuidedStep(action) {
-    const gs = state.coop.guidedStep;
-    if (state.guidedStepBusy || !gs?.id) return;
-    state.guidedStepBusy = true;
-    syncGuidedStepUi();
-    try {
-      const res = await apiFetch('/api/coop/step/resolve', {
-        method: 'POST',
-        body: JSON.stringify({ id: gs.id, action }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data?.ok === false) {
-        throw new Error(data?.error || `HTTP ${res.status}`);
-      }
-      if (data?.coop) {
-        applyCoopState(data.coop);
-      } else {
-        state.coop.guidedStep = null;
-        syncGuidedStepUi();
-      }
-      const toastKey =
-        action === 'next'
-          ? 'coop.step.toast_next'
-          : action === 'skip'
-            ? 'coop.step.toast_skip'
-            : 'coop.step.toast_cancel';
-      showMiniToast(tf(toastKey, action));
-    } catch (err) {
-      showMiniToast(tf('coop.step.toast_fail', 'Step failed: {err}', { err: err?.message || 'network_error' }), {
-        isError: true,
-      });
-    } finally {
-      state.guidedStepBusy = false;
-      syncGuidedStepUi();
-    }
+    return coopCtrl?.resolveGuidedStep(action);
   }
 
   async function dismissWatchdogAlert() {
-    const wd = state.coop.watchdogAlert;
-    if (state.watchdogBusy || !wd?.id) return;
-    state.watchdogBusy = true;
-    syncWatchdogUi();
-    try {
-      const res = await apiFetch('/api/coop/watchdog/dismiss', {
-        method: 'POST',
-        body: JSON.stringify({ id: wd.id }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data?.ok === false) {
-        throw new Error(data?.error || `HTTP ${res.status}`);
-      }
-      if (data?.coop) {
-        applyCoopState(data.coop);
-      } else {
-        state.coop.watchdogAlert = null;
-        syncWatchdogUi();
-      }
-      showMiniToast(tf('coop.watchdog.toast_dismissed', 'Watchdog alert dismissed'));
-    } catch (err) {
-      showMiniToast(
-        tf('coop.watchdog.toast_dismiss_fail', 'Dismiss failed: {err}', { err: err?.message || 'network_error' }),
-        { isError: true },
-      );
-    } finally {
-      state.watchdogBusy = false;
-      syncWatchdogUi();
-    }
+    return coopCtrl?.dismissWatchdogAlert();
   }
 
   async function triggerWatchdogTakeover() {
@@ -1349,233 +1316,28 @@
       scheduleNextFrame(10);
     }
     setTakeoverMode(true);
-
-    const needPause = !state.coop.paused;
-    if (!needPause && !wdId) return;
-
-    state.watchdogBusy = true;
-    syncWatchdogUi();
-    try {
-      if (needPause) {
-        try {
-          const pauseRes = await apiFetch('/api/agent/pause', {
-            method: 'POST',
-            body: JSON.stringify({ reason: 'watchdog_takeover' }),
-          });
-          const pauseData = await pauseRes.json().catch(() => ({}));
-          if (!pauseRes.ok || pauseData?.ok === false) {
-            throw new Error(pauseData?.error || `HTTP ${pauseRes.status}`);
-          }
-          if (pauseData?.coop) {
-            applyCoopState(pauseData.coop);
-          } else {
-            state.coop.paused = true;
-            state.coop.reason = 'watchdog_takeover';
-            syncAgentPauseUi();
-          }
-        } catch (err) {
-          showMiniToast(
-            tf('coop.toast_pause_fail', 'Pause failed: {err}', { err: err?.message || 'network_error' }),
-            { isError: true },
-          );
-        }
-      }
-      if (wdId) {
-        try {
-          const disRes = await apiFetch('/api/coop/watchdog/dismiss', {
-            method: 'POST',
-            body: JSON.stringify({ id: wdId }),
-          });
-          const disData = await disRes.json().catch(() => ({}));
-          if (!disRes.ok || disData?.ok === false) {
-            throw new Error(disData?.error || `HTTP ${disRes.status}`);
-          }
-          if (disData?.coop) {
-            applyCoopState(disData.coop);
-          } else {
-            state.coop.watchdogAlert = null;
-            syncWatchdogUi();
-          }
-        } catch (err) {
-          showMiniToast(
-            tf('coop.watchdog.toast_dismiss_fail', 'Dismiss failed: {err}', { err: err?.message || 'network_error' }),
-            { isError: true },
-          );
-        }
-      }
-    } finally {
-      state.watchdogBusy = false;
-      syncWatchdogUi();
-    }
+    await coopCtrl?.commitWatchdogTakeover({ wdId });
   }
 
   async function handBackToAgent() {
-    if (state.handbackBusy) return;
     const note = String(el.handbackNote?.value || '').trim();
-    state.handbackBusy = true;
-    syncHandbackUi();
-    try {
-      const payload = { resumeAgent: true };
-      if (note) payload.note = note;
-      if (state.conversationId) payload.conversationId = state.conversationId;
-      const res = await apiFetch('/api/takeover/handback', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data?.ok === false) {
-        throw new Error(data?.error || `HTTP ${res.status}`);
-      }
-      if (el.handbackNote) {
-        el.handbackNote.value = '';
-        el.handbackNote.blur?.();
-      }
-      state.localTakeoverCount = 0;
-      state.coop.takeoverSummary = null;
-      if (data?.coop) {
-        applyCoopState(data.coop);
-      }
-      setTakeoverMode(false, { silent: true });
-      syncHandbackUi();
-      syncNativeKeyInput();
-      showMiniToast(
-        data?.resumed
-          ? tf('coop.handback.toast_ok_resumed', 'Handed back & resumed Agent')
-          : tf('coop.handback.toast_ok', 'Handed control back to Agent'),
-      );
-    } catch (err) {
-      showMiniToast(
-        tf('coop.handback.toast_fail', 'Hand-back failed: {err}', { err: err?.message || 'network_error' }),
-        { isError: true },
-      );
-    } finally {
-      state.handbackBusy = false;
-      syncHandbackUi();
-    }
+    return coopCtrl?.handBackToAgent({ note });
   }
 
   function applyGuardrailEvent(raw) {
-    if (!raw || typeof raw !== 'object') return;
-    if (raw.cleared === true || raw.resolved === true || raw.pendingGuardrail === null || raw.pending === null) {
-      state.coop.pendingGuardrail = null;
-    } else if (raw.pendingGuardrail && raw.pendingGuardrail.id) {
-      state.coop.pendingGuardrail = raw.pendingGuardrail;
-    } else if (raw.guardrail && raw.guardrail.id) {
-      state.coop.pendingGuardrail = raw.guardrail;
-    } else if (raw.id) {
-      state.coop.pendingGuardrail = raw;
-    } else {
-      state.coop.pendingGuardrail = null;
-    }
-    syncGuardrailUi();
+    coopCtrl?.applyGuardrailEvent(raw);
   }
 
   async function resolveGuardrailDecision(decision) {
-    const gr = state.coop.pendingGuardrail;
-    if (state.guardrailBusy || !gr?.id) return;
-    state.guardrailBusy = true;
-    syncGuardrailUi();
-    try {
-      const res = await apiFetch('/api/guardrail/resolve', {
-        method: 'POST',
-        body: JSON.stringify({ id: gr.id, decision }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data?.ok === false) {
-        throw new Error(data?.error || `HTTP ${res.status}`);
-      }
-      if (data?.coop) {
-        applyCoopState(data.coop);
-      } else {
-        state.coop.pendingGuardrail = null;
-        syncGuardrailUi();
-      }
-      const msgKey =
-        decision === 'allow_once'
-          ? 'coop.guardrail.toast_allowed_once'
-          : decision === 'allow_session'
-            ? 'coop.guardrail.toast_allowed_session'
-            : 'coop.guardrail.toast_denied';
-      showMiniToast(tf(msgKey, decision));
-    } catch (err) {
-      showMiniToast(tf('coop.guardrail.toast_fail', 'Guardrail failed: {err}', { err: err?.message || 'network_error' }), {
-        isError: true,
-      });
-    } finally {
-      state.guardrailBusy = false;
-      syncGuardrailUi();
-    }
+    return coopCtrl?.resolveGuardrailDecision(decision);
   }
 
   async function pauseAgentExecution(reason = 'manual') {
-    if (state.coopBusy) return;
-    state.coopBusy = true;
-    syncAgentPauseUi();
-    try {
-      const res = await apiFetch('/api/agent/pause', {
-        method: 'POST',
-        body: JSON.stringify({ reason }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data?.ok === false) {
-        throw new Error(data?.error || `HTTP ${res.status}`);
-      }
-      if (data?.coop) {
-        applyCoopState(data.coop);
-      } else {
-        state.coop.paused = true;
-        state.coop.reason = reason;
-        syncAgentPauseUi();
-      }
-      showMiniToast(tf('coop.toast_paused', 'Agent paused'));
-    } catch (err) {
-      showMiniToast(tf('coop.toast_pause_fail', 'Pause failed: {err}', { err: err?.message || 'network_error' }), {
-        isError: true,
-      });
-    } finally {
-      state.coopBusy = false;
-      syncAgentPauseUi();
-    }
+    return coopCtrl?.pauseAgentExecution(reason);
   }
 
   async function resumeAgentExecution({ abort = false, note = '' } = {}) {
-    if (state.coopBusy) return;
-    state.coopBusy = true;
-    syncAgentPauseUi();
-    try {
-      const payload = abort ? { abort: true } : {};
-      const cleanNote = String(note || '').trim();
-      if (!abort && cleanNote) payload.note = cleanNote;
-      if (state.conversationId) payload.conversationId = state.conversationId;
-      const res = await apiFetch('/api/agent/resume', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data?.ok === false) {
-        throw new Error(data?.error || `HTTP ${res.status}`);
-      }
-      if (el.pausedNote) el.pausedNote.value = '';
-      if (data?.coop) {
-        applyCoopState(data.coop);
-      } else {
-        state.coop.paused = false;
-        state.coop.reason = '';
-        syncAgentPauseUi();
-      }
-      showMiniToast(
-        abort
-          ? tf('coop.toast_aborted', 'Aborted pending action')
-          : tf('coop.toast_resumed', 'Agent resumed'),
-      );
-    } catch (err) {
-      showMiniToast(tf('coop.toast_resume_fail', 'Resume failed: {err}', { err: err?.message || 'network_error' }), {
-        isError: true,
-      });
-    } finally {
-      state.coopBusy = false;
-      syncAgentPauseUi();
-    }
+    return coopCtrl?.resumeAgentExecution({ abort, note });
   }
 
   function triggerTakeoverRipple(vx, vy, { right = false } = {}) {
@@ -3127,6 +2889,7 @@
           disable: true,
         });
         if (frameAbort) frameAbort.abort();
+        closeSse();
       } else if (wasHidden) {
         unhidden = true;
       }
@@ -3161,6 +2924,8 @@
       applyPausedState(opts.paused, { notifyNative: false });
     }
     if (unhidden) {
+      if (!sseSource && !unloaded) connectSse();
+      void pollState();
       scheduleHitRegionsSync({ delayed: true });
       if (!state.nativeStream && !state.paused) {
         state.lastEtag = '';
@@ -3200,17 +2965,14 @@
     if (typeof opts.paused === 'boolean') {
       applyPausedState(opts.paused, { notifyNative: false });
     }
+    if (!sseSource && !unloaded) connectSse();
     syncSettings().then(() => pollState()).then(() => {
       if (!panelHidden && !state.nativeStream && !state.paused) scheduleNextFrame(15);
     });
   };
 
   function parseSseData(ev) {
-    try {
-      return ev && typeof ev.data === 'string' ? JSON.parse(ev.data) : null;
-    } catch {
-      return null;
-    }
+    return COOP_CLIENT ? COOP_CLIENT.parseSseData(ev) : null;
   }
 
   function closeSse() {
@@ -3228,7 +2990,7 @@
   }
 
   function scheduleSseReconnect() {
-    if (unloaded || sseReconnectTimer || typeof EventSource !== 'function') return;
+    if (unloaded || panelHidden || sseReconnectTimer || typeof EventSource !== 'function') return;
     const waitMs = sseRetryMs;
     sseRetryMs = Math.min(15_000, Math.round(sseRetryMs * 1.7));
     sseReconnectTimer = setTimeout(() => {
@@ -3238,7 +3000,7 @@
   }
 
   function connectSse() {
-    if (unloaded || typeof EventSource !== 'function') return;
+    if (unloaded || panelHidden || typeof EventSource !== 'function') return;
     closeSse();
     const url = TOKEN ? `/api/events?token=${encodeURIComponent(TOKEN)}` : '/api/events';
     let es = null;

@@ -87,6 +87,8 @@ export function createCdpClient(wsUrl, { WebSocketImpl = globalThis.WebSocket, t
     let settled = false;
     let seq = 0;
     const pending = new Map();
+    const eventListeners = new Set();
+    const closeListeners = new Set();
     const socket = new WebSocketImpl(wsUrl);
 
     const openTimer = setTimeout(() => {
@@ -120,6 +122,10 @@ export function createCdpClient(wsUrl, { WebSocketImpl = globalThis.WebSocket, t
         reject(new Error('CDP WebSocket closed before open'));
       }
       rejectAll('CDP WebSocket closed');
+      for (const fn of [...closeListeners]) {
+        try { fn(); } catch {}
+      }
+      closeListeners.clear();
     });
 
     socket.addEventListener('message', (event) => {
@@ -129,7 +135,15 @@ export function createCdpClient(wsUrl, { WebSocketImpl = globalThis.WebSocket, t
       } catch {
         return;
       }
-      if (msg.id === undefined || !pending.has(msg.id)) return;
+      if (msg.id === undefined) {
+        if (typeof msg.method === 'string' && eventListeners.size > 0) {
+          for (const fn of [...eventListeners]) {
+            try { fn(msg); } catch {}
+          }
+        }
+        return;
+      }
+      if (!pending.has(msg.id)) return;
       const entry = pending.get(msg.id);
       pending.delete(msg.id);
       clearTimeout(entry.timer);
@@ -145,6 +159,16 @@ export function createCdpClient(wsUrl, { WebSocketImpl = globalThis.WebSocket, t
       settled = true;
       clearTimeout(openTimer);
       resolve({
+        supportsPersistence: true,
+        isOpen: () => socket.readyState === 1,
+        onEvent(fn) {
+          if (typeof fn === 'function') eventListeners.add(fn);
+          return () => eventListeners.delete(fn);
+        },
+        onClose(fn) {
+          if (typeof fn === 'function') closeListeners.add(fn);
+          return () => closeListeners.delete(fn);
+        },
         send(method, params = {}, callTimeoutMs = 5_000) {
           if (socket.readyState !== 1) {
             return Promise.reject(new Error('CDP WebSocket is not open'));
@@ -167,6 +191,7 @@ export function createCdpClient(wsUrl, { WebSocketImpl = globalThis.WebSocket, t
           });
         },
         close() {
+          eventListeners.clear();
           rejectAll('CDP client closed');
           try { socket.close(); } catch {}
         },
@@ -182,6 +207,7 @@ export function createHostSidebarInjector({
   pollIntervalMs = 8_000,
   fetchFn = globalThis.fetch,
   connectFn = createCdpClient,
+  onHostEvent = null,
 } = {}) {
   let isEnabled = Boolean(enabled);
   let stopped = false;
@@ -190,6 +216,100 @@ export function createHostSidebarInjector({
   let inFlight = null;
   let currentUpdateNotice = null;
   let hasExplicitUpdateNotice = false;
+  // Persistent CDP WebSocket pool keyed by webSocketDebuggerUrl (active when connectFn produces persistent clients).
+  const wsPool = new Map(); // wsUrl -> { client, bindingReady }
+  const wsConnecting = new Map(); // wsUrl -> Promise<entry>
+  const CDP_BINDING_NAME = '__agyCuEvent';
+
+  function evictPooledClient(wsUrl, expectedClient = null) {
+    const entry = wsPool.get(wsUrl);
+    if (!entry) return;
+    if (expectedClient && entry.client !== expectedClient) return;
+    wsPool.delete(wsUrl);
+    try { entry.client?.close?.(); } catch {}
+  }
+
+  function closeAllPooledClients() {
+    for (const [, entry] of wsPool) {
+      try { entry.client?.close?.(); } catch {}
+    }
+    wsPool.clear();
+  }
+
+  function pruneStalePooledClients(liveHubs) {
+    if (wsPool.size === 0) return;
+    const liveUrls = new Set((liveHubs || []).map((h) => h?.webSocketDebuggerUrl).filter(Boolean));
+    for (const [wsUrl] of [...wsPool.entries()]) {
+      if (!liveUrls.has(wsUrl)) {
+        evictPooledClient(wsUrl);
+      }
+    }
+  }
+
+  function handleBindingEvent(msg) {
+    if (!msg || msg.method !== 'Runtime.bindingCalled') return;
+    if (msg.params?.name !== CDP_BINDING_NAME) return;
+    if (typeof onHostEvent !== 'function') return;
+    let payload = null;
+    try {
+      payload = JSON.parse(String(msg.params?.payload || ''));
+    } catch {
+      return;
+    }
+    if (!payload || typeof payload !== 'object' || typeof payload.type !== 'string') return;
+    try {
+      onHostEvent(payload);
+    } catch {
+      // Never crash CDP listener on callback error.
+    }
+  }
+
+  async function acquirePooledClient(wsUrl, { timeoutMs = 4_000 } = {}) {
+    const existing = wsPool.get(wsUrl);
+    if (existing && (typeof existing.client.isOpen !== 'function' || existing.client.isOpen())) {
+      return { client: existing.client, pooled: true };
+    }
+    if (existing) {
+      evictPooledClient(wsUrl, existing.client);
+    }
+    if (wsConnecting.has(wsUrl)) {
+      return wsConnecting.get(wsUrl);
+    }
+    const p = (async () => {
+      const client = await connectFn(wsUrl, { timeoutMs });
+      if (!client || client.supportsPersistence !== true) {
+        return { client, pooled: false };
+      }
+      if (stopped) {
+        client.close?.();
+        throw new Error('CDP injector stopped');
+      }
+      const entry = { client, bindingReady: false };
+      client.onClose?.(() => {
+        if (wsPool.get(wsUrl)?.client === client) {
+          wsPool.delete(wsUrl);
+        }
+      });
+      if (typeof client.onEvent === 'function' && typeof onHostEvent === 'function') {
+        client.onEvent(handleBindingEvent);
+        try {
+          await client.send('Runtime.enable', {}, Math.min(timeoutMs, 2_000));
+          await client.send('Runtime.addBinding', { name: CDP_BINDING_NAME }, Math.min(timeoutMs, 2_000));
+          entry.bindingReady = true;
+        } catch {
+          // Non-fatal: HTTP/postMessage fallback remains active.
+        }
+      }
+      wsPool.set(wsUrl, entry);
+      return { client, pooled: true };
+    })().finally(() => {
+      if (wsConnecting.get(wsUrl) === p) {
+        wsConnecting.delete(wsUrl);
+      }
+    });
+    wsConnecting.set(wsUrl, p);
+    return p;
+  }
 
   const resolvedPortFile = portFilePath || resolveDevToolsActivePortPath();
   const initialPortInfo = readCdpPort(resolvedPortFile);
@@ -228,17 +348,25 @@ export function createHostSidebarInjector({
     }
     const targets = await res.json();
     const hubs = (Array.isArray(targets) ? targets : []).filter(isHubTarget);
+    pruneStalePooledClients(hubs);
     if (updateState) state.targetCount = hubs.length;
     return { info, hubs, reason: hubs.length > 0 ? '' : 'no_hub_target' };
   }
 
   async function withHubClient(hub, fn, { timeoutMs = 4_000 } = {}) {
-    let client = null;
+    let acquired = null;
     try {
-      client = await connectFn(hub.webSocketDebuggerUrl, { timeoutMs });
-      return await fn(client);
+      acquired = await acquirePooledClient(hub.webSocketDebuggerUrl, { timeoutMs });
+      return await fn(acquired.client);
+    } catch (err) {
+      if (acquired?.pooled) {
+        evictPooledClient(hub.webSocketDebuggerUrl, acquired.client);
+      }
+      throw err;
     } finally {
-      client?.close();
+      if (acquired && !acquired.pooled) {
+        acquired.client?.close?.();
+      }
     }
   }
 
@@ -622,6 +750,7 @@ export function createHostSidebarInjector({
     } catch {
       // Best-effort DOM cleanup on shutdown.
     }
+    closeAllPooledClients();
     state.mounted = false;
   }
 
@@ -638,6 +767,7 @@ export function createHostSidebarInjector({
     } catch {
       // Best-effort DOM cleanup before reload.
     }
+    closeAllPooledClients();
     state.mounted = false;
   }
 

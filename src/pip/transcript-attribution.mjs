@@ -23,6 +23,11 @@ const MAX_TAIL_CACHE_ENTRIES = 24;
 
 // Bounded LRU cache of parsed MCP tool calls keyed by transcriptPath, validated by (size, mtimeMs, tailBytes).
 const parsedTailCache = new Map();
+// Short-lived directory listing index cache keyed by brainDir + directory mtimeMs, avoiding O(N) readdir+stat
+// across hundreds/thousands of historical conversations during rapid tool bursts.
+const dirIndexCache = new Map();
+const DIR_INDEX_TTL_MS = 1_500;
+const MAX_DIR_INDEX_CACHE = 4;
 
 function getCachedTailEvents(cand, tailBytes) {
   const cached = parsedTailCache.get(cand.transcriptPath);
@@ -73,6 +78,7 @@ function getCachedTailEvents(cand, tailBytes) {
 
 export function clearTranscriptAttributionCache() {
   parsedTailCache.clear();
+  dirIndexCache.clear();
 }
 
 export function resolveBrainDir({ home = homedir(), env = process.env } = {}) {
@@ -381,24 +387,68 @@ export function resolveCallerConversationFromTranscripts({
 
   let candidates = [];
   try {
-    const entries = readdirSync(dir, { withFileTypes: true });
-    for (const ent of entries) {
-      if (!ent.isDirectory() || !CONV_DIR_RE.test(ent.name)) continue;
-      const transcriptPath = join(dir, ent.name, '.system_generated', 'logs', 'transcript.jsonl');
-      try {
-        const st = statSync(transcriptPath);
-        if (!st.isFile() || st.size <= 0) continue;
-        const mtimeAgeMs = Math.max(0, now - st.mtimeMs);
-        if (mtimeAgeMs > maxAgeMs) continue;
-        candidates.push({
-          conversationId: ent.name,
-          transcriptPath,
-          size: st.size,
-          mtimeMs: st.mtimeMs,
-        });
-      } catch {
-        // Missing or unreadable transcript file; skip.
+    const dirStat = statSync(dir);
+    const cachedDir = dirIndexCache.get(dir);
+    const indexFresh =
+      cachedDir &&
+      cachedDir.dirMtimeMs === dirStat.mtimeMs &&
+      now - cachedDir.scannedAt >= 0 &&
+      now - cachedDir.scannedAt < DIR_INDEX_TTL_MS &&
+      cachedDir.maxAgeMs >= maxAgeMs;
+
+    if (indexFresh) {
+      // Fast path: only re-stat the few recently active transcript files instead of scanning all O(N) directories.
+      for (const item of cachedDir.recent) {
+        try {
+          const st = statSync(item.transcriptPath);
+          if (!st.isFile() || st.size <= 0) continue;
+          const mtimeAgeMs = Math.max(0, now - st.mtimeMs);
+          if (mtimeAgeMs > maxAgeMs) continue;
+          candidates.push({
+            conversationId: item.conversationId,
+            transcriptPath: item.transcriptPath,
+            size: st.size,
+            mtimeMs: st.mtimeMs,
+          });
+        } catch {
+          // Skip disappeared file.
+        }
       }
+    } else {
+      const entries = readdirSync(dir, { withFileTypes: true });
+      const recent = [];
+      for (const ent of entries) {
+        if (!ent.isDirectory() || !CONV_DIR_RE.test(ent.name)) continue;
+        const transcriptPath = join(dir, ent.name, '.system_generated', 'logs', 'transcript.jsonl');
+        try {
+          const st = statSync(transcriptPath);
+          if (!st.isFile() || st.size <= 0) continue;
+          const mtimeAgeMs = Math.max(0, now - st.mtimeMs);
+          if (mtimeAgeMs <= Math.max(maxAgeMs, DEFAULT_MAX_AGE_MS * 2)) {
+            recent.push({ conversationId: ent.name, transcriptPath, mtimeMs: st.mtimeMs });
+          }
+          if (mtimeAgeMs > maxAgeMs) continue;
+          candidates.push({
+            conversationId: ent.name,
+            transcriptPath,
+            size: st.size,
+            mtimeMs: st.mtimeMs,
+          });
+        } catch {
+          // Missing or unreadable transcript file; skip.
+        }
+      }
+      recent.sort((a, b) => b.mtimeMs - a.mtimeMs);
+      if (dirIndexCache.size >= MAX_DIR_INDEX_CACHE && !dirIndexCache.has(dir)) {
+        const oldestDir = dirIndexCache.keys().next().value;
+        if (oldestDir !== undefined) dirIndexCache.delete(oldestDir);
+      }
+      dirIndexCache.set(dir, {
+        dirMtimeMs: dirStat.mtimeMs,
+        scannedAt: now,
+        maxAgeMs,
+        recent: recent.slice(0, Math.max(16, maxFiles * 2)),
+      });
     }
   } catch {
     return '';

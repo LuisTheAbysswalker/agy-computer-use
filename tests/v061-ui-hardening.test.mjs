@@ -480,6 +480,7 @@ function createPipHarness({ fetchHandler, nativeMessages = [] } = {}) {
 
   vm.createContext(sandbox);
   vm.runInContext(readUi('shared.js'), sandbox);
+  vm.runInContext(readUi('coop-client.js'), sandbox);
   vm.runInContext(readUi('i18n.js'), sandbox);
   vm.runInContext(readUi('pip.js'), sandbox);
   return { sandbox, doc, timers, esInstances };
@@ -704,6 +705,7 @@ function createAuxHarness({ mode = 'auxpane', fetchHandler } = {}) {
 
   vm.createContext(sandbox);
   vm.runInContext(readUi('shared.js'), sandbox);
+  vm.runInContext(readUi('coop-client.js'), sandbox);
   vm.runInContext(readUi('i18n.js'), sandbox);
   vm.runInContext(readUi('viewport.js'), sandbox);
   vm.runInContext(readUi('app.js'), sandbox);
@@ -844,6 +846,7 @@ function createSettingsHarness({ fetchHandler, lang = 'en' }) {
 
   vm.createContext(sandbox);
   vm.runInContext(readUi('shared.js'), sandbox);
+  vm.runInContext(readUi('coop-client.js'), sandbox);
   vm.runInContext(readUi('tool-docs-zh.js'), sandbox);
   vm.runInContext(readUi('i18n.js'), sandbox);
   vm.runInContext(readUi('settings.js'), sandbox);
@@ -851,7 +854,7 @@ function createSettingsHarness({ fetchHandler, lang = 'en' }) {
 }
 
 test('v0.6.1 UI static invariants: JS syntax valid, zero ESM, zero redundant ternary, i18n 100% parity & schema % sync', () => {
-  const uiScripts = ['shared.js', 'i18n.js', 'tool-docs-zh.js', 'viewport.js', 'pip.js', 'app.js', 'settings.js'];
+  const uiScripts = ['shared.js', 'coop-client.js', 'i18n.js', 'tool-docs-zh.js', 'viewport.js', 'pip.js', 'app.js', 'settings.js'];
   for (const file of uiScripts) {
     const src = readUi(file);
     assert.doesNotThrow(() => new vm.Script(src, { filename: file }), `${file} must parse cleanly as classic JS`);

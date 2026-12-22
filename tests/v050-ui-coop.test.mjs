@@ -470,6 +470,7 @@ function createPipHarness({ fetchHandler, nativeMessages = [] } = {}) {
 
   vm.createContext(sandbox);
   vm.runInContext(readUi('shared.js'), sandbox);
+  vm.runInContext(readUi('coop-client.js'), sandbox);
   vm.runInContext(readUi('i18n.js'), sandbox);
   vm.runInContext(readUi('pip.js'), sandbox);
   return { sandbox, doc, timers, esInstances };
@@ -671,6 +672,7 @@ function createAuxHarness({ mode = 'auxpane', fetchHandler } = {}) {
 
   vm.createContext(sandbox);
   vm.runInContext(readUi('shared.js'), sandbox);
+  vm.runInContext(readUi('coop-client.js'), sandbox);
   vm.runInContext(readUi('i18n.js'), sandbox);
   vm.runInContext(readUi('viewport.js'), sandbox);
   vm.runInContext(readUi('app.js'), sandbox);
@@ -762,6 +764,7 @@ function createSettingsHarness({ fetchHandler } = {}) {
 
   vm.createContext(sandbox);
   vm.runInContext(readUi('shared.js'), sandbox);
+  vm.runInContext(readUi('coop-client.js'), sandbox);
   vm.runInContext(readUi('tool-docs-zh.js'), sandbox);
   vm.runInContext(readUi('i18n.js'), sandbox);
   vm.runInContext(readUi('settings.js'), sandbox);
@@ -769,7 +772,7 @@ function createSettingsHarness({ fetchHandler } = {}) {
 }
 
 test('v0.5.0 UI invariants: zero ESM, 0.5.0 lockstep, 4-tab settings, viewer.html isolated, zero private paths', () => {
-  const uiJsFiles = ['shared.js', 'i18n.js', 'tool-docs-zh.js', 'pip.js', 'app.js', 'settings.js'];
+  const uiJsFiles = ['shared.js', 'coop-client.js', 'i18n.js', 'tool-docs-zh.js', 'pip.js', 'app.js', 'settings.js'];
   for (const file of uiJsFiles) {
     const src = readUi(file);
     assert.doesNotMatch(src, /^\s*(import|export)\s/m, `${file} must remain zero-build classic IIFE`);
@@ -863,6 +866,7 @@ test('SHARED.mapKeyboardEventToTakeover emits hotkey chords & SHARED.createTakeo
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(readUi('shared.js'), sandbox);
+  vm.runInContext(readUi('coop-client.js'), sandbox);
   const S = sandbox.AgyCuShared;
   const plain = (v) => (v === null || v === undefined ? v : JSON.parse(JSON.stringify(v)));
 

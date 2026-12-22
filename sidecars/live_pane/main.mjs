@@ -2,6 +2,7 @@
 // Sidecar entrypoint (`sidecars/live_pane/main.mjs`).
 
 import { readdirSync, realpathSync, statSync } from 'node:fs';
+import { stat as statAsync } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createLivePaneServer } from '../../src/sidecar/server.mjs';
@@ -48,6 +49,20 @@ function readMtimeStamp() {
       return `${p}:0`;
     }
   }).join('|');
+}
+
+async function readMtimeStampAsync() {
+  const parts = await Promise.all(
+    WATCH_FILES.map(async (p) => {
+      try {
+        const st = await statAsync(p);
+        return `${p}:${st.mtimeMs}`;
+      } catch {
+        return `${p}:0`;
+      }
+    }),
+  );
+  return parts.join('|');
 }
 
 export function isLivePaneBusyForReload(pipManager) {
@@ -108,15 +123,51 @@ export function createDiskReloadWatcher({
     onRestart?.();
   };
 
+  let polling = false;
+  let deferChecking = false;
+
   const scheduleDeferredRestart = () => {
     if (stopped || restartTriggered || deferTimer) return;
     log('[agy-computer-use/live_pane] on-disk update detected; deferring reload while recording or PiP run is active');
-    deferTimer = setInterval(() => {
+    deferTimer = setInterval(async () => {
       if (stopped || restartTriggered) {
         clearDeferTimer();
         return;
       }
-      const current = readStamp();
+      if (deferChecking) return;
+      deferChecking = true;
+      try {
+        const current = await readStamp();
+        if (stopped || restartTriggered) return;
+        if (current === bootStamp) {
+          pendingStamp = '';
+          stableCount = 0;
+          clearDeferTimer();
+          return;
+        }
+        if (current !== pendingStamp) {
+          pendingStamp = current;
+          stableCount = 0;
+          clearDeferTimer();
+          return;
+        }
+        if (isLivePaneBusyForReload(getPipManager())) {
+          return;
+        }
+        triggerRestart('[agy-computer-use/live_pane] active recording/run finished; exiting cleanly for host reload');
+      } finally {
+        deferChecking = false;
+      }
+    }, deferRecheckMs);
+    deferTimer.unref?.();
+  };
+
+  const pollTick = async () => {
+    if (stopped || restartTriggered || polling) return;
+    polling = true;
+    try {
+      const current = await readStamp();
+      if (stopped || restartTriggered) return;
       if (current === bootStamp) {
         pendingStamp = '';
         stableCount = 0;
@@ -129,36 +180,16 @@ export function createDiskReloadWatcher({
         clearDeferTimer();
         return;
       }
-      if (isLivePaneBusyForReload(getPipManager())) {
-        return;
+      stableCount += 1;
+      if (stableCount >= stableQuietChecks) {
+        if (isLivePaneBusyForReload(getPipManager())) {
+          scheduleDeferredRestart();
+          return;
+        }
+        triggerRestart('[agy-computer-use/live_pane] detected stable on-disk update; exiting cleanly for host reload');
       }
-      triggerRestart('[agy-computer-use/live_pane] active recording/run finished; exiting cleanly for host reload');
-    }, deferRecheckMs);
-    deferTimer.unref?.();
-  };
-
-  const pollTick = () => {
-    if (stopped || restartTriggered) return;
-    const current = readStamp();
-    if (current === bootStamp) {
-      pendingStamp = '';
-      stableCount = 0;
-      clearDeferTimer();
-      return;
-    }
-    if (current !== pendingStamp) {
-      pendingStamp = current;
-      stableCount = 0;
-      clearDeferTimer();
-      return;
-    }
-    stableCount += 1;
-    if (stableCount >= stableQuietChecks) {
-      if (isLivePaneBusyForReload(getPipManager())) {
-        scheduleDeferredRestart();
-        return;
-      }
-      triggerRestart('[agy-computer-use/live_pane] detected stable on-disk update; exiting cleanly for host reload');
+    } finally {
+      polling = false;
     }
   };
 
@@ -227,7 +258,7 @@ if (isDirectRun()) {
 
   reloadWatcher = createDiskReloadWatcher({
     bootStamp,
-    readStamp: readMtimeStamp,
+    readStamp: readMtimeStampAsync,
     getPipManager: () => instance?.pipManager,
     onRestart: () => shutdown(1),
   });

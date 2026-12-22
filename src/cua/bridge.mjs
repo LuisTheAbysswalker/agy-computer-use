@@ -1,6 +1,7 @@
 // Persistent JSON-RPC 2.0 stdio bridge directly to open-source `cua-driver mcp` (`trycua/cua`) (`src/cua/bridge.mjs`).
 
 import { execFile, spawn } from 'node:child_process';
+import { statSync } from 'node:fs';
 import { promisify } from 'node:util';
 import {
   parseCuaDriverManifestJson,
@@ -729,6 +730,18 @@ export class CuaMcpBridge {
     return { ok: true, stdout: String(stdout || '').trim(), stderr: String(stderr || '').trim() };
   }
 
+  #staticMetaCache = null; // { key: `${binaryPath}:${mtimeMs}:${size}`, themes, parsedManifest }
+
+  #readBinaryFingerprint(binaryPath) {
+    if (!binaryPath) return '';
+    try {
+      const st = statSync(binaryPath);
+      return `${binaryPath}:${Math.round(st.mtimeMs)}:${st.size}`;
+    } catch {
+      return '';
+    }
+  }
+
   async getDriverStatus({ force = false, timeoutMs = 5_000 } = {}) {
     const binaryPath = this.getBinaryPath();
     if (!binaryPath) {
@@ -748,30 +761,45 @@ export class CuaMcpBridge {
       };
     }
 
+    const binKey = this.#readBinaryFingerprint(binaryPath);
+    const reuseStatic =
+      !force && Boolean(binKey) && this.#staticMetaCache && this.#staticMetaCache.key === binKey;
+
     const checkUpdateArgs = force ? ['check-update', '--json', '--no-cache'] : ['check-update', '--json'];
     const [updateRes, channelRes, permsRes, configRes, themesRes, extRes, manifestRes] = await Promise.allSettled([
       this.runCli(checkUpdateArgs, { timeoutMs }),
       this.runCli(['channel', 'status', '--json'], { timeoutMs }),
       this.runCli(['permissions', 'status', '--json'], { timeoutMs }),
       this.runCli(['config', 'show'], { timeoutMs }),
-      this.runCli(['cursor-theme', 'list'], { timeoutMs }),
+      reuseStatic ? Promise.resolve({ cached: true, themes: this.#staticMetaCache.themes }) : this.runCli(['cursor-theme', 'list'], { timeoutMs }),
       this.runCli(['extension', 'list', '--json'], { timeoutMs }),
-      this.runCli(['manifest'], { timeoutMs }),
+      reuseStatic ? Promise.resolve({ cached: true, parsedManifest: this.#staticMetaCache.parsedManifest }) : this.runCli(['manifest'], { timeoutMs }),
     ]);
 
     const update = updateRes.status === 'fulfilled' ? safeParseJson(updateRes.value.stdout) : null;
     const channel = channelRes.status === 'fulfilled' ? safeParseJson(channelRes.value.stdout) : null;
     const permissions = permsRes.status === 'fulfilled' ? safeParseJson(permsRes.value.stdout) : null;
     const rawConfig = configRes.status === 'fulfilled' ? safeParseJson(configRes.value.stdout) : null;
-    const themes = themesRes.status === 'fulfilled' ? parseCursorThemes(themesRes.value.stdout) : [];
+    const themes =
+      themesRes.status === 'fulfilled'
+        ? themesRes.value?.cached
+          ? themesRes.value.themes
+          : parseCursorThemes(themesRes.value.stdout)
+        : [];
     const rawExtensions = extRes.status === 'fulfilled' ? safeParseJson(extRes.value.stdout) : null;
     const extensions = normalizeDriverExtensions(rawExtensions);
     const parsedManifest =
       manifestRes.status === 'fulfilled'
-        ? parseCuaDriverManifestJson(manifestRes.value.stdout)
+        ? manifestRes.value?.cached
+          ? manifestRes.value.parsedManifest
+          : parseCuaDriverManifestJson(manifestRes.value.stdout)
         : this.#probeManifest
           ? this.#probeManifest(binaryPath, { force })
           : parseCuaDriverManifestJson(null);
+
+    if (binKey && !reuseStatic && themesRes.status === 'fulfilled' && manifestRes.status === 'fulfilled') {
+      this.#staticMetaCache = { key: binKey, themes, parsedManifest };
+    }
 
     const version =
       channel?.current_version ||

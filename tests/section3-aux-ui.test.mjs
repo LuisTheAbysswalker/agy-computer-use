@@ -652,6 +652,7 @@ function createSection3AppHarness({
 
   vm.createContext(sandbox);
   vm.runInContext(readUi('shared.js'), sandbox);
+  vm.runInContext(readUi('coop-client.js'), sandbox);
   vm.runInContext(readUi('i18n.js'), sandbox);
   vm.runInContext(readUi('viewport.js'), sandbox);
   vm.runInContext(readUi('app.js'), sandbox);

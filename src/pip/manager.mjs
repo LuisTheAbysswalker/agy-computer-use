@@ -2,7 +2,7 @@
 
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,7 +17,7 @@ import { sanitizeStepSpec } from './runtime-bridge.mjs';
 const execFileAsync = promisify(execFile);
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const SWIFT_SOURCE_PATH = join(__dirname, 'macos-pip.swift');
+const SWIFT_SOURCE_PATH = join(__dirname, 'swift');
 
 const MAX_TRACKED_RUNS = 24;
 const MAX_ACTIVITY_LOG = 40;
@@ -96,18 +96,42 @@ export function computePipDimensions(sizePreset = 'medium', targetBounds = null)
   return { width: spec.maxW, height: spec.maxH };
 }
 
+function resolveSwiftBuildInputs(swiftSourcePath) {
+  if (!swiftSourcePath || !existsSync(swiftSourcePath)) return [];
+  try {
+    const st = statSync(swiftSourcePath);
+    if (st.isDirectory()) {
+      return readdirSync(swiftSourcePath)
+        .filter((name) => name.endsWith('.swift'))
+        .sort()
+        .map((name) => join(swiftSourcePath, name));
+    }
+    return [swiftSourcePath];
+  } catch {
+    return [];
+  }
+}
+
 function prepareMacPipBuild({ dataDir, swiftSourcePath, platform }) {
   if (platform !== 'darwin') {
     return { done: { available: false, reason: 'macos_only', binaryPath: null } };
   }
-  if (!existsSync(swiftSourcePath)) {
+  const sourceFiles = resolveSwiftBuildInputs(swiftSourcePath);
+  if (sourceFiles.length === 0) {
     return { done: { available: false, reason: 'source_missing', binaryPath: null } };
   }
 
   const binDir = join(dataDir, 'bin');
   const binPath = join(binDir, 'agy-pip-helper');
   const hashPath = join(binDir, 'agy-pip-helper.sha256');
-  const sourceHash = createHash('sha256').update(readFileSync(swiftSourcePath)).digest('hex').slice(0, 16);
+  const hash = createHash('sha256');
+  for (const filePath of sourceFiles) {
+    hash.update(basename(filePath));
+    hash.update('\0');
+    hash.update(readFileSync(filePath));
+    hash.update('\0');
+  }
+  const sourceHash = hash.digest('hex').slice(0, 16);
   const existingHash = existsSync(hashPath) ? readFileSync(hashPath, 'utf8').trim() : '';
 
   if (existsSync(binPath) && existingHash === sourceHash) {
@@ -126,10 +150,10 @@ function prepareMacPipBuild({ dataDir, swiftSourcePath, platform }) {
     '-framework', 'CoreMedia',
     '-framework', 'CoreVideo',
     '-framework', 'IOSurface',
-    swiftSourcePath,
+    ...sourceFiles,
     '-o', tmpBinPath,
   ];
-  const baseFlags = ['-O', '-framework', 'Cocoa', '-framework', 'WebKit', swiftSourcePath, '-o', tmpBinPath];
+  const baseFlags = ['-O', '-framework', 'Cocoa', '-framework', 'WebKit', ...sourceFiles, '-o', tmpBinPath];
   const commitBuilt = () => {
     if (existsSync(tmpBinPath)) {
       renameSync(tmpBinPath, binPath);

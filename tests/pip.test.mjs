@@ -1827,7 +1827,7 @@ function createPipJsSandbox({
   sandbox.globalThis = sandbox;
 
   const ctx = vm.createContext(sandbox);
-  for (const rel of ['src/sidecar/ui/shared.js', 'src/sidecar/ui/i18n.js', 'src/sidecar/ui/pip.js']) {
+  for (const rel of ['src/sidecar/ui/shared.js', 'src/sidecar/ui/coop-client.js', 'src/sidecar/ui/i18n.js', 'src/sidecar/ui/pip.js']) {
     vm.runInContext(readFileSync(join(REPO_ROOT, rel), 'utf8'), ctx, { filename: rel });
   }
   return { sandbox, elements, timers, intervals };
@@ -3227,7 +3227,7 @@ test('macos-pip.swift enforces native NSMenu safety, right-click forwarding, Gho
   assert.ok(swiftSrc.includes('window.__agyPipOpenContextMenu'));
 
   // 2. Strong NSMenuDelegate / target-action ownership & safe deferred release
-  assert.ok(swiftSrc.includes('private final class PipMenuBridge: NSObject, NSMenuDelegate'));
+  assert.ok(swiftSrc.includes('final class PipMenuBridge: NSObject, NSMenuDelegate'));
   assert.ok(swiftSrc.includes('private var activeMenu: NSMenu? = nil'));
   assert.ok(swiftSrc.includes('private var activeMenuBridge: PipMenuBridge? = nil'));
   assert.ok(swiftSrc.includes('menu.autoenablesItems = false'));
