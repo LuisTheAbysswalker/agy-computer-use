@@ -65,6 +65,13 @@ export class FrameCaptureService {
     this.#cacheGen += 1;
     this.#cache.clear();
     this.#inFlight.clear();
+  }
+
+  /**
+   * Reset detected driver capture schema compatibility (call only when bridge reconnects
+   * or the cua-driver binary changes, not on routine frame cache invalidation).
+   */
+  resetDriverSchema() {
     this.#legacyCaptureSchema = false;
   }
 

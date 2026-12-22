@@ -103,7 +103,7 @@
 ### 4. 人机协同：穿透标注分步带教、后台看门狗、完整接管闭环与高危安全守卫（`v0.4.0`–`v0.5.0`，零外部 Key）
 - **桌面穿透标注与分步带教（`annotate_screen` + `wait_for_user_step`）**：macOS 原生透明穿透 `NSPanel`（非 macOS 自动降级至右侧分屏/高清灯箱叠层）绘制高亮框、箭头、脉冲圆点与步骤气泡（`Esc` 一键清场），并可选开启 `annotateOnAction` 执行气泡；搭配 `wait_for_user_step` 弹出 1 行紧凑**分步引导胶囊**，自动监测目标窗口 UI/标题变化推进或手动点**下一步 / 跳过 / 取消**。
 - **轻量后台看门狗（默认开启，零截屏零外部 API Key）**：内置确定性本地巡检器（`src/sidecar/watchdog.mjs`），在 Agent 运行期自动识别新弹出的系统授权/权限窗（`SecurityAgent`、`CoreServicesUIAgent`、`UserNotificationCenter`、`universalAccessAuthWarn`）、登录/验证码/2FA 阻塞窗以及动作停滞（`10..120s`，默认 `25s`），弹出 1 行告警胶囊支持**一键接管 / 暂停 / 本轮忽略**。
-- **独立 Agent 暂停、双击 `Esc` 秒停、鼠标让权与完整接管交还闭环**：独立于预览暂停的 Agent 暂停门禁（最长挂起 120s）、全局双击 `Esc` 急停、仅在主屏写操作生效的物理鼠标让权（虚拟屏并行绝不误触），以及 Admin 独占的 PiP 放大态 & 高清灯箱**完整接管**（点击、虚线拖拽、滚轮、键入与按需开启的 `Cmd`/`Ctrl` 组合快捷键）；内置隐私脱敏接管日志（绝不记录键入正文，仅记字数）与 1 行**交还 Agent**，附带操作摘要与备注平滑恢复执行。
+- **独立 Agent 暂停、活跃态双击 `Esc` 秒停、可选鼠标让权与完整接管交还闭环**：独立于预览暂停的 Agent 暂停门禁（最长挂起 120s）、仅在 Agent 活跃任务期生效的全局双击 `Esc` 急停、默认关闭（可在设置页手动开启）且仅在前台主屏写操作生效的物理鼠标让权（300ms 窗口内相对物理 HID 位移 `>=80pt`，彻底免疫跨屏指针瞬移与虚拟屏并行误触），以及 Admin 独占的 PiP 放大态 & 高清灯箱**完整接管**（点击、虚线拖拽、滚轮、键入与按需开启的 `Cmd`/`Ctrl` 组合快捷键）；内置隐私脱敏接管日志（绝不记录键入正文，仅记字数）与 1 行**交还 Agent**，附带操作摘要与备注平滑恢复执行。
 - **Fail-Closed 高危动作实时确认胶囊**：统一拦截 `kill_app`、破坏性快捷键（`Cmd+Backspace` / `Cmd+Shift+Backspace` / `Cmd+Q` / `Cmd+Option+Esc` / `Ctrl+Alt+Del`，含嵌套 `run_steps`）及受保护敏感应用（默认 `1Password` / `Keychain Access` / `System Settings` / `Bitwarden`，支持自定义）的写/交互操作，通过 PiP 与右侧栏顶部的 1 行紧凑确认胶囊（允许一次 / 本会话放行 / 拦截 + 倒计时）确认，超时或 Sidecar 离线严格 fail-closed 拦截。
 
 ### 5. 极简宿主主题设置大屏、驱动驾驶舱与虚拟鼠标工坊（`src/cdp/` + `/settings`）

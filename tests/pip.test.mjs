@@ -24,6 +24,7 @@ import { resolveCallerConversationFromTranscripts } from '../src/pip/transcript-
 import { PLUGIN_VERSION } from '../src/shared/constants.mjs';
 import { DEFAULT_SETTINGS, createSettingsStore } from '../src/shared/settings.mjs';
 import { createLivePaneServer } from '../src/sidecar/server.mjs';
+import { readAllSwiftSource } from './helpers/swift-fixture.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -1387,7 +1388,7 @@ test('createPipManager records bounded activity timeline, pairs durations, suppo
 });
 
 test('macos-pip.swift guards resize mutations behind throttle gate and resets pause only on hidePanel/re-show', () => {
-  const swiftSrc = readFileSync(join(REPO_ROOT, 'src/pip/macos-pip.swift'), 'utf8');
+  const swiftSrc = readAllSwiftSource();
 
   // 1. Resize throttle must NOT mutate sourceWindowSize / sourceScaleFactor before the >= 0.35 gate
   const resizeStart = swiftSrc.indexOf('// Live target window resize');
@@ -3216,7 +3217,7 @@ test('pip.js native NSMenu window switcher, right-click context menu, openSettin
 });
 
 test('macos-pip.swift enforces native NSMenu safety, right-click forwarding, Ghost Opacity, programmaticMoveDepth snap/reset, and macOS 14 availability guard', () => {
-  const swiftSrc = readFileSync(join(REPO_ROOT, 'src/pip/macos-pip.swift'), 'utf8');
+  const swiftSrc = readAllSwiftSource();
 
   // 1. Right-click interception on both PipWebView and PipHoverContainerView + default WebKit menu suppression
   assert.ok(swiftSrc.includes('final class PipWebView: WKWebView'));
@@ -3271,7 +3272,7 @@ test('macos-pip.swift enforces native NSMenu safety, right-click forwarding, Gho
 });
 
 test('macos-pip.swift implements thread-safe 60fps AVAssetWriter recording, resize scaling, auto-finalize, NDJSON protocol, and NSMenu item', () => {
-  const swiftSrc = readFileSync(join(REPO_ROOT, 'src/pip/macos-pip.swift'), 'utf8');
+  const swiftSrc = readAllSwiftSource();
 
   // 1. Native AVFoundation + CoreImage imports & dedicated serial recorder queue
   assert.ok(swiftSrc.includes('import AVFoundation'));
@@ -3607,7 +3608,7 @@ test('pip.js connects EventSource /api/events for instant recording/cursor/pip u
 });
 
 test('macos-pip.swift P1-1 hardens recording lifecycle: queueDepth>=6, focus-loss keep-alive, paused feed, static seed/tail, fail-closed stream errors, and target-switch finalize', () => {
-  const swiftSrc = readFileSync(join(REPO_ROOT, 'src/pip/macos-pip.swift'), 'utf8');
+  const swiftSrc = readAllSwiftSource();
 
   // 1. Pool headroom: SCStreamConfiguration.queueDepth >= 6 & macOS 14 shadow suppression preserved
   const qdMatch = swiftSrc.match(/cfg\.queueDepth\s*=\s*(\d+)/);

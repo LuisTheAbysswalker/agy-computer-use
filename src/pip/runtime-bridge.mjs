@@ -1353,10 +1353,13 @@ export async function preflightSidecarAction(
  */
 export async function annotateSidecarScreen(
   payload,
-  { filePath = resolveRuntimeFilePath(), fetchFn = globalThis.fetch, timeoutMs = 5_000 } = {},
+  { filePath = resolveRuntimeFilePath(), fetchFn = globalThis.fetch, timeoutMs = 5_000, signal = null } = {},
 ) {
   if (typeof fetchFn !== 'function') {
     return { ok: false, code: 'SIDECAR_UNAVAILABLE', error: 'Fetch implementation unavailable' };
+  }
+  if (signal?.aborted) {
+    return { ok: false, aborted: true, code: 'CANCELLED', error: 'Annotate request aborted by caller' };
   }
   const endpoint = readRuntimeEndpoint(filePath);
   if (!endpoint) {
@@ -1368,6 +1371,11 @@ export async function annotateSidecarScreen(
   }
   const safeTimeout =
     Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0 ? Number(timeoutMs) : 5_000;
+  const timeoutSignal = AbortSignal.timeout(safeTimeout);
+  const combinedSignal =
+    signal && typeof AbortSignal.any === 'function'
+      ? AbortSignal.any([signal, timeoutSignal])
+      : signal || timeoutSignal;
   try {
     const res = await fetchFn(`${endpoint.origin}/api/annotate`, {
       method: 'POST',
@@ -1376,7 +1384,7 @@ export async function annotateSidecarScreen(
         'X-Sidecar-Token': endpoint.token,
       },
       body: JSON.stringify(payload || {}),
-      signal: AbortSignal.timeout(safeTimeout),
+      signal: combinedSignal,
     });
     const data = await res.json().catch(() => null);
     if (!res.ok || !data || typeof data !== 'object') {
@@ -1388,6 +1396,9 @@ export async function annotateSidecarScreen(
     }
     return data;
   } catch (err) {
+    if (signal?.aborted) {
+      return { ok: false, aborted: true, code: 'CANCELLED', error: 'Annotate request aborted by caller' };
+    }
     return {
       ok: false,
       code: 'SIDECAR_UNAVAILABLE',

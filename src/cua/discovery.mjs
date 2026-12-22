@@ -211,14 +211,21 @@ export class DiscoveryService {
   #cacheTtlMs;
   #permissionsTtlMs;
   #sessionsTtlMs;
+  #displaysTtlMs;
   #cached = null;
   #cachedAt = 0;
+  #cachedWindowsOnly = null;
+  #cachedWindowsOnlyAt = 0;
+  #cachedDisplays = null;
+  #cachedDisplaysAt = 0;
   #cachedPermissions = null;
   #cachedPermissionsAt = 0;
   #cachedSessions = null;
   #cachedSessionsAt = 0;
   #inFlight = null;
   #inFlightGen = 0;
+  #windowsOnlyInFlight = null;
+  #windowsOnlyInFlightGen = 0;
   #sessionsInFlight = null;
   #generation = 0;
   #sessionsGen = 0;
@@ -230,12 +237,14 @@ export class DiscoveryService {
       cacheTtlMs = STATE_CACHE_TTL_MS,
       permissionsTtlMs = 15_000,
       sessionsTtlMs = 3_000,
+      displaysTtlMs = 5_000,
     } = {},
   ) {
     this.#bridge = bridge;
     this.#cacheTtlMs = cacheTtlMs;
     this.#permissionsTtlMs = permissionsTtlMs;
     this.#sessionsTtlMs = sessionsTtlMs;
+    this.#displaysTtlMs = displaysTtlMs;
   }
 
   invalidate() {
@@ -244,6 +253,10 @@ export class DiscoveryService {
     this.#permissionsGen += 1;
     this.#cached = null;
     this.#cachedAt = 0;
+    this.#cachedWindowsOnly = null;
+    this.#cachedWindowsOnlyAt = 0;
+    this.#cachedDisplays = null;
+    this.#cachedDisplaysAt = 0;
     this.#cachedPermissions = null;
     this.#cachedPermissionsAt = 0;
     this.#cachedSessions = null;
@@ -259,6 +272,10 @@ export class DiscoveryService {
     this.#generation += 1;
     this.#cached = null;
     this.#cachedAt = 0;
+    this.#cachedWindowsOnly = null;
+    this.#cachedWindowsOnlyAt = 0;
+    this.#cachedDisplays = null;
+    this.#cachedDisplaysAt = 0;
   }
 
   async listDaemonSessions({ force = false, fallbackToMcp = false } = {}) {
@@ -318,6 +335,101 @@ export class DiscoveryService {
 
     this.#sessionsInFlight = { gen: sGen, fallbackToMcp: Boolean(fallbackToMcp), promise };
     return promise;
+  }
+
+  /**
+   * Lightweight window + virtual-display lookup that avoids spawning `cua-driver sessions --json`
+   * and skips `check_permissions`. Used by hot paths (preflight, PiP activity, Watchdog, X-Ray).
+   */
+  async listWindowsOnly({ force = false } = {}) {
+    const now = Date.now();
+    if (!force && this.#cached && now - this.#cachedAt < this.#cacheTtlMs) {
+      return {
+        windows: this.#cached.windows,
+        displays: this.#cached.displays,
+        displaysKnown: this.#cached.displaysKnown,
+        updatedAt: this.#cached.updatedAt,
+      };
+    }
+    if (!force && this.#cachedWindowsOnly && now - this.#cachedWindowsOnlyAt < this.#cacheTtlMs) {
+      return this.#cachedWindowsOnly;
+    }
+    if (!force && this.#windowsOnlyInFlight && this.#windowsOnlyInFlightGen === this.#generation) {
+      return this.#windowsOnlyInFlight;
+    }
+
+    const gen = this.#generation;
+    const req = this.#fetchWindowsOnly(gen, { force }).finally(() => {
+      if (this.#windowsOnlyInFlight === req) {
+        this.#windowsOnlyInFlight = null;
+      }
+    });
+    this.#windowsOnlyInFlight = req;
+    this.#windowsOnlyInFlightGen = gen;
+    return req;
+  }
+
+  async #fetchWindowsOnly(gen, { force = false } = {}) {
+    const bridgeStatus = typeof this.#bridge.getStatus === 'function' ? this.#bridge.getStatus() : { binaryFound: true };
+    if (bridgeStatus && bridgeStatus.binaryFound === false) {
+      return {
+        windows: [],
+        displays: [],
+        displaysKnown: false,
+        updatedAt: Date.now(),
+      };
+    }
+
+    const now = Date.now();
+    const reuseDisplays =
+      !force &&
+      this.#displaysTtlMs > 0 &&
+      this.#cachedDisplays !== null &&
+      now - this.#cachedDisplaysAt < this.#displaysTtlMs;
+
+    const [winRes, dispRes] = await Promise.allSettled([
+      this.#bridge.callTool('list_windows', {}),
+      reuseDisplays
+        ? Promise.resolve({ reused: true, displays: this.#cachedDisplays })
+        : this.#bridge.callTool('agent_display', { action: 'list' }),
+    ]);
+
+    if (winRes.status === 'rejected') {
+      throw winRes.reason;
+    }
+
+    const windowsRaw = extractStructuredContent(winRes.value)?.windows || [];
+    let displaysKnown = false;
+    let displaysRaw = [];
+    if (dispRes.status === 'fulfilled') {
+      displaysKnown = true;
+      if (dispRes.value?.reused) {
+        displaysRaw = dispRes.value.displays;
+      } else {
+        displaysRaw = extractStructuredContent(dispRes.value)?.displays || [];
+        if (gen === this.#generation) {
+          this.#cachedDisplays = displaysRaw;
+          this.#cachedDisplaysAt = Date.now();
+        }
+      }
+    }
+
+    const analyzed = analyzeTargets({
+      windows: windowsRaw,
+      displays: displaysRaw,
+      sessions: [],
+    });
+    const result = {
+      windows: analyzed.windows,
+      displays: analyzed.displays,
+      displaysKnown,
+      updatedAt: Date.now(),
+    };
+    if (gen === this.#generation) {
+      this.#cachedWindowsOnly = result;
+      this.#cachedWindowsOnlyAt = Date.now();
+    }
+    return result;
   }
 
   async getSnapshot({ force = false } = {}) {
@@ -424,8 +536,20 @@ export class DiscoveryService {
 
     // Only populate cache if no invalidation occurred while this request was in flight.
     if (gen === this.#generation) {
+      const ts = Date.now();
       this.#cached = snapshot;
-      this.#cachedAt = Date.now();
+      this.#cachedAt = ts;
+      this.#cachedWindowsOnly = {
+        windows: snapshot.windows,
+        displays: snapshot.displays,
+        displaysKnown: snapshot.displaysKnown,
+        updatedAt: snapshot.updatedAt,
+      };
+      this.#cachedWindowsOnlyAt = ts;
+      if (displaysKnown) {
+        this.#cachedDisplays = displaysRaw;
+        this.#cachedDisplaysAt = ts;
+      }
     }
     return snapshot;
   }

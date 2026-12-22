@@ -518,6 +518,7 @@ export class CuaMcpBridge {
     if (child.stderr) {
       child.stderr.setEncoding('utf8');
       child.stderr.on('data', (chunk) => {
+        if (this.#proc !== child) return;
         const lines = String(chunk)
           .split(/\r?\n/)
           .map((l) => l.trim())

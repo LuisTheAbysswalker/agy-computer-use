@@ -304,6 +304,7 @@ export function createPluginUpdater({
       ? Number(maxTarballBytes)
       : MAX_TARBALL_BYTES;
   let cachedCheck = null;
+  let checkInFlight = null;
   let updateInFlight = false;
 
   async function runCmd(cmd, args, { cwd, timeout = 15_000 } = {}) {
@@ -343,71 +344,90 @@ export function createPluginUpdater({
       return { ...cachedCheck, cached: true };
     }
 
-    const rawPkgUrl = assertAllowedGithubUrl(
-      `https://raw.githubusercontent.com/${local.owner}/${local.repo}/${branch}/package.json`,
-    );
-    const pkgRes = await fetchFn(rawPkgUrl, {
-      headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' },
-      signal: AbortSignal.timeout(8_000),
-    });
-    await assertSafeResponseUrl(pkgRes);
-    if (!pkgRes.ok) {
-      throw new Error(`Failed to fetch remote version (HTTP ${pkgRes.status})`);
-    }
-    const remotePkg = await pkgRes.json();
-    const latestVersion = parseSemver(remotePkg?.version)?.raw;
-    if (!latestVersion) {
-      throw new Error('Remote package.json does not contain a valid SemVer version');
+    if (!force && checkInFlight) {
+      const shared = await checkInFlight;
+      return { ...shared };
     }
 
-    // Best-effort commit metadata from GitHub API (never fail check on API rate limits).
-    let commitSha = '';
-    let commitMessage = '';
-    let publishedAt = '';
-    try {
-      const apiUrl = assertAllowedGithubUrl(
-        `https://api.github.com/repos/${local.owner}/${local.repo}/commits/${branch}`,
+    const req = (async () => {
+      const rawPkgUrl = assertAllowedGithubUrl(
+        `https://raw.githubusercontent.com/${local.owner}/${local.repo}/${branch}/package.json`,
       );
-      const apiRes = await fetchFn(apiUrl, {
-        headers: {
-          Accept: 'application/vnd.github+json',
-          'User-Agent': `${PLUGIN_ID}/${local.version}`,
-        },
-        signal: AbortSignal.timeout(5_000),
+      const pkgRes = await fetchFn(rawPkgUrl, {
+        headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' },
+        signal: AbortSignal.timeout(8_000),
       });
-      await assertSafeResponseUrl(apiRes);
-      if (apiRes.ok) {
-        const commitData = await apiRes.json();
-        commitSha = String(commitData?.sha || '').slice(0, 7);
-        commitMessage = String(commitData?.commit?.message || '').split('\n')[0].trim().slice(0, 140);
-        publishedAt = String(commitData?.commit?.committer?.date || '');
+      await assertSafeResponseUrl(pkgRes);
+      if (!pkgRes.ok) {
+        throw new Error(`Failed to fetch remote version (HTTP ${pkgRes.status})`);
       }
-    } catch {
-      // Non-fatal metadata enrichment.
-    }
+      const remotePkg = await pkgRes.json();
+      const latestVersion = parseSemver(remotePkg?.version)?.raw;
+      if (!latestVersion) {
+        throw new Error('Remote package.json does not contain a valid SemVer version');
+      }
 
-    const gitInfo = installMode === 'git' ? await inspectGitState(realRoot, runCmd) : null;
-    const hasUpdate = compareSemver(latestVersion, local.version) > 0;
-    const result = {
-      currentVersion: local.version,
-      latestVersion,
-      hasUpdate,
-      installMode,
-      gitStateAvailable: installMode === 'git' ? Boolean(gitInfo?.available) : true,
-      dirtyWorkingTree: installMode === 'git' ? !gitInfo?.available || Boolean(gitInfo?.dirtyWorkingTree) : false,
-      localSha: gitInfo?.localSha || '',
-      localBranch: gitInfo?.branch || '',
-      commitSha,
-      commitMessage,
-      publishedAt,
-      repoUrl: `https://github.com/${local.owner}/${local.repo}`,
-      commitsUrl: `https://github.com/${local.owner}/${local.repo}/commits/${branch}`,
-      checkedAt: now,
-      cached: false,
-    };
+      const hasUpdate = compareSemver(latestVersion, local.version) > 0;
 
-    cachedCheck = result;
-    return { ...result };
+      // Best-effort commit metadata from GitHub API only when an update is actually available
+      // (avoids burning unauthenticated GitHub API rate-limits on up-to-date checks).
+      let commitSha = '';
+      let commitMessage = '';
+      let publishedAt = '';
+      if (hasUpdate) {
+        try {
+          const apiUrl = assertAllowedGithubUrl(
+            `https://api.github.com/repos/${local.owner}/${local.repo}/commits/${branch}`,
+          );
+          const apiRes = await fetchFn(apiUrl, {
+            headers: {
+              Accept: 'application/vnd.github+json',
+              'User-Agent': `${PLUGIN_ID}/${local.version}`,
+            },
+            signal: AbortSignal.timeout(5_000),
+          });
+          await assertSafeResponseUrl(apiRes);
+          if (apiRes.ok) {
+            const commitData = await apiRes.json();
+            commitSha = String(commitData?.sha || '').slice(0, 7);
+            commitMessage = String(commitData?.commit?.message || '').split('\n')[0].trim().slice(0, 140);
+            publishedAt = String(commitData?.commit?.committer?.date || '');
+          }
+        } catch {
+          // Non-fatal metadata enrichment.
+        }
+      }
+
+      const gitInfo = installMode === 'git' ? await inspectGitState(realRoot, runCmd) : null;
+      const result = {
+        currentVersion: local.version,
+        latestVersion,
+        hasUpdate,
+        installMode,
+        gitStateAvailable: installMode === 'git' ? Boolean(gitInfo?.available) : true,
+        dirtyWorkingTree: installMode === 'git' ? !gitInfo?.available || Boolean(gitInfo?.dirtyWorkingTree) : false,
+        localSha: gitInfo?.localSha || '',
+        localBranch: gitInfo?.branch || '',
+        commitSha,
+        commitMessage,
+        publishedAt,
+        repoUrl: `https://github.com/${local.owner}/${local.repo}`,
+        commitsUrl: `https://github.com/${local.owner}/${local.repo}/commits/${branch}`,
+        checkedAt: now,
+        cached: false,
+      };
+
+      cachedCheck = result;
+      return result;
+    })().finally(() => {
+      if (checkInFlight === req) {
+        checkInFlight = null;
+      }
+    });
+
+    checkInFlight = req;
+    const res = await req;
+    return { ...res };
   }
 
   async function applyTarballUpdate(realRoot, local) {

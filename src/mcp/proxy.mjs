@@ -314,9 +314,8 @@ export function createMcpFilterProxy({
         ? probeCuaDriverManifest
         : null;
   const staticPolicy = createToolPolicy({ profile, extraTools, disableTools, env });
-  const getActivePolicy = () => {
-    if (!settingsStore) return staticPolicy;
-    const saved = settingsStore.get();
+  const buildPolicyFromSaved = (saved) => {
+    if (!saved) return staticPolicy;
     return createToolPolicy({
       profile: profile ?? (env.AGY_CU_TOOL_PROFILE || saved.toolProfile),
       extraTools: extraTools ?? (env.AGY_CU_EXTRA_TOOLS !== undefined ? undefined : saved.extraTools),
@@ -324,6 +323,10 @@ export function createMcpFilterProxy({
         disableTools ?? (env.AGY_CU_DISABLE_TOOLS !== undefined ? undefined : saved.disableTools),
       env,
     });
+  };
+  const getActivePolicy = () => {
+    if (!settingsStore) return staticPolicy;
+    return buildPolicyFromSaved(settingsStore.get());
   };
   let packedDowngradedToLegacy = false;
   let loggedPackedDowngrade = false;
@@ -346,15 +349,14 @@ export function createMcpFilterProxy({
   let resolvedBinary =
     binaryPath || resolveBinary({ customPath: settingsStore?.get().customDriverPath || '' });
 
-  function getPolicySignature() {
-    const p = getActivePolicy();
-    const extra = [...p.extraTools].sort().join(',');
-    const disabled = [...p.disableTools].sort().join(',');
-    return `${p.profile}|+${extra}|-${disabled}`;
+  function getPolicySignature(policy = getActivePolicy()) {
+    const extra = [...policy.extraTools].sort().join(',');
+    const disabled = [...policy.disableTools].sort().join(',');
+    return `${policy.profile}|+${extra}|-${disabled}`;
   }
 
-  function getCustomDriverPath() {
-    return String(settingsStore?.get?.()?.customDriverPath || '').trim();
+  function getCustomDriverPath(saved = settingsStore?.get?.()) {
+    return String(saved?.customDriverPath || '').trim();
   }
 
   let lastPolicySig = getPolicySignature();
@@ -516,18 +518,28 @@ export function createMcpFilterProxy({
     };
   }
 
-  async function invokeSidecarAnnotate(payload) {
+  async function invokeSidecarAnnotate(payload, { signal = null } = {}) {
+    if (signal?.aborted) {
+      return { ok: false, aborted: true, code: 'CANCELLED', error: 'Annotate request aborted by caller' };
+    }
     if (typeof onAnnotate === 'function') {
       try {
-        const res = await onAnnotate(payload);
+        const res = await onAnnotate(payload, { signal });
+        if (signal?.aborted) {
+          return { ok: false, aborted: true, code: 'CANCELLED', error: 'Annotate request aborted by caller' };
+        }
         return res && typeof res === 'object' ? res : { ok: false, code: 'ANNOTATE_FAILED', error: 'Invalid response' };
       } catch (err) {
+        if (signal?.aborted) {
+          return { ok: false, aborted: true, code: 'CANCELLED', error: 'Annotate request aborted by caller' };
+        }
         return { ok: false, code: 'ANNOTATE_FAILED', error: err?.message || 'Annotate handler failed' };
       }
     }
     return annotateSidecarScreen(payload, {
       filePath: getSidecarRuntimePath(),
       fetchFn,
+      signal,
     });
   }
 
@@ -842,11 +854,26 @@ export function createMcpFilterProxy({
       (Array.isArray(result?.content)
         ? result.content.find((c) => c?.type === 'text' && typeof c.text === 'string' && c.text.includes('element_token for row'))?.text || ''
         : '');
+    if (Array.isArray(safeSc.windows)) {
+      for (const w of safeSc.windows) {
+        const wp = Number(w?.pid);
+        const wa = typeof w?.app_name === 'string' ? w.app_name.trim() : '';
+        if (Number.isInteger(wp) && wp > 0 && wa) {
+          rememberBounded(packedAppsByPid, wp, wa);
+        }
+      }
+    }
+    const rawSw = Number(safeSc.screenshot_width ?? safeSc.observe?.screenshot_width ?? safeSc.observation?.screenshot_width);
+    const rawSh = Number(safeSc.screenshot_height ?? safeSc.observe?.screenshot_height ?? safeSc.observation?.screenshot_height);
+    const screenshotSize =
+      Number.isFinite(rawSw) && rawSw > 0 && Number.isFinite(rawSh) && rawSh > 0
+        ? { width: Math.round(rawSw), height: Math.round(rawSh) }
+        : null;
     const elementsMap = snapshotId && treeMd ? parseElementsFromTreeMarkdown(treeMd) : null;
-    if (!pid && !windowId && !app && !snapshotId && !targetId) {
+    if (!pid && !windowId && !app && !snapshotId && !targetId && !screenshotSize) {
       return null;
     }
-    return { pid, windowId, app, targetId, snapshotId, elementsMap };
+    return { pid, windowId, app, targetId, snapshotId, elementsMap, screenshotSize };
   }
 
   function logErr(text) {
@@ -862,6 +889,15 @@ export function createMcpFilterProxy({
     if (closed || !outStream || outStream.destroyed) return;
     try {
       outStream.write(`${JSON.stringify(obj)}\n`);
+    } catch {
+      // Ignore EPIPE when host has already closed stdout.
+    }
+  }
+
+  function writeClientRaw(rawLine) {
+    if (closed || !outStream || outStream.destroyed) return;
+    try {
+      outStream.write(`${rawLine}\n`);
     } catch {
       // Ignore EPIPE when host has already closed stdout.
     }
@@ -1088,9 +1124,11 @@ export function createMcpFilterProxy({
     let nextCustomPath;
     let nextMode;
     try {
-      nextPolicySig = getPolicySignature();
-      nextCustomPath = getCustomDriverPath();
-      nextMode = getDesiredUpstreamMode();
+      const saved = settingsStore.get();
+      const nextPolicy = buildPolicyFromSaved(saved);
+      nextPolicySig = getPolicySignature(nextPolicy);
+      nextCustomPath = getCustomDriverPath(saved);
+      nextMode = getDesiredUpstreamMode(nextPolicy);
     } catch {
       return;
     }
@@ -1250,6 +1288,8 @@ export function createMcpFilterProxy({
       return;
     }
 
+    let msgMutated = false;
+
     if (isResponse && hasRequestId(msg) && inflightMeta.has(msg.id)) {
       const meta = inflightMeta.get(msg.id);
       inflightMeta.delete(msg.id);
@@ -1285,6 +1325,7 @@ export function createMcpFilterProxy({
             ...msg.result,
             tools: filtered,
           };
+          msgMutated = true;
         } else if (meta.method === 'initialize') {
           upstreamHandshaked = true;
           const baseInstr = typeof msg.result.instructions === 'string' ? msg.result.instructions : '';
@@ -1315,6 +1356,7 @@ export function createMcpFilterProxy({
               version: PLUGIN_VERSION,
             },
           };
+          msgMutated = true;
         } else if (meta.method === 'tools/call') {
           let cursorProbePayload = null;
           if (GUI_ACTIVITY_TOOLS.has(meta.toolName) && !meta.reqActivity?.ended) {
@@ -1376,6 +1418,9 @@ export function createMcpFilterProxy({
                   (meta.toolName === 'apps' ? meta.toolArgs?.launch : '') ||
                   '',
               ).trim();
+            if (!msg.result.isError && mergedPid && mergedApp) {
+              rememberBounded(packedAppsByPid, mergedPid, mergedApp);
+            }
             if (!msg.result.isError && isPackedTargetTool && (mergedPid || mergedWid || mergedApp)) {
               rememberPackedTarget({
                 pid: mergedPid,
@@ -1419,7 +1464,10 @@ export function createMcpFilterProxy({
             const isError = Boolean(msg.result.isError);
             const errorCode = isError ? extractErrorCode(msg) : null;
             const durationMs = meta.startedAt ? Math.max(0, Date.now() - meta.startedAt) : null;
-            emitActivity({
+            const hasCustomMaxDim = Boolean(
+              meta.toolArgs?.max_dimension || meta.toolArgs?.max_image_dimension,
+            );
+            const finishPayload = {
               tool: meta.toolName,
               pid: mergedPid,
               windowId: mergedWid,
@@ -1433,8 +1481,16 @@ export function createMcpFilterProxy({
               durationMs,
               foreground: Boolean(meta.reqActivity?.foreground),
               stepSpec: meta.reqActivity?.stepSpec || null,
-            });
-            if (!isError && CURSOR_ACTION_TOOLS.has(meta.toolName) && activeUpstreamMode !== 'packed') {
+            };
+            if (!isError && !hasCustomMaxDim && hit?.screenshotSize) {
+              finishPayload.screenshotSize = hit.screenshotSize;
+            }
+            emitActivity(finishPayload);
+            if (
+              !isError &&
+              CURSOR_ACTION_TOOLS.has(meta.toolName) &&
+              (activeUpstreamMode !== 'packed' || packedDowngradedToLegacy)
+            ) {
               cursorProbePayload = {
                 toolName: meta.toolName,
                 toolArgs: meta.toolArgs,
@@ -1451,10 +1507,15 @@ export function createMcpFilterProxy({
           // Deliver user resume notes on ANY tools/call result (including isError such as stale_revision,
           // ended tools, or non-GUI tools) before sending to the client.
           if (meta.resumeNote && typeof msg.result === 'object') {
-            msg.result = appendResumeNoteToResult(msg.result, meta.resumeNote);
+            const nextResult = appendResumeNoteToResult(msg.result, meta.resumeNote);
+            if (nextResult !== msg.result) {
+              msg.result = nextResult;
+              msgMutated = true;
+            }
           }
           if (cursorProbePayload) {
-            writeClient(msg);
+            if (msgMutated) writeClient(msg);
+            else writeClientRaw(line);
             probeAgentCursorState(cursorProbePayload);
             return;
           }
@@ -1471,7 +1532,8 @@ export function createMcpFilterProxy({
       }
     }
 
-    writeClient(msg);
+    if (msgMutated) writeClient(msg);
+    else writeClientRaw(line);
   }
 
   function handleMissingBinaryRequest(msg) {
@@ -1593,7 +1655,7 @@ export function createMcpFilterProxy({
       conversationId: reqConvId || metaConvId,
     });
     if (!activity) return null;
-    if (toolName === 'apps' && activity.pid && !activity.app && packedAppsByPid.has(activity.pid)) {
+    if (activity.pid && !activity.app && packedAppsByPid.has(activity.pid)) {
       activity.app = packedAppsByPid.get(activity.pid) || '';
     }
     if (!activity.ended && activity.session && sessionTargets.has(activity.session)) {
@@ -1658,7 +1720,19 @@ export function createMcpFilterProxy({
     emitActivity(activity);
   }
 
-  async function handleSyntheticAnnotateScreen(msg) {
+  async function handleSyntheticAnnotateScreen(msg, preflightEntry = null) {
+    const entry =
+      preflightEntry ||
+      (() => {
+        const created = { abortController: new AbortController(), cancelled: false };
+        if (hasRequestId(msg)) preflightEntries.set(msg.id, created);
+        return created;
+      })();
+    const cleanupEntry = () => {
+      if (hasRequestId(msg) && preflightEntries.get(msg.id) === entry) {
+        preflightEntries.delete(msg.id);
+      }
+    };
     const args = msg.params?.arguments && typeof msg.params.arguments === 'object' ? msg.params.arguments : {};
     const payload = {
       action:
@@ -1680,8 +1754,13 @@ export function createMcpFilterProxy({
       payload.durationMs = args.duration_ms ?? args.durationMs;
     }
 
-    const res = await invokeSidecarAnnotate(payload);
-    if (closed || !hasRequestId(msg)) return;
+    let res;
+    try {
+      res = await invokeSidecarAnnotate(payload, { signal: entry.abortController.signal });
+    } finally {
+      cleanupEntry();
+    }
+    if (closed || entry.cancelled || res?.aborted || !hasRequestId(msg)) return;
     if (!res?.ok) {
       writeToolCallError(
         msg.id,
@@ -1921,7 +2000,7 @@ export function createMcpFilterProxy({
 
       // Synthetic local tools: served directly by Sidecar without touching upstream.
       if (toolName === 'annotate_screen') {
-        return handleSyntheticAnnotateScreen(msg);
+        return handleSyntheticAnnotateScreen(msg, preflightEntry);
       }
       if (toolName === 'wait_for_user_step') {
         return handleSyntheticWaitForUserStep(msg, preflightEntry);
@@ -2049,6 +2128,10 @@ export function createMcpFilterProxy({
       if (activity) reqActivityMap.set(msg, activity);
     }
 
+    if (preflightEntry && hasRequestId(msg) && preflightEntries.get(msg.id) === preflightEntry) {
+      preflightEntries.delete(msg.id);
+    }
+
     if (msg.method === 'notifications/initialized') {
       clientInitialized = true;
       if (reinitState) return; // Will be sent right after re-init finishes
@@ -2147,12 +2230,12 @@ export function createMcpFilterProxy({
       return;
     }
 
-    let preflightEntry = null;
-    if (isAsyncWriteCall || isSyntheticWaitStep) {
-      preflightEntry = { abortController: new AbortController(), cancelled: false };
-      if (hasRequestId(msg)) {
-        preflightEntries.set(msg.id, preflightEntry);
-      }
+    // Register a cancellable queue entry for EVERY request entering `shard.queue`
+    // (write calls, annotate_screen, wait_for_user_step, and queued read calls) so
+    // `notifications/cancelled` drops it locally without forwarding unknown request IDs upstream.
+    const preflightEntry = { abortController: new AbortController(), cancelled: false };
+    if (hasRequestId(msg)) {
+      preflightEntries.set(msg.id, preflightEntry);
     }
     const shard = getOrCreateShard(shardKey);
     shard.queue.push({ msg, preflightEntry });
@@ -2201,7 +2284,10 @@ export function createMcpFilterProxy({
     }
     const pollMs = Number(settingsPollIntervalMs);
     if (Number.isFinite(pollMs) && pollMs > 0) {
-      settingsPollTimer = setInterval(syncSettingsChanges, Math.max(25, pollMs));
+      // When fs.watch is active and caller didn't pass an explicit fast test poll interval (<1000ms),
+      // relax the fallback poll interval to reduce idle timer wakeups.
+      const effectivePollMs = settingsWatcher && pollMs >= 1_000 ? Math.max(12_000, pollMs) : Math.max(25, pollMs);
+      settingsPollTimer = setInterval(syncSettingsChanges, effectivePollMs);
       settingsPollTimer.unref?.();
     }
   }

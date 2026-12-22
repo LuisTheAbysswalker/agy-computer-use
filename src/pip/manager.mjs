@@ -208,6 +208,10 @@ export function matchWindowByTarget(windows, { pid = null, windowId = null, app 
     const byPid = list.find((w) => w.pid === numPid);
     if (byPid) return byPid;
   }
+  if (Number.isInteger(numWid) && numWid > 0) {
+    const byWid = list.find((w) => w.windowId === numWid);
+    if (byWid) return byWid;
+  }
   const tokens = buildAppMatchTokens(app);
   if (tokens.length > 0) {
     const exactApp = list.find((w) => {
@@ -1436,6 +1440,22 @@ export function createPipManager({
     }
   }
 
+  const discoveryMissAt = new Map();
+  const DISCOVERY_MISS_COOLDOWN_MS = 1_500;
+
+  async function listWindowsFromDiscovery({ force = false } = {}) {
+    if (!discovery) return [];
+    if (typeof discovery.listWindowsOnly === 'function') {
+      const snap = await discovery.listWindowsOnly({ force });
+      return Array.isArray(snap?.windows) ? snap.windows : [];
+    }
+    if (typeof discovery.getSnapshot === 'function') {
+      const snap = await discovery.getSnapshot({ force });
+      return Array.isArray(snap?.windows) ? snap.windows : [];
+    }
+    return [];
+  }
+
   async function resolveTargetFromDiscovery({ pid = null, windowId = null, app = '', forceRefresh = false } = {}) {
     const numPid = Number(pid);
     const numWid = Number(windowId);
@@ -1443,23 +1463,36 @@ export function createPipManager({
     const hasWid = Number.isInteger(numWid) && numWid > 0;
     const cleanApp = String(app || '').trim();
 
-    if (discovery && (hasPid || cleanApp)) {
+    if (discovery && (hasPid || hasWid || cleanApp)) {
+      const missKey = `${hasPid ? numPid : 0}:${hasWid ? numWid : 0}:${cleanApp.toLowerCase()}`;
       try {
-        let snap = await discovery.getSnapshot({ force: forceRefresh });
-        let hit = matchWindowByTarget(snap.windows, {
+        let windows = await listWindowsFromDiscovery({ force: forceRefresh });
+        let hit = matchWindowByTarget(windows, {
           pid: hasPid ? numPid : null,
           windowId: hasWid ? numWid : null,
           app: cleanApp,
         });
         if (!hit && !forceRefresh) {
-          snap = await discovery.getSnapshot({ force: true });
-          hit = matchWindowByTarget(snap.windows, {
-            pid: hasPid ? numPid : null,
-            windowId: hasWid ? numWid : null,
-            app: cleanApp,
-          });
+          const now = Date.now();
+          const prevMiss = discoveryMissAt.get(missKey) || 0;
+          if (now - prevMiss >= DISCOVERY_MISS_COOLDOWN_MS) {
+            windows = await listWindowsFromDiscovery({ force: true });
+            hit = matchWindowByTarget(windows, {
+              pid: hasPid ? numPid : null,
+              windowId: hasWid ? numWid : null,
+              app: cleanApp,
+            });
+            if (!hit) {
+              if (discoveryMissAt.size >= 32) {
+                const oldest = discoveryMissAt.keys().next().value;
+                if (oldest !== undefined) discoveryMissAt.delete(oldest);
+              }
+              discoveryMissAt.set(missKey, Date.now());
+            }
+          }
         }
         if (hit) {
+          discoveryMissAt.delete(missKey);
           return {
             pid: hit.pid,
             windowId: hit.windowId,
@@ -1484,11 +1517,11 @@ export function createPipManager({
   async function resolveTargetBounds(target) {
     if (!target?.pid || !discovery) return null;
     try {
-      let snap = await discovery.getSnapshot();
-      let hit = matchWindowByTarget(snap.windows, { pid: target.pid, windowId: target.windowId });
+      let windows = await listWindowsFromDiscovery({ force: false });
+      let hit = matchWindowByTarget(windows, { pid: target.pid, windowId: target.windowId });
       if (!hit) {
-        snap = await discovery.getSnapshot({ force: true });
-        hit = matchWindowByTarget(snap.windows, { pid: target.pid, windowId: target.windowId });
+        windows = await listWindowsFromDiscovery({ force: true });
+        hit = matchWindowByTarget(windows, { pid: target.pid, windowId: target.windowId });
       }
       if (hit && !target.windowId && hit.windowId) {
         target.windowId = hit.windowId;
@@ -2138,6 +2171,7 @@ export function createPipManager({
     durationMs = null,
     foreground = false,
     stepSpec = null,
+    screenshotSize = null,
   } = {}) {
     if (destroyed) return { autoPopped: false };
     const cleanSession = String(session || '').trim();
@@ -2386,7 +2420,29 @@ export function createPipManager({
       }
 
       let resolvedBounds = null;
-      if (pid || windowId || app) {
+      const incomingScreenshotSize = normalizeSizePair(screenshotSize);
+      const numPid = Number(pid);
+      const numWid = Number(windowId);
+      const sameTargetFastPath =
+        (phase === 'finish' || phase === 'cursor') &&
+        tool !== 'launch_app' &&
+        tool !== 'set_window_frame' &&
+        Number.isInteger(numPid) &&
+        numPid > 0 &&
+        Number.isInteger(numWid) &&
+        numWid > 0 &&
+        run.activeTarget &&
+        run.activeTarget.pid === numPid &&
+        run.activeTarget.windowId === numWid &&
+        Boolean(run.lastBounds) &&
+        Boolean(run.activeTarget.appName || app);
+
+      if (sameTargetFastPath) {
+        if (app && !run.activeTarget.appName) {
+          run.activeTarget = { ...run.activeTarget, appName: app };
+        }
+        resolvedBounds = run.lastBounds;
+      } else if (pid || windowId || app) {
         const resolved = await resolveTargetFromDiscovery({
           pid,
           windowId,
@@ -2418,6 +2474,9 @@ export function createPipManager({
             else discovery?.invalidate?.();
           }
         }
+      }
+      if (incomingScreenshotSize) {
+        run.lastScreenshotSize = incomingScreenshotSize;
       }
 
       const hasMultiStepSequence =

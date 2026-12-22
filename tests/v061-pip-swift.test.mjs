@@ -1,12 +1,11 @@
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
-import { fileURLToPath } from 'node:url';
 import { createPipManager, formatActionLabel } from '../src/pip/manager.mjs';
 import {
   INPUT_TEXT_PLACEHOLDER,
@@ -16,10 +15,9 @@ import {
   sanitizeStepSpec,
 } from '../src/pip/runtime-bridge.mjs';
 import { createSettingsStore } from '../src/shared/settings.mjs';
+import { ensureCompiledPipHelper, readAllSwiftSource } from './helpers/swift-fixture.mjs';
 
-const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const SWIFT_PATH = join(REPO_ROOT, 'src/pip/macos-pip.swift');
-const SWIFT_SRC = readFileSync(SWIFT_PATH, 'utf8');
+const SWIFT_SRC = readAllSwiftSource();
 const IS_MACOS = process.platform === 'darwin';
 
 function makeTempDir(prefix = 'agy-cu-v061-') {
@@ -756,37 +754,13 @@ test('P1-5 Swift contract: separates allowKeyInput vs interceptKeyEquivalents an
 });
 
 if (IS_MACOS) {
-  let buildDir = '';
   let binaryPath = '';
 
   before(() => {
-    buildDir = makeTempDir('agy-cu-v061-swift-');
-    binaryPath = join(buildDir, 'agy-pip-v061-test');
-    execFileSync(
-      'swiftc',
-      [
-        '-O',
-        '-warnings-as-errors',
-        '-framework', 'Cocoa',
-        '-framework', 'WebKit',
-        '-framework', 'ScreenCaptureKit',
-        '-framework', 'AVFoundation',
-        '-framework', 'CoreImage',
-        '-framework', 'CoreMedia',
-        '-framework', 'CoreVideo',
-        '-framework', 'IOSurface',
-        SWIFT_PATH,
-        '-o', binaryPath,
-      ],
-      { timeout: 45_000, stdio: ['ignore', 'pipe', 'pipe'] },
-    );
+    binaryPath = ensureCompiledPipHelper();
   });
 
-  after(() => {
-    if (buildDir) {
-      rmSync(buildDir, { recursive: true, force: true });
-    }
-  });
+  after(() => {});
 
   function spawnPipHelper() {
     const child = spawn(binaryPath, [], { stdio: ['pipe', 'pipe', 'pipe'] });

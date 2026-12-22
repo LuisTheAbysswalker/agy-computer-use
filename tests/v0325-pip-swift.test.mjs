@@ -10,9 +10,10 @@ import { createPipManager, formatActionLabel } from '../src/pip/manager.mjs';
 import { createSettingsStore } from '../src/shared/settings.mjs';
 import { createControlRouteHandler } from '../src/sidecar/routes-control.mjs';
 import { createDiskReloadWatcher, isLivePaneBusyForReload } from '../sidecars/live_pane/main.mjs';
+import { readAllSwiftSource } from './helpers/swift-fixture.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const SWIFT_SRC = readFileSync(join(REPO_ROOT, 'src/pip/macos-pip.swift'), 'utf8');
+const SWIFT_SRC = readAllSwiftSource();
 
 function makeTempDir() {
   return mkdtempSync(join(tmpdir(), 'agy-cu-v0325-pip-'));

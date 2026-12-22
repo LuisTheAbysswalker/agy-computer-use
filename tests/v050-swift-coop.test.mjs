@@ -1,19 +1,10 @@
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { spawn } from 'node:child_process';
+import { ensureCompiledPipHelper, readAllSwiftSource } from './helpers/swift-fixture.mjs';
 
-const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const SWIFT_PATH = join(REPO_ROOT, 'src/pip/macos-pip.swift');
-const SWIFT_SRC = readFileSync(SWIFT_PATH, 'utf8');
+const SWIFT_SRC = readAllSwiftSource();
 const IS_MACOS = process.platform === 'darwin';
-
-function makeTempDir() {
-  return mkdtempSync(join(tmpdir(), 'agy-cu-v050-swift-'));
-}
 
 // ============================================================================
 // 1. Source-level contract checks (cross-platform)
@@ -112,36 +103,13 @@ test('v0.5.0 Swift contract: AnnotationOverlayPanel and GlobalCoopMonitor invari
 // ============================================================================
 
 if (IS_MACOS) {
-  let buildDir = '';
   let binaryPath = '';
 
   before(() => {
-    buildDir = makeTempDir();
-    binaryPath = join(buildDir, 'agy-pip-v050-test');
-    execFileSync(
-      'swiftc',
-      [
-        '-Onone',
-        '-warnings-as-errors',
-        '-framework', 'Cocoa',
-        '-framework', 'WebKit',
-        '-framework', 'ScreenCaptureKit',
-        '-framework', 'CoreMedia',
-        '-framework', 'CoreVideo',
-        '-framework', 'VideoToolbox',
-        '-framework', 'AVFoundation',
-        SWIFT_PATH,
-        '-o', binaryPath,
-      ],
-      { timeout: 45_000, stdio: ['ignore', 'pipe', 'pipe'] },
-    );
+    binaryPath = ensureCompiledPipHelper();
   });
 
-  after(() => {
-    if (buildDir) {
-      rmSync(buildDir, { recursive: true, force: true });
-    }
-  });
+  after(() => {});
 
   function spawnPipHelper() {
     const child = spawn(binaryPath, [], { stdio: ['pipe', 'pipe', 'pipe'] });

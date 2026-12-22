@@ -160,6 +160,7 @@ export function createControlRouteHandler({
   getPipStatus,
   findWindowByTarget = null,
   resolveWindowCoordinateSpace = null,
+  warmWindowCoordinateSpace = null,
   invalidateWindowCoordCache = null,
   clearToolsCatalogCache,
   invalidateDriverStatusCache = null,
@@ -428,6 +429,8 @@ export function createControlRouteHandler({
         bridge.setCustomBinaryPath(next.customDriverPath);
         discovery.invalidate();
         capture.clearCache();
+        capture.resetDriverSchema?.();
+        invalidateWindowCoordCache?.();
         clearToolsCatalogCache();
         invalidateDriverStatusCache?.();
       }
@@ -501,6 +504,8 @@ export function createControlRouteHandler({
       updateCoordinator.clearIdleHotUpdateTimer();
       discovery.invalidate();
       capture.clearCache();
+      capture.resetDriverSchema?.();
+      invalidateWindowCoordCache?.();
       clearToolsCatalogCache();
       invalidateDriverStatusCache?.();
       watchdog?.onSettingsChanged?.();
@@ -588,11 +593,33 @@ export function createControlRouteHandler({
       }
       const pid = Number(body.pid);
       const windowId = Number(body.windowId ?? body.window_id);
+      const safePid = Number.isInteger(pid) && pid > 0 ? pid : null;
+      const safeWid = Number.isInteger(windowId) && windowId > 0 ? windowId : null;
+      const toolName = typeof body.tool === 'string' ? body.tool : '';
+      const screenshotSize =
+        body.screenshotSize &&
+        typeof body.screenshotSize === 'object' &&
+        Number.isFinite(Number(body.screenshotSize.width)) &&
+        Number(body.screenshotSize.width) > 0 &&
+        Number.isFinite(Number(body.screenshotSize.height)) &&
+        Number(body.screenshotSize.height) > 0
+          ? { width: Math.round(Number(body.screenshotSize.width)), height: Math.round(Number(body.screenshotSize.height)) }
+          : null;
+      if (toolName === 'launch_app' || toolName === 'kill_app' || toolName === 'set_window_frame') {
+        invalidateWindowCoordCache?.();
+      }
+      if (safePid && safeWid && screenshotSize) {
+        warmWindowCoordinateSpace?.({
+          pid: safePid,
+          windowId: safeWid,
+          screenshotSize,
+        });
+      }
       const result = await pipManager.reportActivity({
-        pid: Number.isInteger(pid) && pid > 0 ? pid : null,
-        windowId: Number.isInteger(windowId) && windowId > 0 ? windowId : null,
+        pid: safePid,
+        windowId: safeWid,
         app: typeof body.app === 'string' ? body.app : '',
-        tool: typeof body.tool === 'string' ? body.tool : '',
+        tool: toolName,
         session: typeof body.session === 'string' ? body.session : '',
         conversationId: typeof body.conversationId === 'string' ? body.conversationId : '',
         phase: typeof body.phase === 'string' ? body.phase : 'instant',
@@ -605,6 +632,7 @@ export function createControlRouteHandler({
         durationMs: body.durationMs ?? null,
         foreground: Boolean(body.foreground),
         stepSpec: body.stepSpec && typeof body.stepSpec === 'object' ? body.stepSpec : null,
+        screenshotSize,
       });
       sendJson(res, 200, { ok: true, ...result, pip: getPipStatus() });
       return;
@@ -809,6 +837,8 @@ export function createControlRouteHandler({
       const reloadHost = body.reloadHost !== false;
       discovery.invalidate();
       capture.clearCache();
+      capture.resetDriverSchema?.();
+      invalidateWindowCoordCache?.();
       clearToolsCatalogCache();
       try {
         pipManager?.hide?.({ userDismissed: false });

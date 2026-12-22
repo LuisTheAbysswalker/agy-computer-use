@@ -57,6 +57,7 @@ export const WRITE_OR_INTERACTIVE_TOOLS = new Set([
   'bring_to_front',
   'set_window_frame',
   'clipboard_write',
+  'replay_trajectory',
   // Curated browser write & interactive tools
   'page',
   'browser_prepare',
@@ -78,6 +79,13 @@ const PROTECTED_APP_ALIASES = Object.freeze({
   bitwarden: ['com.bitwarden.desktop'],
 });
 
+const PACKED_RECORDING_WRITE_ACTIONS = new Set([
+  'replay_trajectory',
+  'install_ffmpeg',
+  'start_recording',
+  'stop_recording',
+]);
+
 export function isWriteOrInteractiveTool(toolName, args = null) {
   if (typeof toolName !== 'string') return false;
   const cleanTool = toolName.trim();
@@ -91,6 +99,10 @@ export function isWriteOrInteractiveTool(toolName, args = null) {
   if (cleanTool === 'browser') {
     if (!args || typeof args !== 'object' || typeof args.action !== 'string') return false;
     return isWriteOrInteractiveTool(args.action, args.arguments || null);
+  }
+  if (cleanTool === 'recording') {
+    if (!args || typeof args !== 'object' || typeof args.action !== 'string') return false;
+    return PACKED_RECORDING_WRITE_ACTIONS.has(args.action.trim());
   }
   return WRITE_OR_INTERACTIVE_TOOLS.has(cleanTool);
 }
@@ -777,6 +789,19 @@ export function classifyGuardrailAction({
       category: 'kill_app',
       signature: 'kill_app',
       summary: displayApp ? `kill_app (${displayApp})` : 'kill_app',
+      matchedApp: displayApp || null,
+    };
+  }
+
+  if (
+    cleanTool === 'replay_trajectory' ||
+    (cleanTool === 'recording' && String(safeArgs.action || '').trim() === 'replay_trajectory')
+  ) {
+    return {
+      highRisk: true,
+      category: 'replay_trajectory',
+      signature: 'replay_trajectory',
+      summary: displayApp ? `replay_trajectory (${displayApp})` : 'replay_trajectory',
       matchedApp: displayApp || null,
     };
   }

@@ -160,6 +160,8 @@ export async function createLivePaneServer(options = {}) {
       binaryPath: options.bridgeOptions?.binaryPath || initialSettings.customDriverPath || null,
       onDisconnect: () => {
         capture?.clearCache();
+        capture?.resetDriverSchema?.();
+        invalidateWindowCoordCache?.();
       },
     });
   const discovery = options.discovery || new DiscoveryService(bridge);
@@ -215,13 +217,72 @@ export async function createLivePaneServer(options = {}) {
   const windowElementsInflight = new Map();
   const WINDOW_ELEMENTS_TTL_MS = 2_500;
   const WINDOW_META_TTL_MS = 3_000;
-  const WINDOW_COORD_SPACE_TTL_MS = 2_500;
+  const WINDOW_COORD_SPACE_DISPLAY_TTL_MS = 45_000;
+  const WINDOW_COORD_SPACE_GROUNDED_TTL_MS = 2_500;
   let windowMetaCache = { windows: [], fetchedAt: 0 };
   const windowCoordSpaceCache = new Map();
+  const windowCoordSpaceInflight = new Map();
 
   function invalidateWindowCoordCache() {
     windowMetaCache = { windows: [], fetchedAt: 0 };
     windowCoordSpaceCache.clear();
+  }
+
+  function warmWindowCoordinateSpace({ pid = null, windowId = null, screenshotSize = null, windowBounds = null } = {}) {
+    const numPid = Number(pid);
+    const numWid = Number(windowId);
+    const sw = Number(screenshotSize?.width);
+    const sh = Number(screenshotSize?.height);
+    if (
+      !Number.isInteger(numPid) ||
+      numPid <= 0 ||
+      !Number.isInteger(numWid) ||
+      numWid <= 0 ||
+      !Number.isFinite(sw) ||
+      sw <= 0 ||
+      !Number.isFinite(sh) ||
+      sh <= 0
+    ) {
+      return;
+    }
+    const key = `${numPid}:${numWid}`;
+    const existing = windowCoordSpaceCache.get(key);
+    const now = Date.now();
+    // Preserve a fresh grounded entry for Takeover input safety.
+    if (existing?.grounded && now - existing.ts < WINDOW_COORD_SPACE_GROUNDED_TTL_MS) {
+      return;
+    }
+    const cachedWin = windowMetaCache.windows.find((w) => w.pid === numPid && w.windowId === numWid) || null;
+    const pipBounds =
+      pipManager?.getStatus?.()?.activeTarget?.pid === numPid &&
+      pipManager?.getStatus?.()?.activeTarget?.windowId === numWid
+        ? pipManager.getStatus().activeTargetBounds
+        : null;
+    const inferredBounds = windowBounds || cachedWin?.bounds || pipBounds || existing?.windowBounds || null;
+    const safeBounds =
+      inferredBounds && Number(inferredBounds.width) > 0 && Number(inferredBounds.height) > 0
+        ? {
+            x: Number(inferredBounds.x || 0),
+            y: Number(inferredBounds.y || 0),
+            width: Number(inferredBounds.width),
+            height: Number(inferredBounds.height),
+          }
+        : null;
+    if (!safeBounds) {
+      // Never cache screenshotSize without reference windowBounds, or a subsequent resize would bypass boundsStillMatch.
+      return;
+    }
+    if (windowCoordSpaceCache.size >= 16 && !windowCoordSpaceCache.has(key)) {
+      const oldestKey = windowCoordSpaceCache.keys().next().value;
+      if (oldestKey !== undefined) windowCoordSpaceCache.delete(oldestKey);
+    }
+    windowCoordSpaceCache.set(key, {
+      windowBounds: safeBounds,
+      screenshotSize: { width: Math.round(sw), height: Math.round(sh) },
+      displayId: existing?.displayId ?? null,
+      grounded: false,
+      ts: now,
+    });
   }
 
   async function findWindowByTarget({ pid = null, windowId = null, force = false } = {}) {
@@ -238,14 +299,19 @@ export async function createLivePaneServer(options = {}) {
       null;
 
     const now = Date.now();
-    if (!force && windowMetaCache.windows.length > 0 && now - windowMetaCache.fetchedAt < WINDOW_META_TTL_MS) {
-      const cachedHit = matchWin(windowMetaCache.windows);
-      if (cachedHit) return cachedHit;
+    if (!force && windowMetaCache.fetchedAt > 0 && now - windowMetaCache.fetchedAt < WINDOW_META_TTL_MS) {
+      return matchWin(windowMetaCache.windows);
     }
 
-    if (!discovery?.getSnapshot) return null;
+    const fetchWindows =
+      typeof discovery?.listWindowsOnly === 'function'
+        ? () => discovery.listWindowsOnly({ force })
+        : typeof discovery?.getSnapshot === 'function'
+          ? () => discovery.getSnapshot({ force })
+          : null;
+    if (!fetchWindows) return null;
     try {
-      const snap = await discovery.getSnapshot({ force });
+      const snap = await fetchWindows();
       const list = Array.isArray(snap?.windows) ? snap.windows : [];
       windowMetaCache = { windows: list, fetchedAt: Date.now() };
       return matchWin(list);
@@ -299,6 +365,7 @@ export async function createLivePaneServer(options = {}) {
     }
 
     const key = `${resolvedPid}:${resolvedWid}`;
+    const ttlMs = groundInput ? WINDOW_COORD_SPACE_GROUNDED_TTL_MS : WINDOW_COORD_SPACE_DISPLAY_TTL_MS;
     const now = Date.now();
     const cached = !force ? windowCoordSpaceCache.get(key) : null;
     const boundsStillMatch =
@@ -310,7 +377,7 @@ export async function createLivePaneServer(options = {}) {
         cached.windowBounds.height === windowBounds.height);
     if (
       cached &&
-      now - cached.ts < WINDOW_COORD_SPACE_TTL_MS &&
+      now - cached.ts < ttlMs &&
       boundsStillMatch &&
       (!groundInput || cached.grounded === true)
     ) {
@@ -323,86 +390,100 @@ export async function createLivePaneServer(options = {}) {
       };
     }
 
-    let screenshotSize = null;
-    let grounded = false;
-    if (bridge && typeof bridge.callTool === 'function') {
-      try {
-        const baseArgs = {
-          pid: resolvedPid,
-          window_id: resolvedWid,
-          include_screenshot: true,
-          include_accessibility_tree: false,
-          display_only: !groundInput,
-        };
-        if (groundInput) {
-          baseArgs.session = SESSION_LABEL;
-        }
-        let stateRes;
+    const inflightKey = `${key}:${groundInput ? 'g' : 'd'}`;
+    if (!force && windowCoordSpaceInflight.has(inflightKey)) {
+      return windowCoordSpaceInflight.get(inflightKey);
+    }
+
+    const reqPromise = (async () => {
+      let screenshotSize = null;
+      let grounded = false;
+      if (bridge && typeof bridge.callTool === 'function') {
         try {
-          stateRes = await bridge.callTool(
-            'get_window_state',
-            {
-              ...baseArgs,
-              screenshot_format: 'jpeg',
-              screenshot_quality: 50,
-            },
-            { timeoutMs: 2_500 },
-          );
-        } catch {
-          stateRes = await bridge.callTool('get_window_state', baseArgs, { timeoutMs: 2_500 });
-        }
-        const sc = extractStructuredContent(stateRes) || {};
-        const sw = Number(sc.screenshot_width);
-        const sh = Number(sc.screenshot_height);
-        if (Number.isFinite(sw) && sw > 0 && Number.isFinite(sh) && sh > 0) {
-          screenshotSize = { width: Math.round(sw), height: Math.round(sh) };
-          if (groundInput) grounded = true;
-        }
-        const wb = sc.window_bounds;
-        if (
-          !windowBounds &&
-          wb &&
-          Number.isFinite(Number(wb.width)) &&
-          Number(wb.width) > 0 &&
-          Number.isFinite(Number(wb.height)) &&
-          Number(wb.height) > 0
-        ) {
-          windowBounds = {
-            x: Number(wb.x || 0),
-            y: Number(wb.y || 0),
-            width: Number(wb.width),
-            height: Number(wb.height),
+          const baseArgs = {
+            pid: resolvedPid,
+            window_id: resolvedWid,
+            include_screenshot: true,
+            include_accessibility_tree: false,
+            display_only: !groundInput,
           };
-        }
-      } catch (err) {
-        // Fall back to windowBounds below when driver omits screenshot metadata.
-        if (windowBounds) {
-          process.stderr.write(
-            `[agy-computer-use/sidecar] [FALLBACK-FIRED] severity=warn resolveWindowCoordinateSpace fallback to windowBounds (${windowBounds.width}x${windowBounds.height}): ${err?.message || 'get_window_state failed'}\n`,
-          );
+          if (groundInput) {
+            baseArgs.session = SESSION_LABEL;
+          }
+          let stateRes;
+          try {
+            stateRes = await bridge.callTool(
+              'get_window_state',
+              {
+                ...baseArgs,
+                screenshot_format: 'jpeg',
+                screenshot_quality: 50,
+              },
+              { timeoutMs: 2_500 },
+            );
+          } catch {
+            stateRes = await bridge.callTool('get_window_state', baseArgs, { timeoutMs: 2_500 });
+          }
+          const sc = extractStructuredContent(stateRes) || {};
+          const sw = Number(sc.screenshot_width);
+          const sh = Number(sc.screenshot_height);
+          if (Number.isFinite(sw) && sw > 0 && Number.isFinite(sh) && sh > 0) {
+            screenshotSize = { width: Math.round(sw), height: Math.round(sh) };
+            if (groundInput) grounded = true;
+          }
+          const wb = sc.window_bounds;
+          if (
+            !windowBounds &&
+            wb &&
+            Number.isFinite(Number(wb.width)) &&
+            Number(wb.width) > 0 &&
+            Number.isFinite(Number(wb.height)) &&
+            Number(wb.height) > 0
+          ) {
+            windowBounds = {
+              x: Number(wb.x || 0),
+              y: Number(wb.y || 0),
+              width: Number(wb.width),
+              height: Number(wb.height),
+            };
+          }
+        } catch (err) {
+          // Fall back to windowBounds below when driver omits screenshot metadata.
+          if (windowBounds) {
+            process.stderr.write(
+              `[agy-computer-use/sidecar] [FALLBACK-FIRED] severity=warn resolveWindowCoordinateSpace fallback to windowBounds (${windowBounds.width}x${windowBounds.height}): ${err?.message || 'get_window_state failed'}\n`,
+            );
+          }
         }
       }
-    }
 
-    if (!screenshotSize && windowBounds) {
-      screenshotSize = { width: Math.round(windowBounds.width), height: Math.round(windowBounds.height) };
-    }
-
-    if (screenshotSize) {
-      if (windowCoordSpaceCache.size >= 16 && !windowCoordSpaceCache.has(key)) {
-        const oldestKey = windowCoordSpaceCache.keys().next().value;
-        if (oldestKey !== undefined) windowCoordSpaceCache.delete(oldestKey);
+      if (!screenshotSize && windowBounds) {
+        screenshotSize = { width: Math.round(windowBounds.width), height: Math.round(windowBounds.height) };
       }
-      windowCoordSpaceCache.set(key, {
-        windowBounds,
-        screenshotSize,
-        displayId,
-        grounded,
-        ts: Date.now(),
-      });
-    }
 
-    return { win, windowBounds, screenshotSize, displayId, grounded };
+      if (screenshotSize) {
+        if (windowCoordSpaceCache.size >= 16 && !windowCoordSpaceCache.has(key)) {
+          const oldestKey = windowCoordSpaceCache.keys().next().value;
+          if (oldestKey !== undefined) windowCoordSpaceCache.delete(oldestKey);
+        }
+        windowCoordSpaceCache.set(key, {
+          windowBounds,
+          screenshotSize,
+          displayId,
+          grounded,
+          ts: Date.now(),
+        });
+      }
+
+      return { win, windowBounds, screenshotSize, displayId, grounded };
+    })().finally(() => {
+      if (windowCoordSpaceInflight.get(inflightKey) === reqPromise) {
+        windowCoordSpaceInflight.delete(inflightKey);
+      }
+    });
+
+    windowCoordSpaceInflight.set(inflightKey, reqPromise);
+    return reqPromise;
   }
 
   async function resolveWindowElements({ pid, windowId, force = false, throwOnError = false } = {}) {
@@ -504,7 +585,11 @@ export async function createLivePaneServer(options = {}) {
 
     const [rawElements, snap] = await Promise.all([
       resolveWindowElements({ pid: numPid, windowId: numWid, force, throwOnError: true }),
-      discovery?.getSnapshot ? discovery.getSnapshot({ force }).catch(() => null) : Promise.resolve(null),
+      typeof discovery?.listWindowsOnly === 'function'
+        ? discovery.listWindowsOnly({ force }).catch(() => null)
+        : discovery?.getSnapshot
+          ? discovery.getSnapshot({ force }).catch(() => null)
+          : Promise.resolve(null),
     ]);
 
     const list = Array.isArray(rawElements) ? rawElements : [];
@@ -807,6 +892,10 @@ export async function createLivePaneServer(options = {}) {
       },
       getCoopState: () => coop?.getState?.() || null,
       listWindows: async () => {
+        if (typeof discovery?.listWindowsOnly === 'function') {
+          const snap = await discovery.listWindowsOnly({ force: false }).catch(() => null);
+          return Array.isArray(snap?.windows) ? snap.windows : [];
+        }
         if (!discovery?.getSnapshot) return [];
         const snap = await discovery.getSnapshot({ force: false }).catch(() => null);
         return Array.isArray(snap?.windows) ? snap.windows : [];
@@ -1188,7 +1277,6 @@ export async function createLivePaneServer(options = {}) {
     auth,
     pipManager,
     coop,
-    watchdog,
     eventHub,
     getPipStatus,
     redactPipForViewer,
@@ -1217,6 +1305,7 @@ export async function createLivePaneServer(options = {}) {
     getPipStatus,
     findWindowByTarget,
     resolveWindowCoordinateSpace,
+    warmWindowCoordinateSpace,
     invalidateWindowCoordCache,
     clearToolsCatalogCache,
     invalidateDriverStatusCache: driverRoutes.invalidateDriverStatusCache,

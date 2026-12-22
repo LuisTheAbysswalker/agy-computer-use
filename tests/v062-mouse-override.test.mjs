@@ -1,17 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { createCoopCoordinator } from '../src/sidecar/coop.mjs';
 import { createLivePaneServer } from '../src/sidecar/server.mjs';
 import { createSettingsStore } from '../src/shared/settings.mjs';
 import { isForegroundToolCall } from '../src/pip/runtime-bridge.mjs';
-
-const __dirname = fileURLToPath(new URL('.', import.meta.url));
-const REPO_ROOT = resolve(__dirname, '..');
+import { ensureCompiledPipHelper, readAllSwiftSource } from './helpers/swift-fixture.mjs';
 
 function makeTempDir() {
   return mkdtempSync(join(tmpdir(), 'agy-cu-v062-'));
@@ -210,7 +206,7 @@ test('v0.6.2: Sidecar /api/agent/preflight route sets targetDisplayKnown=false o
 });
 
 test('v0.6.2/v0.6.3 Swift contract & zero-warning compile: opt-in default OFF, HID PID filter, deltaX/deltaY 80pt/300ms window, no localMouseMonitor & PiP bounds exclusion', { skip: process.platform !== 'darwin' }, () => {
-  const swiftSrc = readFileSync(join(REPO_ROOT, 'src/pip/macos-pip.swift'), 'utf8');
+  const swiftSrc = readAllSwiftSource();
   assert.ok(swiftSrc.includes('private var humanOverrideOnMouseMove: Bool = false'));
   assert.ok(swiftSrc.includes('static let humanOverrideThresholdPt: CGFloat = 80.0'));
   assert.ok(swiftSrc.includes('static let humanOverrideWindowSec: TimeInterval = 0.300'));
@@ -220,14 +216,8 @@ test('v0.6.2/v0.6.3 Swift contract & zero-warning compile: opt-in default OFF, H
   assert.ok(swiftSrc.includes('cg.getIntegerValueField(.eventSourceUnixProcessID) != 0'));
   assert.ok(swiftSrc.includes('panel.frame.insetBy(dx: -8, dy: -8).contains(loc)'));
 
-  const outBin = join(makeTempDir(), 'agy-pip-v063-check');
-  try {
-    execFileSync('swiftc', ['-O', '-warnings-as-errors', join(REPO_ROOT, 'src/pip/macos-pip.swift'), '-o', outBin], {
-      stdio: 'pipe',
-    });
-  } finally {
-    rmSync(join(outBin, '..'), { recursive: true, force: true });
-  }
+  const outBin = ensureCompiledPipHelper();
+  assert.ok(typeof outBin === 'string' && outBin.length > 0);
 });
 
 test('v0.6.3: humanOverrideOnMouseMove defaults OFF, idle double-Esc never pre-locks paused, pause surfaces PiP, and mouse-override timeout auto-releases zombie lock', async () => {

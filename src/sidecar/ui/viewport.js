@@ -16,6 +16,8 @@
   let panY = 0;
   let dragging = false;
   let dragStart = { x: 0, y: 0, panX: 0, panY: 0 };
+  let cachedDragRect = null;
+  let onRenderPending = false;
   let rafId = 0;
   let resizeObserver = null;
 
@@ -35,7 +37,8 @@
 
   function drawBitmapToCanvas(canvas, img, { applyTransform = false } = {}) {
     if (!canvas || !img) return;
-    const rect = canvas.getBoundingClientRect();
+    const rect =
+      dragging && applyTransform && cachedDragRect ? cachedDragRect : canvas.getBoundingClientRect();
     if (rect.width < 2 || rect.height < 2) return;
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -67,19 +70,31 @@
 
   function renderNow() {
     rafId = 0;
-    if (!bitmap) return;
-    const expanded = isExpanded();
-    if (previewCanvas && !isViewer && !expanded) {
-      drawBitmapToCanvas(previewCanvas, bitmap, { applyTransform: false });
+    if (bitmap) {
+      const expanded = isExpanded();
+      if (previewCanvas && !isViewer && !expanded) {
+        drawBitmapToCanvas(previewCanvas, bitmap, { applyTransform: false });
+      }
+      if (lbCanvas && expanded) {
+        drawBitmapToCanvas(lbCanvas, bitmap, { applyTransform: true });
+      }
     }
-    if (lbCanvas && expanded) {
-      drawBitmapToCanvas(lbCanvas, bitmap, { applyTransform: true });
+    if (onRenderPending) {
+      onRenderPending = false;
+      if (typeof onRender === 'function') {
+        onRender({ zoom, panX, panY });
+      }
     }
   }
 
-  function scheduleRender() {
-    if (typeof onRender === 'function') {
-      onRender({ zoom, panX, panY });
+  function scheduleRender({ coalesceOnRender = false } = {}) {
+    if (coalesceOnRender) {
+      onRenderPending = true;
+    } else {
+      onRenderPending = false;
+      if (typeof onRender === 'function') {
+        onRender({ zoom, panX, panY });
+      }
     }
     if (rafId) return;
     rafId = requestAnimationFrame(renderNow);
@@ -168,6 +183,7 @@
       lbViewport.addEventListener('pointerdown', (ev) => {
         if (ev.button !== 0 || zoom <= 1) return;
         dragging = true;
+        cachedDragRect = lbCanvas ? lbCanvas.getBoundingClientRect() : null;
         lbViewport.classList.add('dragging');
         lbViewport.setPointerCapture?.(ev.pointerId);
         dragStart = { x: ev.clientX, y: ev.clientY, panX, panY };
@@ -177,12 +193,13 @@
         if (!dragging) return;
         panX = dragStart.panX + (ev.clientX - dragStart.x);
         panY = dragStart.panY + (ev.clientY - dragStart.y);
-        scheduleRender();
+        scheduleRender({ coalesceOnRender: true });
       });
 
       const endDrag = (ev) => {
         if (!dragging) return;
         dragging = false;
+        cachedDragRect = null;
         lbViewport.classList.remove('dragging');
         if (ev?.pointerId !== undefined) {
           try {
@@ -191,22 +208,44 @@
             // Pointer capture already released by browser.
           }
         }
+        if (onRenderPending) {
+          onRenderPending = false;
+          if (typeof onRender === 'function') {
+            onRender({ zoom, panX, panY });
+          }
+        }
       };
       lbViewport.addEventListener('pointerup', endDrag);
       lbViewport.addEventListener('pointercancel', endDrag);
     }
 
+    const onViewportResize = () => {
+      cachedDragRect = null;
+      scheduleRender();
+    };
     if (typeof ResizeObserver === 'function') {
-      resizeObserver = new ResizeObserver(() => scheduleRender());
+      resizeObserver = new ResizeObserver(onViewportResize);
       if (previewCanvas) resizeObserver.observe(previewCanvas);
       if (lbViewport) resizeObserver.observe(lbViewport);
     }
-    window.addEventListener('resize', scheduleRender);
+    window.addEventListener('resize', onViewportResize);
     syncPanCursor();
+    return onViewportResize;
+  }
+
+  let resizeHandlerRef = null;
+  function wireInteractionsWrapped(opts) {
+    resizeHandlerRef = wireInteractions(opts);
   }
 
   function destroy() {
-    window.removeEventListener('resize', scheduleRender);
+    if (resizeHandlerRef) {
+      window.removeEventListener('resize', resizeHandlerRef);
+      resizeHandlerRef = null;
+    } else {
+      window.removeEventListener('resize', scheduleRender);
+    }
+    cachedDragRect = null;
     resizeObserver?.disconnect();
     resizeObserver = null;
     if (rafId) {
@@ -232,7 +271,7 @@
     resetZoom,
     setZoom,
     exportPngBlob,
-    wireInteractions,
+    wireInteractions: wireInteractionsWrapped,
     destroy,
   };
   }
