@@ -58,7 +58,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   // Human-in-the-Loop Coop, Screen Annotations & Sensitive Action Guardrails (v0.4.0)
   annotateOnAction: false,
   doubleEscPause: true,
-  humanOverrideOnMouseMove: true,
+  humanOverrideOnMouseMove: false,
   guardrailsEnabled: true,
   guardrailsTimeoutSec: 20,
   guardrailsProtectedApps: Object.freeze([

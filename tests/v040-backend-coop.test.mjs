@@ -246,7 +246,7 @@ test('1. Settings store validates 6 new coop/guardrail fields and Viewer /api/se
     const def = settingsStore.get();
     assert.equal(def.annotateOnAction, false);
     assert.equal(def.doubleEscPause, true);
-    assert.equal(def.humanOverrideOnMouseMove, true);
+    assert.equal(def.humanOverrideOnMouseMove, false);
     assert.equal(def.guardrailsEnabled, true);
     assert.equal(def.guardrailsTimeoutSec, 20);
     assert.deepEqual(def.guardrailsProtectedApps, [
@@ -882,6 +882,9 @@ test('6. Swift stdout coop events (doubleEscPause, humanMouseOverride, annotatio
   coopHandler = (ev) => srv.coop.handleHelperCoopEvent(ev);
 
   try {
+    // Opt in to physical mouse override to test foreground main-display handoff & virtual-display isolation
+    settingsStore.update({ humanOverrideOnMouseMove: true });
+
     // Spawn helper via showAnnotations
     pipManager.showAnnotations({ annotations: [{ type: 'dot', x: 50, y: 50 }], durationMs: 4000 });
     srv.coop.setAnnotations({ annotations: [{ type: 'dot', x: 50, y: 50 }], durationMs: 4000, mode: 'overlay' });
@@ -928,8 +931,16 @@ test('6. Swift stdout coop events (doubleEscPause, humanMouseOverride, annotatio
     assert.equal(srv.coop.getState().paused, true);
     assert.equal(srv.coop.getState().reason, 'human_mouse_override');
 
-    // Resume then test doubleEscPause clears annotations + pauses
+    // Resume, then verify IDLE doubleEscPause clears annotations WITHOUT pre-locking paused=true
     srv.coop.resume();
+    srv.coop.setAnnotations({ annotations: [{ type: 'dot', x: 50, y: 50 }], durationMs: 4000, mode: 'overlay' });
+    helper.emitHelperEvent({ event: 'doubleEscPause', ts: Date.now() });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(srv.coop.getState().activeAnnotations, null, 'Idle double-Esc still clears annotations');
+    assert.equal(srv.coop.getState().paused, false, 'Idle double-Esc must NOT pre-lock paused=true');
+
+    // When an Agent run IS active, doubleEscPause clears annotations + pauses!
+    await pipManager.reportActivity({ tool: 'click', pid: 20, windowId: 21, app: 'TextEdit', phase: 'start' });
     srv.coop.setAnnotations({ annotations: [{ type: 'dot', x: 50, y: 50 }], durationMs: 4000, mode: 'overlay' });
     helper.emitHelperEvent({ event: 'doubleEscPause', ts: Date.now() });
     await new Promise((r) => setTimeout(r, 20));

@@ -854,7 +854,7 @@
 
     // v0.4.0 Coop & Safety Guardrails controls
     const doubleEsc = s.doubleEscPause !== false;
-    const mouseOverride = s.humanOverrideOnMouseMove !== false;
+    const mouseOverride = s.humanOverrideOnMouseMove === true;
     const annotateOnAction = Boolean(s.annotateOnAction);
     const guardrailsEnabled = s.guardrailsEnabled !== false;
     const timeoutSec = Math.max(5, Math.min(60, Math.round(Number(s.guardrailsTimeoutSec ?? 20) || 20)));
@@ -943,7 +943,7 @@
     const d = state.diagnostics;
     if (!d) return;
 
-    const verText = `v${d.version || BOOT.version || '0.6.2'}`;
+    const verText = `v${d.version || BOOT.version || '0.6.3'}`;
     if ($('nav-version')) $('nav-version').textContent = verText;
     if ($('about-version')) $('about-version').textContent = verText;
 
@@ -3009,7 +3009,7 @@
       const blobUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = blobUrl;
-      a.download = `agy-computer-use-settings-v${BOOT.version || '0.6.2'}.json`;
+      a.download = `agy-computer-use-settings-v${BOOT.version || '0.6.3'}.json`;
       document.body.append(a);
       a.click();
       a.remove();

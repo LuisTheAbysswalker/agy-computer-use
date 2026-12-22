@@ -2288,10 +2288,11 @@ final class GlobalCoopMonitor {
     static let escKeyCode: UInt16 = 53
     static let doubleEscWindowSec: TimeInterval = 0.400
     static let syntheticCursorSuppressionSec: TimeInterval = 0.500
-    static let humanOverrideThresholdPt: CGFloat = 48.0
+    static let humanOverrideThresholdPt: CGFloat = 80.0
+    static let humanOverrideWindowSec: TimeInterval = 0.300
 
     private var doubleEscPause: Bool = true
-    private var humanOverrideOnMouseMove: Bool = true
+    private var humanOverrideOnMouseMove: Bool = false
     private var mainDisplayActionActive: Bool = false
 
     private var globalKeyMonitor: Any? = nil
@@ -2299,7 +2300,8 @@ final class GlobalCoopMonitor {
 
     private var lastEscUptime: TimeInterval? = nil
     private var lastSyntheticCursorUptime: TimeInterval = 0
-    private var baselineMouseLocation: NSPoint? = nil
+    private var humanOverrideDeltaAccumPt: CGFloat = 0
+    private var humanOverrideWindowStartUptime: TimeInterval = 0
     private var lastReportedAvailable: Bool? = nil
 
     var onDoubleEscPause: ((Int64) -> Void)?
@@ -2323,11 +2325,16 @@ final class GlobalCoopMonitor {
         syncMouseMonitors()
     }
 
+    private func resetHumanOverrideAccum() {
+        humanOverrideDeltaAccumPt = 0
+        humanOverrideWindowStartUptime = 0
+    }
+
     func stop() {
         removeKeyMonitors()
         removeMouseMonitors()
         mainDisplayActionActive = false
-        baselineMouseLocation = nil
+        resetHumanOverrideAccum()
         lastEscUptime = nil
     }
 
@@ -2347,12 +2354,8 @@ final class GlobalCoopMonitor {
             mainDisplayActionActive = v
         }
         let shouldMonitorMouse = humanOverrideOnMouseMove && mainDisplayActionActive
-        if shouldMonitorMouse {
-            if !wasMonitoringMouse || baselineMouseLocation == nil {
-                baselineMouseLocation = NSEvent.mouseLocation
-            }
-        } else {
-            baselineMouseLocation = nil
+        if !shouldMonitorMouse || !wasMonitoringMouse {
+            resetHumanOverrideAccum()
         }
         refreshKeyMonitors(forceEmit: false)
         syncMouseMonitors()
@@ -2360,9 +2363,7 @@ final class GlobalCoopMonitor {
 
     func noteSyntheticCursorActivity() {
         lastSyntheticCursorUptime = ProcessInfo.processInfo.systemUptime
-        if humanOverrideOnMouseMove && mainDisplayActionActive {
-            baselineMouseLocation = NSEvent.mouseLocation
-        }
+        resetHumanOverrideAccum()
     }
 
     private func refreshKeyMonitors(forceEmit: Bool) {
@@ -2449,30 +2450,36 @@ final class GlobalCoopMonitor {
         // which carry a non-zero source Unix PID, unlike real hardware HID events (PID 0).
         if let cg = event.cgEvent, cg.getIntegerValueField(.eventSourceUnixProcessID) != 0 {
             lastSyntheticCursorUptime = now
-            baselineMouseLocation = currentLoc
+            resetHumanOverrideAccum()
             return
         }
         if shouldIgnoreMouseLocation?(currentLoc) == true {
-            baselineMouseLocation = currentLoc
+            resetHumanOverrideAccum()
             return
         }
         if lastSyntheticCursorUptime > 0 && (now - lastSyntheticCursorUptime) < Self.syntheticCursorSuppressionSec {
-            baselineMouseLocation = currentLoc
+            resetHumanOverrideAccum()
             return
         }
-        guard let baseline = baselineMouseLocation else {
-            baselineMouseLocation = currentLoc
-            return
+        // Accumulate relative HID deltas (event.deltaX / deltaY) within a 300ms burst window instead of
+        // absolute screen distance from a baseline point, making override 100% immune to CGWarpMouseCursorPosition
+        // teleports across displays.
+        let stepDist = hypot(event.deltaX, event.deltaY)
+        guard stepDist.isFinite && stepDist > 0 else { return }
+        if humanOverrideWindowStartUptime <= 0 || (now - humanOverrideWindowStartUptime) > Self.humanOverrideWindowSec {
+            humanOverrideWindowStartUptime = now
+            humanOverrideDeltaAccumPt = 0
         }
-        let dist = hypot(currentLoc.x - baseline.x, currentLoc.y - baseline.y)
-        guard dist >= Self.humanOverrideThresholdPt else { return }
+        humanOverrideDeltaAccumPt += stepDist
+        guard humanOverrideDeltaAccumPt >= Self.humanOverrideThresholdPt else { return }
 
+        let totalDist = humanOverrideDeltaAccumPt
         // Disarm immediately so a single physical handoff never double-fires.
         mainDisplayActionActive = false
-        baselineMouseLocation = nil
+        resetHumanOverrideAccum()
         removeMouseMonitors()
 
-        let roundedDist = (Double(dist) * 100.0).rounded() / 100.0
+        let roundedDist = (Double(totalDist) * 100.0).rounded() / 100.0
         onHumanMouseOverride?(roundedDist, Self.nowEpochMs())
     }
 }

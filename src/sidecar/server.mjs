@@ -695,6 +695,24 @@ export async function createLivePaneServer(options = {}) {
       },
       onGuardrailRequested: surfacePipForCoopAttention,
       onCoopAttention: surfacePipForCoopAttention,
+      hasActiveAgentRun: () => {
+        if (!pipManager) return false;
+        if (typeof pipManager.hasActiveAgentRun === 'function') {
+          return Boolean(pipManager.hasActiveAgentRun());
+        }
+        const st = pipManager.getStatus?.();
+        return (
+          Array.isArray(st?.activeRuns) &&
+          st.activeRuns.some(
+            (r) =>
+              r &&
+              !r.ended &&
+              !r.dismissed &&
+              !String(r.runKey || '').startsWith('manual:') &&
+              !String(r.runKey || '').startsWith('coop:'),
+          )
+        );
+      },
       onActionAnnotate: async ({ tool, args, pid, windowId, durationMs = ACTION_BUBBLE_DURATION_MS }) => {
         if (closingPromise) return;
         const space = await resolveWindowCoordinateSpace({ pid, windowId });

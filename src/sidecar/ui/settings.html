@@ -17,7 +17,7 @@
             <div class="cu-brand">
               <img class="cu-brand-logo" src="/assets/logo.svg" alt="AGY Computer Use" />
               <h1 class="cu-brand-title">Computer Use</h1>
-              <span id="nav-version" class="cu-version-text">v0.6.2</span>
+              <span id="nav-version" class="cu-version-text">v0.6.3</span>
               <button type="button" id="nav-update-pill" class="cu-update-pill hidden"></button>
             </div>
 
@@ -473,7 +473,7 @@
                           <path d="M9.5 2.5h4v4M13.5 2.5L7.5 8.5M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3" />
                         </svg>
                       </button>
-                      <span id="about-version" class="about-ver-pill">v0.6.2</span>
+                      <span id="about-version" class="about-ver-pill">v0.6.3</span>
                     </div>
                     <div id="update-detail" class="row-desc" data-i18n="ops.update.idle">
                       点击检查 GitHub 最新版本，更新完成后自动刷新 Antigravity。
@@ -645,7 +645,7 @@
                   <div class="row-info">
                     <div class="row-title" data-i18n="settings.coop.double_esc_title">双击 Esc 全局急停暂停 Agent</div>
                     <div class="row-desc" data-i18n="settings.coop.double_esc_desc">
-                      400ms 内连按两次 Esc 立即暂停当前 Agent 操作并清除屏幕标注。
+                      400ms 内连按两次 Esc 立即暂停运行中的 Agent 并清除屏幕标注（空闲写代码时绝不误锁）。
                     </div>
                   </div>
                   <label class="switch">
@@ -658,11 +658,11 @@
                   <div class="row-info">
                     <div class="row-title" data-i18n="settings.coop.mouse_override_title">主屏前台物理鼠标自动让权</div>
                     <div class="row-desc" data-i18n="settings.coop.mouse_override_desc">
-                      仅在 Agent 显式前台操控主屏并接管物理指针时生效；后台静默操控、虚拟屏任务或悬停悬浮窗绝不误触。
+                      默认关闭；开启后仅在 Agent 显式前台操控主屏并检测到显著连续物理移动时暂停让权（后台/虚拟屏/光标瞬移/悬停悬浮窗绝不误触）。
                     </div>
                   </div>
                   <label class="switch">
-                    <input type="checkbox" id="set-human-override-mouse" checked />
+                    <input type="checkbox" id="set-human-override-mouse" />
                     <span class="slider"></span>
                   </label>
                 </div>

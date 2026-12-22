@@ -209,20 +209,104 @@ test('v0.6.2: Sidecar /api/agent/preflight route sets targetDisplayKnown=false o
   }
 });
 
-test('v0.6.2 Swift contract & zero-warning compile: HID eventSourceUnixProcessID filter, no localMouseMonitor, 48pt threshold & PiP bounds exclusion', { skip: process.platform !== 'darwin' }, () => {
+test('v0.6.2/v0.6.3 Swift contract & zero-warning compile: opt-in default OFF, HID PID filter, deltaX/deltaY 80pt/300ms window, no localMouseMonitor & PiP bounds exclusion', { skip: process.platform !== 'darwin' }, () => {
   const swiftSrc = readFileSync(join(REPO_ROOT, 'src/pip/macos-pip.swift'), 'utf8');
-  assert.ok(swiftSrc.includes('static let humanOverrideThresholdPt: CGFloat = 48.0'));
+  assert.ok(swiftSrc.includes('private var humanOverrideOnMouseMove: Bool = false'));
+  assert.ok(swiftSrc.includes('static let humanOverrideThresholdPt: CGFloat = 80.0'));
+  assert.ok(swiftSrc.includes('static let humanOverrideWindowSec: TimeInterval = 0.300'));
   assert.ok(swiftSrc.includes('static let syntheticCursorSuppressionSec: TimeInterval = 0.500'));
+  assert.ok(swiftSrc.includes('hypot(event.deltaX, event.deltaY)'));
   assert.ok(!swiftSrc.includes('localMouseMonitor'));
   assert.ok(swiftSrc.includes('cg.getIntegerValueField(.eventSourceUnixProcessID) != 0'));
   assert.ok(swiftSrc.includes('panel.frame.insetBy(dx: -8, dy: -8).contains(loc)'));
 
-  const outBin = join(makeTempDir(), 'agy-pip-v062-check');
+  const outBin = join(makeTempDir(), 'agy-pip-v063-check');
   try {
     execFileSync('swiftc', ['-O', '-warnings-as-errors', join(REPO_ROOT, 'src/pip/macos-pip.swift'), '-o', outBin], {
       stdio: 'pipe',
     });
   } finally {
     rmSync(join(outBin, '..'), { recursive: true, force: true });
+  }
+});
+
+test('v0.6.3: humanOverrideOnMouseMove defaults OFF, idle double-Esc never pre-locks paused, pause surfaces PiP, and mouse-override timeout auto-releases zombie lock', async () => {
+  const dir = makeTempDir();
+  const settingsStore = createSettingsStore({ filePath: join(dir, 'settings.json') });
+  assert.equal(settingsStore.get().humanOverrideOnMouseMove, false, 'humanOverrideOnMouseMove must default to false');
+
+  let activeAgent = false;
+  const attentionEvents = [];
+  const keepAlive = setTimeout(() => {}, 5_000);
+  const coop = createCoopCoordinator({
+    settingsStore,
+    pauseWaitTimeoutMs: 60,
+    hasActiveAgentRun: () => activeAgent,
+    onCoopAttention: (ev) => attentionEvents.push(ev),
+  });
+
+  try {
+    // 1. Even on a confirmed main-display foreground call, humanMouseOverride is ignored when setting is default OFF
+    await coop.preflight({
+      tool: 'click',
+      args: { x: 10, y: 10, delivery_mode: 'foreground' },
+      inVirtualDisplay: false,
+      targetDisplayKnown: true,
+    });
+    coop.handleHelperCoopEvent({ event: 'humanMouseOverride', distance: 150, ts: Date.now() });
+    assert.equal(coop.getState().paused, false, 'default-OFF humanOverrideOnMouseMove must never pause on mouse move');
+
+    // 2. Idle double-Esc clears annotations WITHOUT pre-locking paused=true
+    // Reset mainDisplayActionActive explicitly via pause/resume cycle, then test idle double-Esc
+    coop.pause({ reason: 'manual' });
+    coop.resume();
+    assert.equal(coop.getState().mainDisplayActionActive, false);
+    attentionEvents.length = 0;
+    coop.setAnnotations({ annotations: [{ type: 'dot', x: 50, y: 50 }], durationMs: 5000, mode: 'overlay' });
+    coop.handleHelperCoopEvent({ event: 'doubleEscPause', ts: Date.now() });
+    assert.equal(coop.getState().activeAnnotations, null);
+    assert.equal(coop.getState().paused, false, 'Idle double-Esc must NOT set paused=true');
+    assert.equal(attentionEvents.length, 0);
+
+    // 3. Active-run double-Esc pauses AND surfaces PiP attention with kind="paused"
+    activeAgent = true;
+    coop.handleHelperCoopEvent({ event: 'doubleEscPause', ts: Date.now() });
+    assert.equal(coop.getState().paused, true);
+    assert.equal(coop.getState().reason, 'double_esc');
+    assert.ok(attentionEvents.some((e) => e.kind === 'paused' && e.reason === 'double_esc'), 'pause must surface PiP');
+
+    // Timeout error names exact pause reason
+    const escTimeout = await coop.preflight({ tool: 'click', args: { x: 5, y: 5 } });
+    assert.equal(escTimeout.allow, false);
+    assert.equal(escTimeout.code, 'PAUSED_BY_USER');
+    assert.match(escTimeout.error, /paused \(double_esc\)/);
+    // Explicit double_esc remains paused until user resumes
+    assert.equal(coop.getState().paused, true);
+    coop.resume();
+
+    // 4. Opt-in human_mouse_override auto-releases after timeout so next turn is NEVER zombie-locked
+    settingsStore.update({ humanOverrideOnMouseMove: true });
+    await coop.preflight({
+      tool: 'click',
+      args: { x: 10, y: 10, delivery_mode: 'foreground' },
+      inVirtualDisplay: false,
+      targetDisplayKnown: true,
+    });
+    coop.handleHelperCoopEvent({ event: 'humanMouseOverride', distance: 120, ts: Date.now() });
+    assert.equal(coop.getState().paused, true);
+    assert.equal(coop.getState().reason, 'human_mouse_override');
+
+    const mouseTimeout = await coop.preflight({ tool: 'click', args: { x: 8, y: 8 } });
+    assert.equal(mouseTimeout.allow, false);
+    assert.match(mouseTimeout.error, /paused \(human_mouse_override\)/);
+    assert.equal(coop.getState().paused, false, 'automatic human_mouse_override must auto-release on timeout to prevent zombie locks');
+
+    // Subsequent turn succeeds cleanly without getting stuck!
+    const nextTurn = await coop.preflight({ tool: 'click', args: { x: 9, y: 9 } });
+    assert.equal(nextTurn.allow, true);
+  } finally {
+    clearTimeout(keepAlive);
+    coop.destroy();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

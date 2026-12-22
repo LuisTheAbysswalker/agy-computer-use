@@ -56,12 +56,15 @@ test('v0.4.0 Swift contract: AnnotationOverlayController click-through panel, li
   assert.ok(SWIFT_SRC.includes('clear(reason: "cmd")'));
 });
 
-test('v0.4.0 Swift contract: GlobalCoopMonitor double-Esc <=400ms, foreground mouse override >=48pt with HID PID filter & PiP exclusion, graceful degradation', () => {
+test('v0.4.0 Swift contract: GlobalCoopMonitor double-Esc <=400ms, opt-in delta HID mouse override >=80pt/300ms with PID filter & PiP exclusion, graceful degradation', () => {
   assert.ok(SWIFT_SRC.includes('final class GlobalCoopMonitor'));
   assert.ok(SWIFT_SRC.includes('static let escKeyCode: UInt16 = 53'));
   assert.ok(SWIFT_SRC.includes('static let doubleEscWindowSec: TimeInterval = 0.400'));
   assert.ok(SWIFT_SRC.includes('static let syntheticCursorSuppressionSec: TimeInterval = 0.500'));
-  assert.ok(SWIFT_SRC.includes('static let humanOverrideThresholdPt: CGFloat = 48.0'));
+  assert.ok(SWIFT_SRC.includes('static let humanOverrideThresholdPt: CGFloat = 80.0'));
+  assert.ok(SWIFT_SRC.includes('static let humanOverrideWindowSec: TimeInterval = 0.300'));
+  assert.ok(SWIFT_SRC.includes('private var humanOverrideOnMouseMove: Bool = false'));
+  assert.ok(SWIFT_SRC.includes('hypot(event.deltaX, event.deltaY)'));
 
   // Guard key repeats and modifier combos on Esc
   assert.ok(SWIFT_SRC.includes('guard !event.isARepeat else { return }'));

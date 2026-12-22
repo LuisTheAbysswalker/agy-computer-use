@@ -265,7 +265,7 @@ export function createPipManager({
   let probePromise = null;
   let coopConfigState = {
     doubleEscPause: settingsStore?.get?.()?.doubleEscPause !== false,
-    humanOverrideOnMouseMove: settingsStore?.get?.()?.humanOverrideOnMouseMove !== false,
+    humanOverrideOnMouseMove: settingsStore?.get?.()?.humanOverrideOnMouseMove === true,
     mainDisplayActionActive: false,
   };
 
@@ -3069,14 +3069,14 @@ export function createPipManager({
     });
     syncCoopConfig({
       doubleEscPause: s.doubleEscPause !== false,
-      humanOverrideOnMouseMove: s.humanOverrideOnMouseMove !== false,
+      humanOverrideOnMouseMove: s.humanOverrideOnMouseMove === true,
     });
     return true;
   }
 
   function hasActiveAgentRun() {
     for (const r of runs.values()) {
-      if (!r.actionEnded && !r.manual) return true;
+      if (!r.actionEnded && !r.manual && r.source !== 'coop') return true;
     }
     return false;
   }
@@ -3085,7 +3085,7 @@ export function createPipManager({
     if (destroyed || platform !== 'darwin') return false;
     const s = settingsStore.get();
     const wantDoubleEsc = s.doubleEscPause !== false;
-    const wantMouseOverride = s.humanOverrideOnMouseMove !== false;
+    const wantMouseOverride = s.humanOverrideOnMouseMove === true;
     coopConfigState.doubleEscPause = wantDoubleEsc;
     coopConfigState.humanOverrideOnMouseMove = wantMouseOverride;
     if (!wantDoubleEsc && !(wantMouseOverride && coopConfigState.mainDisplayActionActive)) {
@@ -3099,7 +3099,7 @@ export function createPipManager({
         if (destroyed || (proc && !proc.killed && proc.exitCode === null)) return;
         const latest = settingsStore.get();
         const latestDoubleEsc = latest.doubleEscPause !== false;
-        const latestMouse = latest.humanOverrideOnMouseMove !== false;
+        const latestMouse = latest.humanOverrideOnMouseMove === true;
         if (!latestDoubleEsc && !(latestMouse && coopConfigState.mainDisplayActionActive)) {
           return;
         }
@@ -3300,6 +3300,7 @@ export function createPipManager({
     getRecordingDir: () => resolvedRecordingDir,
     setActiveConversation,
     hasActiveRuns,
+    hasActiveAgentRun,
     syncConfig,
     syncCoopConfig,
     showAnnotations,

@@ -1174,6 +1174,7 @@ export function createCoopCoordinator({
   onCoopAttention = null,
   onActionAnnotate = null,
   onClearAnnotations = null,
+  hasActiveAgentRun = null,
   pauseWaitTimeoutMs = DEFAULT_PAUSE_WAIT_TIMEOUT_MS,
   mainDisplayIdleMs = DEFAULT_MAIN_DISPLAY_IDLE_MS,
   guardrailTimeoutOverrideMs = null,
@@ -1254,7 +1255,7 @@ export function createCoopCoordinator({
     try {
       onSyncCoopConfig({
         doubleEscPause: s.doubleEscPause !== false,
-        humanOverrideOnMouseMove: s.humanOverrideOnMouseMove !== false,
+        humanOverrideOnMouseMove: s.humanOverrideOnMouseMove === true,
         mainDisplayActionActive,
       });
     } catch {
@@ -1560,8 +1561,9 @@ export function createCoopCoordinator({
     broadcastCoopState();
   }
 
-  function pause({ reason = 'manual', note = '' } = {}) {
+  function pause({ reason = 'manual', note = '', pid = null, windowId = null, app = '', conversationId = '' } = {}) {
     if (destroyed) return getState();
+    const wasPaused = paused;
     const cleanReason = cleanText(reason, 64) || 'manual';
     const cleanNote = cleanText(note, 240);
     paused = true;
@@ -1573,6 +1575,17 @@ export function createCoopCoordinator({
       clearAnnotations({ reason: 'esc', skipHelper: true });
     }
     broadcastCoopState();
+    if (!wasPaused) {
+      notifyAttentionSurface({
+        kind: 'paused',
+        reason: cleanReason,
+        pid: Number.isInteger(Number(pid)) && Number(pid) > 0 ? Number(pid) : null,
+        windowId: Number.isInteger(Number(windowId)) && Number(windowId) > 0 ? Number(windowId) : null,
+        app: cleanText(app || '', 96),
+        conversationId: cleanText(conversationId || '', 128),
+        item: { reason: cleanReason, pausedAt, conversationId: cleanText(conversationId || '', 128) },
+      });
+    }
     return getState();
   }
 
@@ -1704,12 +1717,20 @@ export function createCoopCoordinator({
       };
 
       const timer = setTimeout(() => {
+        const currentReason = pauseReason || 'manual';
         finish({
           allow: false,
           code: 'PAUSED_BY_USER',
-          error: `Agent remained paused past ${Math.round(safePauseTimeoutMs / 1000)}s wait limit`,
+          error: `Agent remained paused (${currentReason}) past ${Math.round(safePauseTimeoutMs / 1000)}s wait limit. Click Resume in AGY Computer Use PiP/panel to continue.`,
           note: pauseNote,
         });
+        // Prevent automatic mouse-override pauses from becoming permanent zombie locks across future turns.
+        if (paused && currentReason === 'human_mouse_override' && pauseWaiters.size === 0) {
+          paused = false;
+          pauseReason = '';
+          pausedAt = 0;
+          broadcastCoopState();
+        }
       }, safePauseTimeoutMs);
       timer.unref?.();
 
@@ -2054,11 +2075,22 @@ export function createCoopCoordinator({
     const s = settingsStore?.get?.() || DEFAULT_SETTINGS;
     if (ev.event === 'doubleEscPause') {
       if (s.doubleEscPause === false) return;
+      if (activeAnnotations) {
+        clearAnnotations({ reason: 'esc', skipHelper: true });
+      }
+      if (paused) return;
+      const agentActive =
+        mainDisplayActionActive ||
+        pauseWaiters.size > 0 ||
+        guardrailQueue.length > 0 ||
+        Boolean(activeGuidedStep) ||
+        (typeof hasActiveAgentRun === 'function' ? Boolean(hasActiveAgentRun()) : true);
+      if (!agentActive) return;
       pause({ reason: 'double_esc' });
       return;
     }
     if (ev.event === 'humanMouseOverride') {
-      if (s.humanOverrideOnMouseMove === false) return;
+      if (s.humanOverrideOnMouseMove !== true) return;
       const recentlyActiveMainDisplay =
         mainDisplayActionActive ||
         (lastMainDisplayActionAt > 0 && Date.now() - lastMainDisplayActionAt <= safeMainDisplayIdleMs + 500);
