@@ -784,6 +784,9 @@ final class GlobalCoopMonitor {
     static let syntheticCursorSuppressionSec: TimeInterval = 0.500
     static let humanOverrideThresholdPt: CGFloat = 80.0
     static let humanOverrideWindowSec: TimeInterval = 0.300
+    // cua-driver 0.84.1+ stamps every synthetic CGEvent (including NULL-source routes)
+    // with big-endian ASCII "CUA_AGNT" in kCGEventSourceUserData.
+    static let cuaDriverEventUserData: Int64 = 0x4355_415F_4147_4E54
 
     private var doubleEscPause: Bool = true
     private var humanOverrideOnMouseMove: Bool = false
@@ -912,7 +915,23 @@ final class GlobalCoopMonitor {
         }
     }
 
+    private static func isCuaDriverTaggedEvent(_ event: NSEvent) -> Bool {
+        guard let cg = event.cgEvent else { return false }
+        return cg.getIntegerValueField(.eventSourceUserData) == cuaDriverEventUserData
+    }
+
+    private static func isSyntheticCursorEvent(_ event: NSEvent) -> Bool {
+        guard let cg = event.cgEvent else { return false }
+        if cg.getIntegerValueField(.eventSourceUserData) == cuaDriverEventUserData {
+            return true
+        }
+        return cg.getIntegerValueField(.eventSourceUnixProcessID) != 0
+    }
+
     private func handleKeyDownEvent(_ event: NSEvent) {
+        // Ignore synthetic Esc keystrokes posted by cua-driver itself ("CUA_AGNT" userData tag),
+        // while keeping remote-desktop / software key-remapper Esc presses working for human pause.
+        if Self.isCuaDriverTaggedEvent(event) { return }
         guard event.keyCode == Self.escKeyCode else { return }
         guard !event.isARepeat else { return }
         let relevantMods = event.modifierFlags.intersection([.command, .control, .option, .shift])
@@ -940,9 +959,10 @@ final class GlobalCoopMonitor {
         guard humanOverrideOnMouseMove && mainDisplayActionActive else { return }
         let now = ProcessInfo.processInfo.systemUptime
         let currentLoc = NSEvent.mouseLocation
-        // Filter software-synthesized CGEventPost pointer moves (e.g., cua-driver foreground actions)
-        // which carry a non-zero source Unix PID, unlike real hardware HID events (PID 0).
-        if let cg = event.cgEvent, cg.getIntegerValueField(.eventSourceUnixProcessID) != 0 {
+        // Filter software-synthesized CGEventPost pointer moves (both cua-driver 0.84.1+ "CUA_AGNT"
+        // userData tags — including NULL-source routes — and non-zero source Unix PIDs), unlike
+        // real hardware HID events (userData 0, PID 0).
+        if Self.isSyntheticCursorEvent(event) {
             lastSyntheticCursorUptime = now
             resetHumanOverrideAccum()
             return

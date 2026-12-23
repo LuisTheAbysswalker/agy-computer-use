@@ -165,7 +165,7 @@
     check_permissions: {
       summary: '检测 macOS 辅助功能（Accessibility）与屏幕录制（Screen Recording）权限状态。',
       description:
-        '查询底层 CuaDriver.app 的 macOS TCC 系统权限状态，返回 accessibility 与 screen_recording 授权结果以及负责进程归属信息。可选 probe_direct_capture 实测截屏通路，或传 prompt 触发系统授权提示。',
+        '查询底层 CuaDriver.app 的 macOS TCC 系统权限状态，返回 accessibility、screen_recording、可选 input_monitoring、secure_event_input_enabled（0.84.1+）以及负责进程归属信息。可选 probe_direct_capture 实测截屏通路，或传 prompt 触发系统授权提示。',
     },
     health_report: {
       summary: '一键输出 cua-driver 运行时端到端健康检查与环境诊断报告。',

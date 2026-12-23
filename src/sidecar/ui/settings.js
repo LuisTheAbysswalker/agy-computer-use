@@ -1041,7 +1041,7 @@
     const d = state.diagnostics;
     if (!d) return;
 
-    const verText = `v${d.version || BOOT.version || '0.7.0'}`;
+    const verText = `v${d.version || BOOT.version || '0.7.1'}`;
     if ($('nav-version')) $('nav-version').textContent = verText;
     if ($('about-version')) $('about-version').textContent = verText;
 
@@ -1541,6 +1541,18 @@
               : typeof permsRaw.daemon_running === 'boolean'
                 ? permsRaw.daemon_running
                 : null,
+          inputMonitoring:
+            typeof permsRaw.inputMonitoring === 'boolean'
+              ? permsRaw.inputMonitoring
+              : typeof permsRaw.input_monitoring === 'boolean'
+                ? permsRaw.input_monitoring
+                : null,
+          secureEventInputEnabled:
+            typeof permsRaw.secureEventInputEnabled === 'boolean'
+              ? permsRaw.secureEventInputEnabled
+              : typeof permsRaw.secure_event_input_enabled === 'boolean'
+                ? permsRaw.secure_event_input_enabled
+                : null,
           bundleId: String(
             permSrc.bundle_id || permSrc.bundleId || permsRaw.bundleId || permsRaw.bundle_id || '',
           ).trim(),
@@ -1969,6 +1981,28 @@
             });
       } else {
         $('driver-tcc-status').textContent = '--';
+      }
+    }
+    const inputMonEl = $('driver-tcc-input-monitoring');
+    if (inputMonEl) {
+      if (p && typeof p.inputMonitoring === 'boolean') {
+        inputMonEl.textContent = p.inputMonitoring
+          ? t('settings.driver.tcc_input_mon_granted')
+          : t('settings.driver.tcc_input_mon_optional');
+      } else {
+        inputMonEl.textContent = '--';
+      }
+    }
+    const secureInputEl = $('driver-tcc-secure-input');
+    if (secureInputEl) {
+      if (p && typeof p.secureEventInputEnabled === 'boolean') {
+        secureInputEl.textContent = p.secureEventInputEnabled
+          ? t('settings.driver.tcc_secure_input_active')
+          : t('settings.driver.tcc_secure_input_inactive');
+        secureInputEl.classList.toggle('is-warn', p.secureEventInputEnabled === true);
+      } else {
+        secureInputEl.textContent = '--';
+        secureInputEl.classList.remove('is-warn');
       }
     }
 
@@ -3141,7 +3175,7 @@
       const blobUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = blobUrl;
-      a.download = `agy-computer-use-settings-v${BOOT.version || '0.7.0'}.json`;
+      a.download = `agy-computer-use-settings-v${BOOT.version || '0.7.1'}.json`;
       document.body.append(a);
       a.click();
       a.remove();

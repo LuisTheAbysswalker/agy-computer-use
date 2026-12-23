@@ -78,6 +78,32 @@ test('normalizePermissions handles snake_case and camelCase payloads and fails c
     normalizePermissions({ accessibility: true, screen_recording: false }),
     { accessibility: true, screenRecording: false, raw: { accessibility: true, screen_recording: false } },
   );
+  // cua-driver 0.84.1+ optional probes are preserved when boolean and omitted when absent/null
+  const raw0841 = {
+    accessibility: true,
+    screen_recording: true,
+    input_monitoring: false,
+    secure_event_input_enabled: true,
+  };
+  assert.deepEqual(normalizePermissions(raw0841), {
+    accessibility: true,
+    screenRecording: true,
+    inputMonitoring: false,
+    secureEventInputEnabled: true,
+    raw: raw0841,
+  });
+  const rawUnknownSecure = {
+    accessibility: true,
+    screen_recording: true,
+    input_monitoring: true,
+    secure_event_input_enabled: null,
+  };
+  assert.deepEqual(normalizePermissions(rawUnknownSecure), {
+    accessibility: true,
+    screenRecording: true,
+    inputMonitoring: true,
+    raw: rawUnknownSecure,
+  });
   // Fail closed: unrecognized payloads must NOT fabricate accessibility:true / screenRecording:true
   assert.equal(normalizePermissions({}), null);
   assert.equal(normalizePermissions({ unrelated: 'x' }), null);

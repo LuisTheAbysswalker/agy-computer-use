@@ -205,15 +205,19 @@ test('v0.6.2: Sidecar /api/agent/preflight route sets targetDisplayKnown=false o
   }
 });
 
-test('v0.6.2/v0.6.3 Swift contract & zero-warning compile: opt-in default OFF, HID PID filter, deltaX/deltaY 80pt/300ms window, no localMouseMonitor & PiP bounds exclusion', { skip: process.platform !== 'darwin' }, () => {
+test('v0.6.2/v0.6.3/v0.84.1 Swift contract & zero-warning compile: opt-in default OFF, CUA_AGNT userData + HID PID filter, deltaX/deltaY 80pt/300ms window, no localMouseMonitor & PiP bounds exclusion', { skip: process.platform !== 'darwin' }, () => {
   const swiftSrc = readAllSwiftSource();
   assert.ok(swiftSrc.includes('private var humanOverrideOnMouseMove: Bool = false'));
   assert.ok(swiftSrc.includes('static let humanOverrideThresholdPt: CGFloat = 80.0'));
   assert.ok(swiftSrc.includes('static let humanOverrideWindowSec: TimeInterval = 0.300'));
   assert.ok(swiftSrc.includes('static let syntheticCursorSuppressionSec: TimeInterval = 0.500'));
+  assert.ok(swiftSrc.includes('static let cuaDriverEventUserData: Int64 = 0x4355_415F_4147_4E54'));
   assert.ok(swiftSrc.includes('hypot(event.deltaX, event.deltaY)'));
   assert.ok(!swiftSrc.includes('localMouseMonitor'));
+  assert.ok(swiftSrc.includes('cg.getIntegerValueField(.eventSourceUserData) == cuaDriverEventUserData'));
   assert.ok(swiftSrc.includes('cg.getIntegerValueField(.eventSourceUnixProcessID) != 0'));
+  assert.ok(swiftSrc.includes('if Self.isCuaDriverTaggedEvent(event) { return }'));
+  assert.ok(swiftSrc.includes('if Self.isSyntheticCursorEvent(event) {'));
   assert.ok(swiftSrc.includes('panel.frame.insetBy(dx: -8, dy: -8).contains(loc)'));
 
   const outBin = ensureCompiledPipHelper();

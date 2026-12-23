@@ -1765,6 +1765,10 @@ body {
   text-overflow: ellipsis;
 }
 
+.driver-tcc-cell .tcc-v.is-warn {
+  color: var(--s-warn);
+}
+
 .driver-ext-list {
   display: flex;
   flex-wrap: wrap;

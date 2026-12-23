@@ -415,6 +415,8 @@ function createSettingsHarness({ fetchHandler, lang = 'zh-CN' }) {
   make('span', 'driver-tcc-responsible', 'tcc-v mono', {}, tccRespBtn);
   make('span', 'driver-tcc-daemon', 'tcc-v mono', {}, cockpitCard);
   make('span', 'driver-tcc-status', 'tcc-v mono', {}, cockpitCard);
+  make('span', 'driver-tcc-input-monitoring', 'tcc-v mono', {}, cockpitCard);
+  make('span', 'driver-tcc-secure-input', 'tcc-v mono', {}, cockpitCard);
   const diagDetails = make('details', 'driver-diagnose-details', 'driver-details hidden', {}, cockpitCard);
   make('pre', 'driver-diagnose-output', 'doctor-output driver-pre', {}, diagDetails);
 
@@ -1297,6 +1299,8 @@ test('Settings UI/UX polish: no split dividers before subpanels, recessed well t
   assert.match(html, /id="btn-perm-toggle"/);
   assert.match(html, /data-copy-tcc="bundle"/);
   assert.match(html, /data-copy-tcc="responsible"/);
+  assert.match(html, /id="driver-tcc-input-monitoring"/);
+  assert.match(html, /id="driver-tcc-secure-input"/);
 
   // 5. All new i18n keys present in both zh-CN and en
   const i18nSrc = readUi('i18n.js');
@@ -1308,6 +1312,14 @@ test('Settings UI/UX polish: no split dividers before subpanels, recessed well t
     'settings.driver.doctor_btn',
     'settings.driver.tcc_copied',
     'settings.driver.tcc_copy_tip',
+    'settings.driver.tcc_input_mon',
+    'settings.driver.tcc_input_mon_tip',
+    'settings.driver.tcc_input_mon_granted',
+    'settings.driver.tcc_input_mon_optional',
+    'settings.driver.tcc_secure_input',
+    'settings.driver.tcc_secure_input_tip',
+    'settings.driver.tcc_secure_input_inactive',
+    'settings.driver.tcc_secure_input_active',
     'settings.cursor_workshop.motion_toggles_title',
     'settings.cursor_workshop.motion_toggles_desc',
   ]) {
@@ -1488,4 +1500,93 @@ test('v0.3.24 Settings header simplification, typography scale, and progressive 
   assert.match(html, /id="card-ops"\s+class="card is-collapsed"/);
   assert.match(html, /id="card-cursor-workshop"\s+class="card is-collapsed"/);
   assert.match(html, /<details id="stream-advanced-fold"/);
+});
+
+test('cua-driver 0.84.1 probes: renders optional input_monitoring and secure_event_input_enabled without degrading required TCC status', async () => {
+  let permsPayload = {
+    accessibility: true,
+    screen_recording: true,
+    daemon_running: true,
+    input_monitoring: true,
+    secure_event_input_enabled: false,
+    source: { bundle_id: 'com.trycua.driver', responsible_bundle_id: 'com.trycua.driver' },
+  };
+
+  const { doc } = createSettingsHarness({
+    fetchHandler: async (url) => {
+      if (url.startsWith('/api/settings')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            hostLanguage: 'zh-CN',
+            settings: { language: 'zh-CN', toolProfile: 'desktop', extraTools: [] },
+          }),
+        };
+      }
+      if (url.startsWith('/api/driver/status')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            available: true,
+            version: '0.84.1',
+            channel: { current_channel: 'stable', selected_channel: 'stable', current_version: '0.84.1' },
+            update: { current_version: '0.84.1', latest_version: '0.84.1', update_available: false },
+            permissions: permsPayload,
+            config: { cursor: { style: 'signature_arc' } },
+            themes: [],
+            extensions: [],
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    },
+  });
+
+  await flushMicrotasks();
+  await flushMicrotasks();
+
+  // Case 1: input_monitoring=true, secure_event_input_enabled=false
+  assert.equal(doc.getElementById('driver-tcc-status').textContent, '辅助功能 ✓ · 录屏 ✓');
+  assert.equal(doc.getElementById('driver-tcc-input-monitoring').textContent, '已授权（可选）');
+  assert.equal(doc.getElementById('driver-tcc-secure-input').textContent, '未激活');
+  assert.equal(doc.getElementById('driver-tcc-secure-input').classList.contains('is-warn'), false);
+
+  // Case 2: input_monitoring=false (optional) + secure_event_input_enabled=true (password field focused)
+  // Required TCC status MUST remain green/OK, while secure input highlights with is-warn.
+  permsPayload = {
+    accessibility: true,
+    screen_recording: true,
+    daemon_running: true,
+    input_monitoring: false,
+    secure_event_input_enabled: true,
+    source: { bundle_id: 'com.trycua.driver', responsible_bundle_id: 'com.trycua.driver' },
+  };
+  doc.getElementById('btn-driver-refresh').click();
+  await flushMicrotasks();
+  await flushMicrotasks();
+
+  assert.equal(doc.getElementById('driver-tcc-status').textContent, '辅助功能 ✓ · 录屏 ✓');
+  assert.equal(doc.getElementById('driver-tcc-input-monitoring').textContent, '未授权（可选）');
+  assert.equal(doc.getElementById('driver-tcc-secure-input').textContent, '活跃（密码框）');
+  assert.equal(doc.getElementById('driver-tcc-secure-input').classList.contains('is-warn'), true);
+
+  // Case 3: Legacy driver (<=0.84.0) omitting both fields or returning null -> degrades cleanly to '--'
+  permsPayload = {
+    accessibility: true,
+    screen_recording: true,
+    daemon_running: true,
+    secure_event_input_enabled: null,
+    source: { bundle_id: 'com.trycua.driver', responsible_bundle_id: 'com.trycua.driver' },
+  };
+  doc.getElementById('btn-driver-refresh').click();
+  await flushMicrotasks();
+  await flushMicrotasks();
+
+  assert.equal(doc.getElementById('driver-tcc-input-monitoring').textContent, '--');
+  assert.equal(doc.getElementById('driver-tcc-secure-input').textContent, '--');
+  assert.equal(doc.getElementById('driver-tcc-secure-input').classList.contains('is-warn'), false);
 });

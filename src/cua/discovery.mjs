@@ -571,9 +571,20 @@ export function normalizePermissions(raw) {
   // Fail closed: do not fabricate `true` if the payload has no recognized permission fields.
   if (acc === undefined && scr === undefined) return null;
 
+  const inputMonitoringRaw =
+    raw.input_monitoring ??
+    raw.inputMonitoring ??
+    raw.permissions?.input_monitoring;
+  const secureInputRaw =
+    raw.secure_event_input_enabled ??
+    raw.secureEventInputEnabled ??
+    raw.permissions?.secure_event_input_enabled;
+
   return {
     accessibility: Boolean(acc),
     screenRecording: Boolean(scr),
+    ...(typeof inputMonitoringRaw === 'boolean' ? { inputMonitoring: inputMonitoringRaw } : {}),
+    ...(typeof secureInputRaw === 'boolean' ? { secureEventInputEnabled: secureInputRaw } : {}),
     raw,
   };
 }
