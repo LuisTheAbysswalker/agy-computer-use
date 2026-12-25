@@ -192,7 +192,7 @@
     state,
     BOOT,
     IS_EMBEDDED_HOST,
-    fallbackVersion: '0.7.1',
+    fallbackVersion: '0.7.2',
     $,
     t,
     SHARED,
@@ -835,7 +835,7 @@
       const blobUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = blobUrl;
-      a.download = `agy-computer-use-settings-v${BOOT.version || '0.7.1'}.json`;
+      a.download = `agy-computer-use-settings-v${BOOT.version || '0.7.2'}.json`;
       document.body.append(a);
       a.click();
       a.remove();
