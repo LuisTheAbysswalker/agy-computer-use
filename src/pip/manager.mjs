@@ -1,8 +1,6 @@
 // Cross-platform Always-on-Top Floating PiP Controller, Multi-Session Isolation & In-Flight Lifecycle (`src/pip/manager.mjs`).
 
 import { spawn } from 'node:child_process';
-import { NdjsonLineFramer } from '../shared/ndjson.mjs';
-import { terminateChildProcess } from '../shared/process.mjs';
 import { resolvePluginDataDir } from '../shared/settings.mjs';
 import {
   createActivityStore,
@@ -10,8 +8,8 @@ import {
   formatActionLabel,
   MAX_FILMSTRIP,
 } from './activity-store.mjs';
-import { buildAppMatchTokens } from './app-match.mjs';
 import { boundsDimensionsDiffer, createCursorEngine, normalizeSizePair } from './cursor-engine.mjs';
+import { createHelperProcessController, DEFAULT_DESTROY_GRACE_MS } from './helper-process.mjs';
 import {
   buildRecordingFilename,
   computePipDimensions,
@@ -21,6 +19,13 @@ import {
   resolveDefaultRecordingDir,
 } from './mac-helper-build.mjs';
 import { createRecordingController, DEFAULT_RECORDING_TIMEOUT_MS } from './recording-controller.mjs';
+import {
+  ANCHOR_CACHE_TTL_MS,
+  anchorRectsEqual,
+  createTargetResolver,
+  DEFAULT_TRANSCRIPT_RETRY_DELAY_MS,
+  matchWindowByTarget,
+} from './target-resolver.mjs';
 
 export {
   buildRecordingFilename,
@@ -28,19 +33,15 @@ export {
   ensureMacPipBinary,
   ensureMacPipBinaryAsync,
   formatActionLabel,
+  matchWindowByTarget,
   MAX_FILMSTRIP,
   resolveDefaultRecordingDir,
 };
 
 const MAX_TRACKED_RUNS = 24;
 const INFLIGHT_STALE_MS = 120_000;
-const DEFAULT_DESTROY_GRACE_MS = 3_000;
 const MIN_MID_TASK_GRACE_SEC = 30;
 const DIRECT_ACTIVITY_PROTECT_MS = 60_000;
-const CONV_SYNC_FRESHNESS_MS = 250;
-const ANCHOR_CACHE_TTL_MS = 4_000;
-const DEFAULT_TRANSCRIPT_RETRY_DELAY_MS = 80;
-const DISCOVERY_MISS_COOLDOWN_MS = 1_500;
 
 const BOUND_RANK = Object.freeze({
   none: 0,
@@ -49,37 +50,16 @@ const BOUND_RANK = Object.freeze({
   explicit: 3,
 });
 
-export function matchWindowByTarget(windows, { pid = null, windowId = null, app = '' } = {}) {
-  const list = Array.isArray(windows) ? windows : [];
-  const numPid = Number(pid);
-  const numWid = Number(windowId);
-  if (Number.isInteger(numPid) && numPid > 0 && Number.isInteger(numWid) && numWid > 0) {
-    const exact = list.find((w) => w.pid === numPid && w.windowId === numWid);
-    if (exact) return exact;
+function resolveStreamFps(settings) {
+  const isAutoFps = settings.defaultFps === 'auto' || Number(settings.defaultFps) === 0;
+  return { isAutoFps, fps: isAutoFps ? 60 : Number(settings.defaultFps) || 30 };
+}
+
+function extractSourceDims(bounds) {
+  if (bounds && Number(bounds.width) > 40 && Number(bounds.height) > 40) {
+    return { sourceWidth: Math.round(bounds.width), sourceHeight: Math.round(bounds.height) };
   }
-  if (Number.isInteger(numPid) && numPid > 0) {
-    const byPid = list.find((w) => w.pid === numPid);
-    if (byPid) return byPid;
-  }
-  if (Number.isInteger(numWid) && numWid > 0) {
-    const byWid = list.find((w) => w.windowId === numWid);
-    if (byWid) return byWid;
-  }
-  const tokens = buildAppMatchTokens(app);
-  if (tokens.length > 0) {
-    const exactApp = list.find((w) => {
-      const a = String(w.appName || '').trim().toLowerCase();
-      return tokens.includes(a);
-    });
-    if (exactApp) return exactApp;
-    const partial = list.find((w) => {
-      const a = String(w.appName || '').trim().toLowerCase();
-      const t = String(w.title || '').trim().toLowerCase();
-      return tokens.some((tok) => tok.length >= 2 && (a.includes(tok) || t.includes(tok)));
-    });
-    if (partial) return partial;
-  }
-  return null;
+  return { sourceWidth: 0, sourceHeight: 0 };
 }
 
 export function createPipManager({
@@ -108,58 +88,22 @@ export function createPipManager({
   spawnFn = spawn,
   fallbackLauncher = null,
 } = {}) {
-  let proc = null;
-  let framer = null;
-  let visible = false;
-  let expanded = false;
-  let pinned = false;
   let destroyed = false;
-  let streamMode = 'cua-jpeg';
-  let globalMonitorAvailable = null;
-  const coopConfigState = {
-    doubleEscPause: settingsStore?.get?.()?.doubleEscPause !== false,
-    humanOverrideOnMouseMove: settingsStore?.get?.()?.humanOverrideOnMouseMove === true,
-    mainDisplayActionActive: false,
-  };
-
-  const safeDestroyGraceMs =
-    Number.isFinite(Number(destroyGraceMs)) && Number(destroyGraceMs) >= 0
-      ? Number(destroyGraceMs)
-      : DEFAULT_DESTROY_GRACE_MS;
-
-  const pendingFrameGrabs = new Map(); // reqId -> { resolve, timer }
-  let frameGrabSeq = 0;
 
   // Per-session isolated run table so concurrent Antigravity conversations never clobber each other.
   const runs = new Map(); // runKey -> RunState
   const sessionLocks = new Map(); // lockKey -> Promise chain
-  const discoveryMissAt = new Map();
 
   let displayedRunKey = '';
-  let lastShownSnapshot = null;
   // Monotonic display epoch invalidates stale in-flight `displayRun()` awaits after hide/chat switch.
   let displayEpoch = 0;
   // Monotonic activity sequence breaks same-millisecond timestamp ties deterministically.
   let activitySeq = 0;
-  // null = host conversation context unknown (unit tests / no CDP); '' = non-conversation page; '<id>' = active chat.
-  let activeConversationId = null;
-  let lastConversationSyncAt = 0;
   let lastActivityAt = 0;
   let lastDirectActivityAt = 0;
-  let cachedAnchorRect = null;
-  let cachedAnchorAt = 0;
 
-  function failAllFrameGrabs() {
-    for (const [, waiter] of pendingFrameGrabs) {
-      clearTimeout(waiter.timer);
-      try {
-        waiter.resolve(null);
-      } catch {
-        // Ignore settlement errors.
-      }
-    }
-    pendingFrameGrabs.clear();
-  }
+  let helperController = null;
+  let recordingController = null;
 
   function emitLiveEvent(type, payload, opts = {}) {
     if (destroyed || typeof onEvent !== 'function') return;
@@ -170,37 +114,85 @@ export function createPipManager({
     }
   }
 
-  function sendHelper(obj) {
-    if (!proc || !proc.stdin || proc.stdin.destroyed) return false;
-    try {
-      proc.stdin.write(`${JSON.stringify(obj)}\n`);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
   const binaryController = createMacHelperBinaryController({
     platform,
     dataDir,
     ensureBinary,
     isDestroyed: () => destroyed,
-    isHelperAlive: () => Boolean(proc && !proc.killed),
+    isHelperAlive: () => Boolean(helperController?.isProcAlive()),
   });
 
-  const recordingController = createRecordingController({
+  const targetResolver = createTargetResolver({
+    discovery,
+    resolveCoordinateSpace,
+    getAnchorBounds,
+    anchorCacheTtlMs,
+    getActiveConversationId,
+    resolveCallerConversation,
+    transcriptRetryDelayMs,
+    isDestroyed: () => destroyed,
+    onConversationChanged: async () => {
+      if (helperController.isVisible() || runs.size > 0) {
+        displayEpoch += 1;
+        await reconcileDisplay();
+      }
+    },
+  });
+
+  helperController = createHelperProcessController({
+    platform,
+    settingsStore,
+    binaryController,
+    spawnFn,
+    destroyGraceMs,
+    onCoopEvent,
+    isDestroyed: () => destroyed,
+    hasActiveAgentRun: () => hasActiveAgentRun(),
+    getActiveGrabWindowId: () =>
+      runs.get(displayedRunKey)?.activeTarget?.windowId ||
+      helperController?.getLastShownSnapshot()?.windowId ||
+      recordingController?.getRecordingTarget().windowId ||
+      0,
+    getStatus: () => getStatus(),
+    emitLiveEvent,
+    onUserClosed() {
+      const cur = runs.get(displayedRunKey);
+      if (cur) {
+        if (cur.manual) {
+          removeRun(cur.runKey);
+        } else {
+          cur.dismissed = true;
+          clearRunTimer(cur);
+        }
+      }
+      displayedRunKey = '';
+    },
+    onRecordingEvent(ev) {
+      recordingController?.handleRecordingHelperEvent(ev);
+    },
+    onHelperDropped(reason) {
+      recordingController?.abortActiveRecordingOnHelperDrop(reason);
+    },
+    onHideHelperOnly() {
+      displayEpoch += 1;
+      displayedRunKey = '';
+    },
+  });
+
+  recordingController = createRecordingController({
     platform,
     settingsStore,
     bridge,
     recordingDir,
     recordingTimeoutMs,
     isDestroyed: () => destroyed,
-    isVisible: () => visible,
-    isProcAlive: () => Boolean(proc && !proc.killed),
-    sendHelper,
+    isVisible: () => helperController.isVisible(),
+    isProcAlive: () => helperController.isProcAlive(),
+    sendHelper: helperController.sendHelper,
     show: (opts) => show(opts),
     getDisplayedRun: () => runs.get(displayedRunKey) || null,
-    getBestRun: () => selectBestRun(activeConversationId, { includeAutoDisabled: true, includeDismissed: true }),
+    getBestRun: () =>
+      selectBestRun(targetResolver.getActiveConversation(), { includeAutoDisabled: true, includeDismissed: true }),
     scheduleRunExpiry: (run, overrideSec) => scheduleRunExpiry(run, overrideSec),
     reconcileDisplay: () => reconcileDisplay(),
     emitLiveEvent,
@@ -210,7 +202,7 @@ export function createPipManager({
     isDestroyed: () => destroyed,
     captureThumbnail,
     thumbnailMinIntervalMs,
-    getActiveConversationId: () => activeConversationId,
+    getActiveConversationId: () => targetResolver.getActiveConversation(),
     emitLiveEvent,
     appendRecordingBookmark: (opts) => recordingController.appendRecordingBookmark(opts),
   });
@@ -222,13 +214,13 @@ export function createPipManager({
     runs,
     discovery,
     resolveWindowElements,
-    resolveTargetBounds: (target) => resolveTargetBounds(target),
-    resolveTargetSpace: (target, run) => resolveTargetSpace(target, run),
+    resolveTargetBounds: (target) => targetResolver.resolveTargetBounds(target),
+    resolveTargetSpace: (target, run) => targetResolver.resolveTargetSpace(target, run),
     getDisplayedRunKey: () => displayedRunKey,
-    isVisible: () => visible,
-    isHelperRunning: () => Boolean(proc),
-    sendHelper,
-    getActiveConversationId: () => activeConversationId,
+    isVisible: () => helperController.isVisible(),
+    isHelperRunning: () => helperController.hasProc(),
+    sendHelper: helperController.sendHelper,
+    getActiveConversationId: () => targetResolver.getActiveConversation(),
     isRunMatchesConversation: (run, convId) => isRunMatchesConversation(run, convId),
     isRunInflight: (run, now) => isRunInflight(run, now),
     selectBestRun: (convId, opts) => selectBestRun(convId, opts),
@@ -262,6 +254,99 @@ export function createPipManager({
     if (includeTarget && target?.pid) qs.set('pid', String(target.pid));
     if (includeTarget && target?.windowId) qs.set('window_id', String(target.windowId));
     return `${srv.origin}/pip?${qs.toString()}`;
+  }
+
+  function buildPanelDisplaySpec(run, settings, bounds, url = buildPipUrl(run.activeTarget, { includeTarget: false })) {
+    const dims = computePipDimensions(settings.pipSize, bounds);
+    const { isAutoFps, fps } = resolveStreamFps(settings);
+    const { sourceWidth, sourceHeight } = extractSourceDims(bounds);
+    return {
+      runKey: run.runKey,
+      pid: run.activeTarget?.pid || null,
+      windowId: run.activeTarget?.windowId || 0,
+      url,
+      fps,
+      autoFps: isAutoFps,
+      onlyWhenHostActive: settings.pipOnlyWhenHostActive !== false,
+      virtualCursor: settings.pipVirtualCursor !== false,
+      corner: settings.pipCorner,
+      sizePreset: settings.pipSize,
+      width: dims.width,
+      height: dims.height,
+      sourceWidth,
+      sourceHeight,
+      dims,
+    };
+  }
+
+  function createRunState({
+    runKey,
+    session = '',
+    conversationId = '',
+    conversationBoundBy = 'none',
+    activeTarget = null,
+    lastBounds = null,
+    actionApp = '',
+    now = Date.now(),
+    directActivityAt = 0,
+    source = 'mcp',
+    manual = false,
+  }) {
+    return {
+      runKey,
+      session,
+      conversationId,
+      conversationBoundBy,
+      activeTarget,
+      lastBounds,
+      lastScreenshotSize: null,
+      actionLabel: '',
+      actionTool: '',
+      actionApp,
+      actionEnded: false,
+      inflightCount: 0,
+      lastInflightStartAt: 0,
+      lastActivityAt: now,
+      lastActivitySeq: ++activitySeq,
+      lastDirectActivityAt: directActivityAt,
+      source,
+      dismissed: false,
+      auxFallbackOpened: false,
+      expireTimer: null,
+      manual,
+    };
+  }
+
+  function applyTargetToRun(run, nextTarget, nextBounds, { invalidateOnChange = false } = {}) {
+    const targetChanged = Boolean(
+      nextTarget &&
+        (!run.activeTarget ||
+          nextTarget.pid !== run.activeTarget.pid ||
+          nextTarget.windowId !== run.activeTarget.windowId),
+    );
+    const boundsResized = Boolean(nextBounds && boundsDimensionsDiffer(nextBounds, run.lastBounds));
+    if (nextTarget) {
+      run.activeTarget = nextTarget;
+    }
+    if (nextBounds) {
+      run.lastBounds = nextBounds;
+    } else if (targetChanged) {
+      run.lastBounds = null;
+    }
+    if (targetChanged || boundsResized) {
+      run.lastScreenshotSize = null;
+    }
+    if (invalidateOnChange && targetChanged) {
+      targetResolver.invalidateDiscoveryWindows();
+    }
+  }
+
+  function syncRunCursorDisplay(run, { cursor, cursorSteps, hasSequence, virtualCursorEnabled }) {
+    if (hasSequence && virtualCursorEnabled) {
+      cursorEngine.startCursorSequence(run, cursorSteps);
+    } else if (cursor && run.lastCursor) {
+      cursorEngine.pushCursorToHelper(run);
+    }
   }
 
   function clearRunTimer(run) {
@@ -316,7 +401,10 @@ export function createPipManager({
     return isRunMatchesConversation(run, convId);
   }
 
-  function selectBestRun(convId = activeConversationId, { includeAutoDisabled = false, includeDismissed = false } = {}) {
+  function selectBestRun(
+    convId = targetResolver.getActiveConversation(),
+    { includeAutoDisabled = false, includeDismissed = false } = {},
+  ) {
     const s = settingsStore.get();
     const now = Date.now();
     let best = null;
@@ -349,197 +437,6 @@ export function createPipManager({
       }
     }
     return best;
-  }
-
-  function ensureHelperProcess() {
-    if (destroyed || platform !== 'darwin') return false;
-    if (proc && !proc.killed && proc.exitCode === null) return true;
-
-    if (!binaryController.getHelperBin()) {
-      const built = binaryController.ensureBinarySync();
-      if (!built.available) return false;
-    }
-
-    const child = spawnFn(binaryController.getHelperBin(), [], {
-      stdio: ['pipe', 'pipe', 'ignore'],
-    });
-    proc = child;
-    const childFramer = new NdjsonLineFramer({
-      onLine(line) {
-        if (proc !== child) return;
-        try {
-          const ev = JSON.parse(line);
-          if (ev.event === 'closed') {
-            visible = false;
-            expanded = false;
-            lastShownSnapshot = null;
-            const cur = runs.get(displayedRunKey);
-            if (cur) {
-              if (cur.manual) {
-                removeRun(cur.runKey);
-              } else {
-                cur.dismissed = true;
-                clearRunTimer(cur);
-              }
-            }
-            displayedRunKey = '';
-            emitLiveEvent('pip', getStatus());
-          } else if (ev.event === 'hidden') {
-            visible = false;
-            expanded = false;
-            lastShownSnapshot = null;
-            emitLiveEvent('pip', getStatus());
-          } else if (ev.event === 'ready') {
-            if (typeof ev.nativeScreenCaptureAccess === 'boolean') {
-              binaryController.setNativeScreenCaptureAccess(ev.nativeScreenCaptureAccess);
-            }
-            sendHelper({
-              cmd: 'coopConfig',
-              doubleEscPause: coopConfigState.doubleEscPause,
-              humanOverrideOnMouseMove: coopConfigState.humanOverrideOnMouseMove,
-              mainDisplayActionActive: coopConfigState.mainDisplayActionActive,
-            });
-          } else if (ev.event === 'streamMode') {
-            if (typeof ev.mode === 'string') streamMode = ev.mode;
-            if (typeof ev.nativeScreenCaptureAccess === 'boolean') {
-              binaryController.setNativeScreenCaptureAccess(ev.nativeScreenCaptureAccess);
-            }
-            emitLiveEvent('pip', getStatus());
-          } else if (ev.event === 'shown') {
-            visible = true;
-            expanded = Boolean(ev.expanded);
-            if (typeof ev.pinned === 'boolean') {
-              pinned = ev.pinned;
-              if (lastShownSnapshot) lastShownSnapshot.pinned = pinned;
-            }
-            if (typeof ev.nativeScreenCaptureAccess === 'boolean') {
-              binaryController.setNativeScreenCaptureAccess(ev.nativeScreenCaptureAccess);
-            }
-            emitLiveEvent('pip', getStatus());
-          } else if (ev.event === 'pinned') {
-            if (typeof ev.pinned === 'boolean') {
-              pinned = ev.pinned;
-              if (lastShownSnapshot) lastShownSnapshot.pinned = pinned;
-            }
-            emitLiveEvent('pip', getStatus());
-          } else if (ev.event === 'screenAccess') {
-            if (typeof ev.nativeScreenCaptureAccess === 'boolean') {
-              binaryController.setNativeScreenCaptureAccess(ev.nativeScreenCaptureAccess);
-            }
-            emitLiveEvent('pip', getStatus());
-          } else if (ev.event === 'expanded') {
-            expanded = Boolean(ev.expanded);
-            emitLiveEvent('pip', getStatus());
-          } else if (ev.event === 'recordingState') {
-            recordingController.handleRecordingHelperEvent(ev);
-          } else if (ev.event === 'frameGrabbed') {
-            const reqId = typeof ev.reqId === 'string' ? ev.reqId : '';
-            const waiter = reqId ? pendingFrameGrabs.get(reqId) : null;
-            if (waiter) {
-              pendingFrameGrabs.delete(reqId);
-              clearTimeout(waiter.timer);
-              const rawB64 =
-                typeof ev.data === 'string' && ev.data.length > 0
-                  ? ev.data
-                  : typeof ev.b64 === 'string' && ev.b64.length > 0
-                    ? ev.b64
-                    : '';
-              if (ev.ok === true && rawB64) {
-                try {
-                  const buf = Buffer.from(rawB64, 'base64');
-                  if (buf.length > 0) {
-                    waiter.resolve({
-                      buffer: buf,
-                      width: Number(ev.width) || 0,
-                      height: Number(ev.height) || 0,
-                      format: 'jpeg',
-                      mimeType: 'image/jpeg',
-                    });
-                  } else {
-                    waiter.resolve(null);
-                  }
-                } catch {
-                  waiter.resolve(null);
-                }
-              } else {
-                waiter.resolve(null);
-              }
-            }
-          } else if (
-            ev.event === 'doubleEscPause' ||
-            ev.event === 'humanMouseOverride' ||
-            ev.event === 'annotationsCleared' ||
-            ev.event === 'globalMonitorStatus'
-          ) {
-            if (ev.event === 'globalMonitorStatus' && typeof ev.available === 'boolean') {
-              const nextAvail = Boolean(ev.available);
-              if (globalMonitorAvailable !== nextAvail) {
-                globalMonitorAvailable = nextAvail;
-                emitLiveEvent('pip', getStatus());
-              }
-            }
-            if (typeof onCoopEvent === 'function') {
-              try {
-                onCoopEvent(ev);
-              } catch {
-                // Never disrupt helper stdout processing on coop callback error.
-              }
-            }
-          }
-        } catch {
-          // Ignore malformed stdout lines.
-        }
-      },
-    });
-    framer = childFramer;
-
-    child.stdin?.on('error', () => {
-      // Handled via exit/error events; avoids uncaught EPIPE crashes when helper exits mid-write.
-    });
-    child.stdout?.on('data', (chunk) => {
-      if (proc !== child) return;
-      childFramer.push(chunk);
-    });
-    child.once('exit', () => {
-      if (proc === child) {
-        proc = null;
-        framer = null;
-        visible = false;
-        expanded = false;
-        globalMonitorAvailable = null;
-        lastShownSnapshot = null;
-        failAllFrameGrabs();
-        recordingController.abortActiveRecordingOnHelperDrop('PiP helper exited during recording');
-        emitLiveEvent('pip', getStatus());
-      }
-    });
-    child.once('error', (err) => {
-      if (proc === child) {
-        binaryController.setCompileError(err.message);
-        proc = null;
-        framer = null;
-        visible = false;
-        expanded = false;
-        globalMonitorAvailable = null;
-        lastShownSnapshot = null;
-        failAllFrameGrabs();
-        recordingController.abortActiveRecordingOnHelperDrop(`PiP helper error: ${err.message}`);
-        emitLiveEvent('pip', getStatus());
-      }
-    });
-    return true;
-  }
-
-  function hideHelperOnly() {
-    displayEpoch += 1;
-    if (proc && visible) {
-      sendHelper({ cmd: 'hide', userDismissed: false });
-    }
-    visible = false;
-    expanded = false;
-    displayedRunKey = '';
-    lastShownSnapshot = null;
-    emitLiveEvent('pip', getStatus());
   }
 
   function scheduleRunExpiry(run, overrideSec = null) {
@@ -585,7 +482,7 @@ export function createPipManager({
         recordingController.isRecordingBusy() &&
         (displayedRunKey === run.runKey ||
           (recTarget.windowId && run.activeTarget?.windowId === recTarget.windowId));
-      if ((displayedRunKey === run.runKey && expanded) || isRecordingProtected) {
+      if ((displayedRunKey === run.runKey && helperController.isExpanded()) || isRecordingProtected) {
         // User is actively zoomed into or recording this preview; postpone expiration cleanly.
         scheduleRunExpiry(run, Math.max(waitSec, isRecordingProtected ? 10 : waitSec));
         return;
@@ -601,232 +498,6 @@ export function createPipManager({
       }
     }, waitSec * 1000);
     run.expireTimer.unref?.();
-  }
-
-  async function resolveLiveConversationId({ reconcileOnChange = true } = {}) {
-    if (typeof getActiveConversationId !== 'function') return null;
-    try {
-      const convId = await getActiveConversationId();
-      if (typeof convId === 'string') {
-        const changed = convId !== activeConversationId;
-        activeConversationId = convId;
-        lastConversationSyncAt = Date.now();
-        if (changed && reconcileOnChange && (visible || runs.size > 0)) {
-          displayEpoch += 1;
-          await reconcileDisplay();
-        }
-        return convId;
-      }
-      return null;
-    } catch {
-      return null;
-    }
-  }
-
-  async function lookupTranscriptConversation(query, { allowRetry = false } = {}) {
-    if (typeof resolveCallerConversation !== 'function') return '';
-    try {
-      const first = String((await resolveCallerConversation(query)) || '').trim();
-      if (first) return first;
-      if (allowRetry && transcriptRetryDelayMs > 0 && !destroyed) {
-        await new Promise((r) => setTimeout(r, transcriptRetryDelayMs));
-        if (destroyed) return '';
-        return String((await resolveCallerConversation(query)) || '').trim();
-      }
-      return '';
-    } catch {
-      return '';
-    }
-  }
-
-  async function listWindowsFromDiscovery({ force = false } = {}) {
-    if (!discovery) return [];
-    if (typeof discovery.listWindowsOnly === 'function') {
-      const snap = await discovery.listWindowsOnly({ force });
-      return Array.isArray(snap?.windows) ? snap.windows : [];
-    }
-    if (typeof discovery.getSnapshot === 'function') {
-      const snap = await discovery.getSnapshot({ force });
-      return Array.isArray(snap?.windows) ? snap.windows : [];
-    }
-    return [];
-  }
-
-  async function resolveTargetFromDiscovery({ pid = null, windowId = null, app = '', forceRefresh = false } = {}) {
-    const numPid = Number(pid);
-    const numWid = Number(windowId);
-    const hasPid = Number.isInteger(numPid) && numPid > 0;
-    const hasWid = Number.isInteger(numWid) && numWid > 0;
-    const cleanApp = String(app || '').trim();
-
-    if (discovery && (hasPid || hasWid || cleanApp)) {
-      const missKey = `${hasPid ? numPid : 0}:${hasWid ? numWid : 0}:${cleanApp.toLowerCase()}`;
-      try {
-        let windows = await listWindowsFromDiscovery({ force: forceRefresh });
-        let hit = matchWindowByTarget(windows, {
-          pid: hasPid ? numPid : null,
-          windowId: hasWid ? numWid : null,
-          app: cleanApp,
-        });
-        if (!hit && !forceRefresh) {
-          const now = Date.now();
-          const prevMiss = discoveryMissAt.get(missKey) || 0;
-          if (now - prevMiss >= DISCOVERY_MISS_COOLDOWN_MS) {
-            windows = await listWindowsFromDiscovery({ force: true });
-            hit = matchWindowByTarget(windows, {
-              pid: hasPid ? numPid : null,
-              windowId: hasWid ? numWid : null,
-              app: cleanApp,
-            });
-            if (!hit) {
-              if (discoveryMissAt.size >= 32) {
-                const oldest = discoveryMissAt.keys().next().value;
-                if (oldest !== undefined) discoveryMissAt.delete(oldest);
-              }
-              discoveryMissAt.set(missKey, Date.now());
-            }
-          }
-        }
-        if (hit) {
-          discoveryMissAt.delete(missKey);
-          return {
-            pid: hit.pid,
-            windowId: hit.windowId,
-            appName: hit.appName || cleanApp,
-            bounds: hit.bounds || null,
-          };
-        }
-      } catch {
-        // Fall through to explicit target fields below.
-      }
-    }
-
-    if (hasPid && hasWid) {
-      return { pid: numPid, windowId: numWid, appName: cleanApp, bounds: null };
-    }
-    if (hasPid) {
-      return { pid: numPid, windowId: null, appName: cleanApp, bounds: null };
-    }
-    return null;
-  }
-
-  async function resolveTargetBounds(target) {
-    if (!target?.pid || !discovery) return null;
-    try {
-      let windows = await listWindowsFromDiscovery({ force: false });
-      let hit = matchWindowByTarget(windows, { pid: target.pid, windowId: target.windowId });
-      if (!hit) {
-        windows = await listWindowsFromDiscovery({ force: true });
-        hit = matchWindowByTarget(windows, { pid: target.pid, windowId: target.windowId });
-      }
-      if (hit && !target.windowId && hit.windowId) {
-        target.windowId = hit.windowId;
-        if (hit.appName) target.appName = hit.appName;
-      }
-      return hit?.bounds || null;
-    } catch {
-      return null;
-    }
-  }
-
-  async function resolveTargetSpace(target, run = null) {
-    let windowBounds = run?.lastBounds || null;
-    let screenshotSize = normalizeSizePair(run?.lastScreenshotSize);
-
-    if (target?.pid && !target?.windowId && discovery) {
-      const discoveredBounds = await resolveTargetBounds(target);
-      if (discoveredBounds && !windowBounds) {
-        windowBounds = discoveredBounds;
-      }
-    }
-
-    if (typeof resolveCoordinateSpace === 'function' && target?.pid && target?.windowId) {
-      try {
-        const space = await resolveCoordinateSpace({
-          pid: target.pid,
-          windowId: target.windowId,
-        });
-        if (space && typeof space === 'object') {
-          const wb = space.windowBounds;
-          if (
-            wb &&
-            Number.isFinite(Number(wb.width)) &&
-            Number(wb.width) >= 16 &&
-            Number.isFinite(Number(wb.height)) &&
-            Number(wb.height) >= 16
-          ) {
-            windowBounds = {
-              x: Number(wb.x || 0),
-              y: Number(wb.y || 0),
-              width: Number(wb.width),
-              height: Number(wb.height),
-            };
-          }
-          const nextShot = normalizeSizePair(space.screenshotSize);
-          if (nextShot) {
-            screenshotSize = nextShot;
-          }
-        }
-      } catch {
-        // Fall back to resolveTargetBounds / cached bounds below.
-      }
-    }
-
-    if (!windowBounds) {
-      windowBounds = await resolveTargetBounds(target);
-    }
-    if (run) {
-      const sameTarget =
-        !target ||
-        (run.activeTarget?.pid === target.pid && run.activeTarget?.windowId === target.windowId);
-      if (sameTarget) {
-        if (windowBounds) run.lastBounds = windowBounds;
-        if (screenshotSize) run.lastScreenshotSize = screenshotSize;
-      }
-    }
-    return { windowBounds, screenshotSize };
-  }
-
-  async function resolveAnchorBounds({ force = false } = {}) {
-    if (typeof getAnchorBounds !== 'function') return null;
-    const now = Date.now();
-    if (!force && anchorCacheTtlMs > 0 && cachedAnchorRect && now - cachedAnchorAt < anchorCacheTtlMs) {
-      return cachedAnchorRect;
-    }
-    try {
-      const rect = await getAnchorBounds();
-      if (
-        rect &&
-        typeof rect === 'object' &&
-        Number.isFinite(rect.x) &&
-        Number.isFinite(rect.y) &&
-        Number.isFinite(rect.width) &&
-        Number.isFinite(rect.height) &&
-        rect.width >= 260 &&
-        rect.height >= 180
-      ) {
-        const normalized = {
-          x: Math.round(rect.x),
-          y: Math.round(rect.y),
-          width: Math.round(rect.width),
-          height: Math.round(rect.height),
-        };
-        cachedAnchorRect = normalized;
-        cachedAnchorAt = Date.now();
-        return normalized;
-      }
-      cachedAnchorRect = null;
-      cachedAnchorAt = 0;
-      return null;
-    } catch {
-      return null;
-    }
-  }
-
-  function anchorRectsEqual(a, b) {
-    if (a === b) return true;
-    if (!a || !b) return false;
-    return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
   }
 
   async function displayRun(run, { manual = false, resolvedBounds = null, resolvedAnchorRect = undefined } = {}) {
@@ -849,7 +520,7 @@ export function createPipManager({
       runs.get(run.runKey) !== run ||
       run.dismissed ||
       ((!manual || run.conversationBoundBy === 'explicit') &&
-        !isRunEligibleForConversation(run, activeConversationId));
+        !isRunEligibleForConversation(run, targetResolver.getActiveConversation()));
 
     const prewarm = binaryController.getPrewarmPromise();
     if (platform === 'darwin' && !binaryController.getHelperBin() && prewarm) {
@@ -860,69 +531,48 @@ export function createPipManager({
       }
     }
 
-    if (platform === 'darwin' && ensureHelperProcess()) {
+    if (platform === 'darwin' && helperController.ensureHelperProcess()) {
       const [bounds, anchorRect] = await Promise.all([
         resolvedBounds
           ? Promise.resolve(resolvedBounds)
           : run.lastBounds
             ? Promise.resolve(run.lastBounds)
-            : resolveTargetBounds(run.activeTarget),
+            : targetResolver.resolveTargetBounds(run.activeTarget),
         resolvedAnchorRect !== undefined
           ? Promise.resolve(resolvedAnchorRect)
-          : resolveAnchorBounds({ force: manual }),
+          : targetResolver.resolveAnchorBounds({ force: manual }),
       ]);
       if (isStaleDisplay()) {
         restoreDisplayedRunKey();
         return { shown: false, reason: 'superseded', runKey: run.runKey };
       }
       if (bounds) run.lastBounds = bounds;
-      const dims = computePipDimensions(s.pipSize, bounds);
-      const isAutoFps = s.defaultFps === 'auto' || Number(s.defaultFps) === 0;
+      const spec = buildPanelDisplaySpec(run, s, bounds, url);
       const showPayload = {
         cmd: 'show',
-        url,
-        windowId: run.activeTarget?.windowId || 0,
-        fps: isAutoFps ? 60 : Number(s.defaultFps) || 30,
-        autoFps: isAutoFps,
-        onlyWhenHostActive: s.pipOnlyWhenHostActive !== false,
-        virtualCursor: s.pipVirtualCursor !== false,
-        pinned,
+        url: spec.url,
+        windowId: spec.windowId,
+        fps: spec.fps,
+        autoFps: spec.autoFps,
+        onlyWhenHostActive: spec.onlyWhenHostActive,
+        virtualCursor: spec.virtualCursor,
+        pinned: helperController.isPinned(),
         hostBundleId: 'com.google.antigravity',
-        corner: s.pipCorner,
-        sizePreset: s.pipSize,
-        width: dims.width,
-        height: dims.height,
+        corner: spec.corner,
+        sizePreset: spec.sizePreset,
+        width: spec.width,
+        height: spec.height,
         anchorRect,
       };
-      if (bounds && Number(bounds.width) > 40 && Number(bounds.height) > 40) {
-        showPayload.sourceWidth = Math.round(bounds.width);
-        showPayload.sourceHeight = Math.round(bounds.height);
+      if (spec.sourceWidth > 0 && spec.sourceHeight > 0) {
+        showPayload.sourceWidth = spec.sourceWidth;
+        showPayload.sourceHeight = spec.sourceHeight;
       }
-      if (!sendHelper(showPayload)) {
+      if (!helperController.showPanel(showPayload, { runKey: spec.runKey, pid: spec.pid })) {
         restoreDisplayedRunKey();
         return { shown: false, reason: 'helper_write_failed', runKey: run.runKey };
       }
-      visible = true;
-      lastShownSnapshot = {
-        runKey: run.runKey,
-        pid: run.activeTarget?.pid || null,
-        windowId: showPayload.windowId,
-        url: showPayload.url,
-        fps: showPayload.fps,
-        autoFps: showPayload.autoFps,
-        onlyWhenHostActive: showPayload.onlyWhenHostActive,
-        virtualCursor: showPayload.virtualCursor,
-        pinned: showPayload.pinned,
-        corner: showPayload.corner,
-        sizePreset: showPayload.sizePreset,
-        width: showPayload.width,
-        height: showPayload.height,
-        sourceWidth: showPayload.sourceWidth || 0,
-        sourceHeight: showPayload.sourceHeight || 0,
-        anchorRect: showPayload.anchorRect ? { ...showPayload.anchorRect } : null,
-      };
-      emitLiveEvent('pip', getStatus());
-      return { shown: true, mode: 'native-nspanel', dims, anchorRect, runKey: run.runKey };
+      return { shown: true, mode: 'native-nspanel', dims: spec.dims, anchorRect, runKey: run.runKey };
     }
 
     // Fallback Priority 1 (both auto & manual): open Antigravity's Right Split Console via CDP.
@@ -959,14 +609,15 @@ export function createPipManager({
 
   async function reconcileDisplay() {
     if (destroyed) return { visible: false };
-    const nextRun = selectBestRun(activeConversationId);
+    const nextRun = selectBestRun(targetResolver.getActiveConversation());
+    const currentlyVisible = helperController.isVisible();
     if (!nextRun) {
-      if (visible) {
+      if (currentlyVisible) {
         if (recordingController.isRecordingBusy()) {
           // Never hide helper or tear down SCStream while a recording is starting/active/stopping.
           return { visible: true, displayedRunKey, reason: 'recording_active' };
         }
-        hideHelperOnly();
+        helperController.hideHelperOnly();
       } else {
         displayEpoch += 1;
         displayedRunKey = '';
@@ -974,10 +625,10 @@ export function createPipManager({
       return { visible: false, displayedRunKey: '' };
     }
     // If already showing the exact same run and visible, no need to re-animate unless switching runs.
-    if (visible && displayedRunKey === nextRun.runKey) {
+    if (currentlyVisible && displayedRunKey === nextRun.runKey) {
       return { visible: true, displayedRunKey };
     }
-    if (visible && recordingController.isRecordingBusy()) {
+    if (currentlyVisible && recordingController.isRecordingBusy()) {
       return { visible: true, displayedRunKey, reason: 'recording_active' };
     }
     const res = await displayRun(nextRun, { manual: nextRun.manual });
@@ -985,15 +636,11 @@ export function createPipManager({
   }
 
   async function setActiveConversation(nextConvId) {
-    const normalized =
-      nextConvId === null || nextConvId === undefined ? null : String(nextConvId).trim();
-    lastConversationSyncAt = Date.now();
-    if (normalized === activeConversationId) {
-      return { changed: false, conversationId: activeConversationId, displayedRunKey };
+    const sync = targetResolver.syncActiveConversation(nextConvId);
+    if (!sync.changed) {
+      return { changed: false, conversationId: sync.conversationId, displayedRunKey };
     }
-    activeConversationId = normalized;
-    cachedAnchorAt = 0;
-    let rec = { visible };
+    let rec = { visible: helperController.isVisible() };
     if (!recordingController.isRecordingBusy()) {
       recordingController.setDeferredReconcile(false);
       displayEpoch += 1;
@@ -1004,11 +651,11 @@ export function createPipManager({
     emitLiveEvent('pip', getStatus());
     emitLiveEvent('state-hint', {
       reason: 'conversation_changed',
-      conversationId: activeConversationId || '',
+      conversationId: sync.conversationId || '',
     });
     return {
       changed: true,
-      conversationId: activeConversationId,
+      conversationId: sync.conversationId,
       displayedRunKey,
       visible: Boolean(rec.visible),
     };
@@ -1069,14 +716,10 @@ export function createPipManager({
 
     if (!manual && !isCoopAttention) {
       if (explicitConv) {
-        if (
-          typeof getActiveConversationId === 'function' &&
-          Date.now() - lastConversationSyncAt > CONV_SYNC_FRESHNESS_MS
-        ) {
-          await resolveLiveConversationId({ reconcileOnChange: false });
-          if (destroyed) return { shown: false, reason: 'destroyed' };
-        }
-        if (activeConversationId !== null && explicitConv !== activeConversationId) {
+        await targetResolver.refreshConversationIfStale({ reconcileOnChange: false });
+        if (destroyed) return { shown: false, reason: 'destroyed' };
+        const activeConv = targetResolver.getActiveConversation();
+        if (activeConv !== null && explicitConv !== activeConv) {
           return {
             shown: false,
             reason: 'background_conversation',
@@ -1087,25 +730,20 @@ export function createPipManager({
         if (!scopedCur) return { shown: false, reason: 'no_active_run', conversationId: explicitConv };
         return displayRun(scopedCur, { manual: false });
       }
-      const cur = runs.get(displayedRunKey) || selectBestRun(activeConversationId);
+      const cur = runs.get(displayedRunKey) || selectBestRun(targetResolver.getActiveConversation());
       if (!cur) return { shown: false, reason: 'no_active_run' };
       return displayRun(cur, { manual: false });
     }
 
     let boundConvId = '';
     if (explicitConv) {
-      if (
-        typeof getActiveConversationId === 'function' &&
-        Date.now() - lastConversationSyncAt > CONV_SYNC_FRESHNESS_MS
-      ) {
-        await resolveLiveConversationId({ reconcileOnChange: false });
-        if (destroyed) return { shown: false, reason: 'destroyed' };
-      }
+      await targetResolver.refreshConversationIfStale({ reconcileOnChange: false });
+      if (destroyed) return { shown: false, reason: 'destroyed' };
       boundConvId = explicitConv;
     } else {
-      const liveConv = await resolveLiveConversationId({ reconcileOnChange: false });
+      const liveConv = await targetResolver.resolveLiveConversationId({ reconcileOnChange: false });
       if (destroyed) return { shown: false, reason: 'destroyed' };
-      boundConvId = typeof liveConv === 'string' ? liveConv : activeConversationId || '';
+      boundConvId = typeof liveConv === 'string' ? liveConv : targetResolver.getActiveConversation() || '';
     }
 
     const existingCoopRun = isCoopAttention ? findExistingCoopAttentionRun(boundConvId, pid, windowId) : null;
@@ -1127,45 +765,24 @@ export function createPipManager({
     let target = existingTarget;
 
     if (pid || windowId || appName) {
-      const resolved = await resolveTargetFromDiscovery({ pid, windowId, app: appName });
+      const resolved = await targetResolver.resolveTargetFromDiscovery({ pid, windowId, app: appName });
       if (destroyed) return { shown: false, reason: 'destroyed' };
       if (resolved) {
-        const changed =
-          !target || target.pid !== resolved.pid || target.windowId !== resolved.windowId;
+        const changed = !target || target.pid !== resolved.pid || target.windowId !== resolved.windowId;
         target = {
           pid: resolved.pid,
           windowId: resolved.windowId,
           appName: resolved.appName || appName || target?.appName || '',
         };
         resolvedBounds = resolved.bounds;
-        if (changed) {
-          if (typeof discovery?.invalidateWindows === 'function') discovery.invalidateWindows();
-          else discovery?.invalidate?.();
-        }
+        if (changed) targetResolver.invalidateDiscoveryWindows();
       }
     } else if (!target && discovery) {
-      try {
-        const snap = await discovery.getSnapshot();
-        if (destroyed) return { shown: false, reason: 'destroyed' };
-        const pick =
-          (snap?.recommendedTarget &&
-            snap.windows?.find(
-              (w) =>
-                w.pid === snap.recommendedTarget.pid &&
-                w.windowId === snap.recommendedTarget.windowId,
-            )) ||
-          snap?.windows?.[0] ||
-          null;
-        if (pick && pick.pid && pick.windowId) {
-          target = {
-            pid: pick.pid,
-            windowId: pick.windowId,
-            appName: pick.appName || pick.title || '',
-          };
-          resolvedBounds = pick.bounds || null;
-        }
-      } catch {
-        // Non-fatal; frontend pollState will still pick a window if discovery recovers.
+      const fallback = await targetResolver.resolveFallbackRecommendedTarget();
+      if (destroyed) return { shown: false, reason: 'destroyed' };
+      if (fallback) {
+        target = fallback.target;
+        resolvedBounds = fallback.bounds;
       }
     }
 
@@ -1180,69 +797,40 @@ export function createPipManager({
     const reusedAgentRun = Boolean(isCoopAttention && run && !run.runKey.startsWith('coop:'));
     if (!run) {
       const nextKey = isCoopAttention ? (boundConvId ? `coop:${boundConvId}` : 'coop:global') : runKeyForShow;
-      run = {
+      run = createRunState({
         runKey: nextKey,
-        session: '',
         conversationId: boundConvId,
         conversationBoundBy: boundBy,
         activeTarget: target,
         lastBounds: resolvedBounds || null,
-        lastScreenshotSize: null,
-        actionLabel: '',
-        actionTool: '',
         actionApp: target?.appName || '',
-        actionEnded: false,
-        inflightCount: 0,
-        lastInflightStartAt: 0,
-        lastActivityAt: Date.now(),
-        lastActivitySeq: ++activitySeq,
-        lastDirectActivityAt,
+        directActivityAt: lastDirectActivityAt,
         source: isCoopAttention ? 'coop' : 'manual',
-        dismissed: false,
-        auxFallbackOpened: false,
-        expireTimer: null,
         manual: !isCoopAttention,
-      };
+      });
       runs.set(nextKey, run);
       trimRunCapacity();
     } else {
-      const targetChanged = Boolean(
-        target && (target.pid !== run.activeTarget?.pid || target.windowId !== run.activeTarget?.windowId),
-      );
-      const boundsResized = Boolean(resolvedBounds && boundsDimensionsDiffer(resolvedBounds, run.lastBounds));
-      if (target) {
-        run.activeTarget = target;
-      }
-      if (resolvedBounds) {
-        run.lastBounds = resolvedBounds;
-      } else if (targetChanged) {
-        run.lastBounds = null;
-      }
-      if (targetChanged || boundsResized) {
-        run.lastScreenshotSize = null;
-      }
+      applyTargetToRun(run, target, resolvedBounds);
       if (explicitConv) run.conversationBoundBy = 'explicit';
       run.actionApp = target?.appName || run.actionApp;
       run.dismissed = false;
       run.auxFallbackOpened = false;
       run.lastActivityAt = Date.now();
       run.lastActivitySeq = ++activitySeq;
-      if (!isCoopAttention) {
-        clearRunTimer(run);
-      }
+      if (!isCoopAttention) clearRunTimer(run);
     }
 
     if (isCoopAttention) {
       if (reusedAgentRun) {
         scheduleRunExpiry(run);
       } else {
-        const coopHideSec = Math.max(12, Number(settingsStore.get().pipAutoHideSec || 12));
-        scheduleRunExpiry(run, coopHideSec);
+        scheduleRunExpiry(run, Math.max(12, Number(settingsStore.get().pipAutoHideSec || 12)));
       }
     }
 
     // Conversation isolation: explicit background conversation registers/updates its run silently without stealing focus.
-    if (explicitConv && !isRunEligibleForConversation(run, activeConversationId)) {
+    if (explicitConv && !isRunEligibleForConversation(run, targetResolver.getActiveConversation())) {
       return {
         shown: false,
         reason: 'background_conversation',
@@ -1270,34 +858,10 @@ export function createPipManager({
         removeRun(cur.runKey);
       }
     }
-    if (proc) {
-      sendHelper({ cmd: 'hide', userDismissed: Boolean(userDismissed) });
-    }
-    visible = false;
-    expanded = false;
+    helperController.hidePanel({ userDismissed });
     displayedRunKey = '';
-    lastShownSnapshot = null;
     emitLiveEvent('pip', getStatus());
     return { hidden: true };
-  }
-
-  function setExpanded(next) {
-    expanded = Boolean(next);
-    if (proc) {
-      sendHelper({ cmd: 'expand', expanded });
-    }
-    emitLiveEvent('pip', getStatus());
-    return { expanded };
-  }
-
-  function setPinned(next) {
-    pinned = Boolean(next);
-    if (lastShownSnapshot) lastShownSnapshot.pinned = pinned;
-    if (proc) {
-      sendHelper({ cmd: 'pin', pinned });
-    }
-    emitLiveEvent('pip', getStatus());
-    return { pinned };
   }
 
   function findRunForSession(cleanSession, confirmedConvId = '') {
@@ -1320,8 +884,9 @@ export function createPipManager({
     if (direct) return direct;
     const matches = [...runs.values()].filter((r) => r.session === cleanSession && !r.manual);
     if (matches.length === 1) return matches[0];
-    if (matches.length > 1 && activeConversationId) {
-      return matches.find((r) => r.conversationId === activeConversationId) || matches[0];
+    const activeConv = targetResolver.getActiveConversation();
+    if (matches.length > 1 && activeConv) {
+      return matches.find((r) => r.conversationId === activeConv) || matches[0];
     }
     return null;
   }
@@ -1391,12 +956,12 @@ export function createPipManager({
         phase === 'cursor' &&
         Boolean(preExisting?.conversationId) &&
         [...runs.values()].filter((r) => r.session === cleanSession && !r.manual).length === 1;
-      if (!strongConvId && !isPassive && !skipCursorTranscriptLookup && typeof resolveCallerConversation === 'function') {
+      if (!strongConvId && !isPassive && !skipCursorTranscriptLookup && targetResolver.hasTranscriptResolver()) {
         const allowRetry =
           !isEnd &&
           phase !== 'cursor' &&
           (!preExisting || BOUND_RANK[preExisting.conversationBoundBy || 'none'] < BOUND_RANK.transcript);
-        const transcriptConv = await lookupTranscriptConversation(
+        const transcriptConv = await targetResolver.lookupTranscriptConversation(
           { tool, session: cleanSession, pid, windowId, app },
           { allowRetry },
         );
@@ -1417,7 +982,8 @@ export function createPipManager({
         runKey = `conv:${strongConvId}`;
         run = runs.get(runKey) || null;
       } else {
-        const liveConv = activeConversationId !== null ? activeConversationId : await resolveLiveConversationId();
+        const knownConv = targetResolver.getActiveConversation();
+        const liveConv = knownConv !== null ? knownConv : await targetResolver.resolveLiveConversationId();
         if (liveConv) {
           runKey = `conv:${liveConv}`;
           run = runs.get(runKey) || null;
@@ -1476,27 +1042,33 @@ export function createPipManager({
           });
           scheduleRunExpiry(run);
           emitLiveEvent('pip', getStatus());
-          if (visible && displayedRunKey === run.runKey && platform === 'darwin' && proc) {
+          if (
+            helperController.isVisible() &&
+            displayedRunKey === run.runKey &&
+            platform === 'darwin' &&
+            helperController.hasProc()
+          ) {
             // Refresh PiP badge immediately to show completion while preserving portrait/landscape dimensions.
             const url = buildPipUrl(run.activeTarget, { includeTarget: false });
             const s = settingsStore.get();
             const dims = computePipDimensions(s.pipSize, run.lastBounds || null);
+            const { sourceWidth, sourceHeight } = extractSourceDims(run.lastBounds);
             const endPayload = {
               cmd: 'show',
               url,
               windowId: run.activeTarget?.windowId || 0,
               onlyWhenHostActive: s.pipOnlyWhenHostActive !== false,
               virtualCursor: s.pipVirtualCursor !== false,
-              pinned,
+              pinned: helperController.isPinned(),
               corner: s.pipCorner,
               width: dims.width,
               height: dims.height,
             };
-            if (run.lastBounds && Number(run.lastBounds.width) > 40 && Number(run.lastBounds.height) > 40) {
-              endPayload.sourceWidth = Math.round(run.lastBounds.width);
-              endPayload.sourceHeight = Math.round(run.lastBounds.height);
+            if (sourceWidth > 0 && sourceHeight > 0) {
+              endPayload.sourceWidth = sourceWidth;
+              endPayload.sourceHeight = sourceHeight;
             }
-            sendHelper(endPayload);
+            helperController.sendHelper(endPayload);
           }
         }
         return { autoPopped: false, ended: true, runKey: run?.runKey || runKey };
@@ -1507,33 +1079,20 @@ export function createPipManager({
         let boundConvId = strongConvId;
         let boundBy = strongBoundBy;
         if (!boundConvId) {
-          const liveConv = await resolveLiveConversationId();
-          boundConvId = typeof liveConv === 'string' ? liveConv : activeConversationId || '';
+          const liveConv = await targetResolver.resolveLiveConversationId();
+          boundConvId = typeof liveConv === 'string' ? liveConv : targetResolver.getActiveConversation() || '';
           boundBy = boundConvId ? 'heuristic' : 'none';
         }
-        run = {
+        run = createRunState({
           runKey,
           session: cleanSession,
           conversationId: boundConvId,
           conversationBoundBy: boundBy,
-          activeTarget: null,
-          lastBounds: null,
-          lastScreenshotSize: null,
-          actionLabel: '',
-          actionTool: '',
-          actionApp: '',
-          actionEnded: false,
-          inflightCount: 0,
-          lastInflightStartAt: 0,
-          lastActivityAt: now,
-          lastActivitySeq: ++activitySeq,
-          lastDirectActivityAt: isPassive ? 0 : now,
+          now,
+          directActivityAt: isPassive ? 0 : now,
           source: isPassive ? 'passive' : 'mcp',
-          dismissed: false,
-          auxFallbackOpened: false,
-          expireTimer: null,
           manual: false,
-        };
+        });
         runs.set(runKey, run);
         trimRunCapacity();
       } else {
@@ -1549,9 +1108,7 @@ export function createPipManager({
             if (run.runKey !== scopedKey && !runs.has(scopedKey)) {
               runs.delete(run.runKey);
               if (displayedRunKey === run.runKey) displayedRunKey = scopedKey;
-              if (lastShownSnapshot && lastShownSnapshot.runKey === run.runKey) {
-                lastShownSnapshot.runKey = scopedKey;
-              }
+              helperController.renameSnapshotRunKey(run.runKey, scopedKey);
               run.runKey = scopedKey;
               runs.set(scopedKey, run);
             }
@@ -1560,7 +1117,7 @@ export function createPipManager({
             prevConv &&
             prevConv !== strongConvId &&
             displayedRunKey === run.runKey &&
-            !isRunEligibleForConversation(run, activeConversationId)
+            !isRunEligibleForConversation(run, targetResolver.getActiveConversation())
           ) {
             await reconcileDisplay();
           }
@@ -1606,36 +1163,24 @@ export function createPipManager({
         }
         resolvedBounds = run.lastBounds;
       } else if (pid || windowId || app) {
-        const resolved = await resolveTargetFromDiscovery({
+        const resolved = await targetResolver.resolveTargetFromDiscovery({
           pid,
           windowId,
           app,
           forceRefresh: tool === 'launch_app',
         });
         if (resolved) {
-          const changed =
-            !run.activeTarget ||
-            run.activeTarget.pid !== resolved.pid ||
-            run.activeTarget.windowId !== resolved.windowId;
-          const boundsResized = Boolean(resolved.bounds && boundsDimensionsDiffer(resolved.bounds, run.lastBounds));
-          run.activeTarget = {
-            pid: resolved.pid,
-            windowId: resolved.windowId,
-            appName: resolved.appName || app || run.activeTarget?.appName || '',
-          };
           resolvedBounds = resolved.bounds;
-          if (resolved.bounds) {
-            run.lastBounds = resolved.bounds;
-          } else if (changed) {
-            run.lastBounds = null;
-          }
-          if (changed || boundsResized) {
-            run.lastScreenshotSize = null;
-          }
-          if (changed) {
-            if (typeof discovery?.invalidateWindows === 'function') discovery.invalidateWindows();
-            else discovery?.invalidate?.();
-          }
+          applyTargetToRun(
+            run,
+            {
+              pid: resolved.pid,
+              windowId: resolved.windowId,
+              appName: resolved.appName || app || run.activeTarget?.appName || '',
+            },
+            resolved.bounds,
+            { invalidateOnChange: true },
+          );
         }
       }
       if (incomingScreenshotSize) {
@@ -1649,6 +1194,7 @@ export function createPipManager({
         Array.isArray(cursorSteps) &&
         cursorSteps.length > 0 &&
         cursorSteps.some((st) => st && (st.x === null || st.x === undefined || st.y === null || st.y === undefined));
+      const hasSequence = hasMultiStepSequence || hasLookupStepSequence;
 
       if (cursor && !hasMultiStepSequence) {
         const normalized = await cursorEngine.resolveAndNormalizeCursor(run, cursor, {
@@ -1687,13 +1233,13 @@ export function createPipManager({
       scheduleRunExpiry(run);
 
       const s = settingsStore.get();
+      const virtualCursorEnabled = s.pipVirtualCursor !== false;
 
       // Keep active conversation fresh before gating cursor/SSE/display so fast tab switches stay isolated.
-      if (typeof getActiveConversationId === 'function' && Date.now() - lastConversationSyncAt > CONV_SYNC_FRESHNESS_MS) {
-        await resolveLiveConversationId();
-      }
+      await targetResolver.refreshConversationIfStale();
 
-      const convMatched = isRunMatchesConversation(run, activeConversationId);
+      const activeConv = targetResolver.getActiveConversation();
+      const convMatched = isRunMatchesConversation(run, activeConv);
 
       // P1-3: Even when autoPip is disabled or floating PiP was dismissed, Aux Pane & /viewer still need
       // live `agentTarget` (via conversation-scoped SSE `pip`) and animated virtual cursor waypoints.
@@ -1701,11 +1247,11 @@ export function createPipManager({
       // Double-Esc works reliably even when autoPip === false or the action runs inside a Virtual Display.
       if (!s.autoPip || run.dismissed) {
         if (platform === 'darwin' && s.doubleEscPause !== false) {
-          ensureCoopMonitorHelper();
+          helperController.ensureCoopMonitorHelper();
         }
         if (convMatched) {
           emitLiveEvent('pip', getStatus());
-          if ((hasMultiStepSequence || hasLookupStepSequence) && s.pipVirtualCursor !== false) {
+          if (hasSequence && virtualCursorEnabled) {
             cursorEngine.startCursorSequence(run, cursorSteps);
           }
         }
@@ -1717,9 +1263,9 @@ export function createPipManager({
       }
 
       // Conversation isolation: if the user switched to another conversation, track in background without popping!
-      if (!isRunEligibleForConversation(run, activeConversationId)) {
+      if (!isRunEligibleForConversation(run, activeConv)) {
         if (platform === 'darwin' && s.doubleEscPause !== false) {
-          ensureCoopMonitorHelper();
+          helperController.ensureCoopMonitorHelper();
         }
         return {
           autoPopped: false,
@@ -1732,7 +1278,7 @@ export function createPipManager({
 
       // If another run inside the SAME conversation currently has higher priority (e.g. actively in-flight),
       // keep that run displayed instead of ping-ponging back to a just-finished sibling run.
-      const best = selectBestRun(activeConversationId);
+      const best = selectBestRun(activeConv);
       if (best && best.runKey !== run.runKey) {
         await reconcileDisplay();
         return {
@@ -1745,56 +1291,27 @@ export function createPipManager({
       }
 
       const effectiveBounds = resolvedBounds || run.lastBounds || null;
-      const effectiveDims = computePipDimensions(s.pipSize, effectiveBounds);
-      const effectiveUrl = buildPipUrl(run.activeTarget, { includeTarget: false });
-      const isAutoFps = s.defaultFps === 'auto' || Number(s.defaultFps) === 0;
-      const effectiveFps = isAutoFps ? 60 : Number(s.defaultFps) || 30;
-      const effectiveSrcW =
-        effectiveBounds && Number(effectiveBounds.width) > 40 && Number(effectiveBounds.height) > 40
-          ? Math.round(effectiveBounds.width)
-          : 0;
-      const effectiveSrcH =
-        effectiveBounds && Number(effectiveBounds.width) > 40 && Number(effectiveBounds.height) > 40
-          ? Math.round(effectiveBounds.height)
-          : 0;
-      const matchesDisplayedCore = () =>
-        visible &&
-        displayedRunKey === run.runKey &&
-        platform === 'darwin' &&
-        Boolean(proc && !proc.killed && proc.exitCode === null) &&
-        Boolean(lastShownSnapshot) &&
-        lastShownSnapshot.runKey === run.runKey &&
-        lastShownSnapshot.pid === (run.activeTarget?.pid || null) &&
-        lastShownSnapshot.windowId === (run.activeTarget?.windowId || 0) &&
-        lastShownSnapshot.url === effectiveUrl &&
-        lastShownSnapshot.fps === effectiveFps &&
-        lastShownSnapshot.autoFps === isAutoFps &&
-        lastShownSnapshot.onlyWhenHostActive === (s.pipOnlyWhenHostActive !== false) &&
-        lastShownSnapshot.virtualCursor === (s.pipVirtualCursor !== false) &&
-        lastShownSnapshot.pinned === pinned &&
-        lastShownSnapshot.corner === s.pipCorner &&
-        lastShownSnapshot.sizePreset === s.pipSize &&
-        lastShownSnapshot.width === effectiveDims.width &&
-        lastShownSnapshot.height === effectiveDims.height &&
-        lastShownSnapshot.sourceWidth === effectiveSrcW &&
-        lastShownSnapshot.sourceHeight === effectiveSrcH;
+      const expectedSnapshot = buildPanelDisplaySpec(run, s, effectiveBounds);
+      const matchesDisplayed = () =>
+        displayedRunKey === run.runKey && helperController.matchesDisplayedCore(expectedSnapshot);
 
       let prefetchedAnchorRect = undefined;
-      if (matchesDisplayedCore()) {
+      if (matchesDisplayed()) {
         const preAnchorEpoch = displayEpoch;
-        prefetchedAnchorRect = await resolveAnchorBounds();
+        prefetchedAnchorRect = await targetResolver.resolveAnchorBounds();
         if (destroyed) return { autoPopped: false };
+        const latestConv = targetResolver.getActiveConversation();
         if (
           runs.get(run.runKey) !== run ||
           run.dismissed ||
-          !isRunEligibleForConversation(run, activeConversationId) ||
-          (displayEpoch !== preAnchorEpoch && !visible)
+          !isRunEligibleForConversation(run, latestConv) ||
+          (displayEpoch !== preAnchorEpoch && !helperController.isVisible())
         ) {
           return {
             autoPopped: false,
             reason: run.dismissed
               ? 'dismissed_for_run'
-              : !isRunEligibleForConversation(run, activeConversationId)
+              : !isRunEligibleForConversation(run, latestConv)
                 ? 'background_conversation'
                 : 'superseded',
             runKey: run.runKey,
@@ -1803,20 +1320,17 @@ export function createPipManager({
           };
         }
         const alreadyShowingUnchanged =
-          matchesDisplayedCore() && anchorRectsEqual(lastShownSnapshot.anchorRect, prefetchedAnchorRect);
+          matchesDisplayed() &&
+          anchorRectsEqual(helperController.getLastShownSnapshot()?.anchorRect, prefetchedAnchorRect);
         if (alreadyShowingUnchanged) {
-          if ((hasMultiStepSequence || hasLookupStepSequence) && s.pipVirtualCursor !== false) {
-            cursorEngine.startCursorSequence(run, cursorSteps);
-          } else if (cursor && run.lastCursor) {
-            cursorEngine.pushCursorToHelper(run);
-          }
+          syncRunCursorDisplay(run, { cursor, cursorSteps, hasSequence, virtualCursorEnabled });
           emitLiveEvent('pip', getStatus());
           return {
             autoPopped: true,
             shown: true,
             deduped: true,
             mode: 'native-nspanel',
-            dims: effectiveDims,
+            dims: expectedSnapshot.dims,
             anchorRect: prefetchedAnchorRect,
             runKey: run.runKey,
             conversationId: run.conversationId,
@@ -1830,11 +1344,7 @@ export function createPipManager({
         resolvedBounds,
         resolvedAnchorRect: prefetchedAnchorRect,
       });
-      if ((hasMultiStepSequence || hasLookupStepSequence) && s.pipVirtualCursor !== false) {
-        cursorEngine.startCursorSequence(run, cursorSteps);
-      } else if (cursor && run.lastCursor) {
-        cursorEngine.pushCursorToHelper(run);
-      }
+      syncRunCursorDisplay(run, { cursor, cursorSteps, hasSequence, virtualCursorEnabled });
       return {
         autoPopped: Boolean(res.shown),
         conversationId: run.conversationId,
@@ -1848,12 +1358,20 @@ export function createPipManager({
     return runs.size > 0;
   }
 
+  function hasActiveAgentRun() {
+    for (const r of runs.values()) {
+      if (!r.actionEnded && !r.manual && r.source !== 'coop') return true;
+    }
+    return false;
+  }
+
   function getStatus({ conversationId = null } = {}) {
     const s = settingsStore.get();
+    const activeConv = targetResolver.getActiveConversation();
     const queryConv =
       conversationId !== null && conversationId !== undefined && String(conversationId).trim() !== ''
         ? String(conversationId).trim()
-        : activeConversationId;
+        : activeConv;
 
     const scopedRun =
       (conversationId
@@ -1880,11 +1398,11 @@ export function createPipManager({
       corner: s.pipCorner,
       size: s.pipSize,
       autoHideSec: s.pipAutoHideSec,
-      visible,
-      expanded,
-      pinned,
+      visible: helperController.isVisible(),
+      expanded: helperController.isExpanded(),
+      pinned: helperController.isPinned(),
       virtualCursorEnabled: s.pipVirtualCursor !== false,
-      activeConversationId,
+      activeConversationId: activeConv,
       displayedRunKey,
       activeTarget: scopedRun?.activeTarget || null,
       activeTargetBounds: scopedRun?.lastBounds
@@ -1900,68 +1418,18 @@ export function createPipManager({
       lastDirectActivityAt,
       recentActivityCount: activityStore.getCount(),
       activeRuns,
-      streamMode,
+      streamMode: helperController.getStreamMode(),
       nativeScreenCaptureAccess: binaryController.getNativeScreenCaptureAccess(),
-      globalMonitorAvailable,
-      helperReady: Boolean(binaryController.getHelperBin() && proc && !proc.killed),
+      globalMonitorAvailable: helperController.getGlobalMonitorAvailable(),
+      helperReady: Boolean(binaryController.getHelperBin() && helperController.isProcAlive()),
       error: binaryController.getCompileError() || null,
     };
-  }
-
-  function grabNativeFrame({ windowId = null, maxDimension = 960, quality = 72, timeoutMs = 450 } = {}) {
-    if (
-      destroyed ||
-      platform !== 'darwin' ||
-      !proc ||
-      proc.killed ||
-      proc.exitCode !== null ||
-      streamMode !== 'scstream'
-    ) {
-      return Promise.resolve(null);
-    }
-    const targetWid = Number(windowId);
-    if (!Number.isInteger(targetWid) || targetWid <= 0) {
-      return Promise.resolve(null);
-    }
-    const displayedWid =
-      runs.get(displayedRunKey)?.activeTarget?.windowId ||
-      lastShownSnapshot?.windowId ||
-      recordingController.getRecordingTarget().windowId ||
-      0;
-    if (!displayedWid || displayedWid !== targetWid) {
-      return Promise.resolve(null);
-    }
-    if (pendingFrameGrabs.size >= 4) {
-      return Promise.resolve(null);
-    }
-    const reqId = `fg_${++frameGrabSeq}`;
-    const safeTimeout = Math.max(100, Math.min(2_000, Math.round(Number(timeoutMs) || 450)));
-    return new Promise((resolvePromise) => {
-      const timer = setTimeout(() => {
-        pendingFrameGrabs.delete(reqId);
-        resolvePromise(null);
-      }, safeTimeout);
-      timer.unref?.();
-      pendingFrameGrabs.set(reqId, { resolve: resolvePromise, timer });
-      const sent = sendHelper({
-        cmd: 'grabFrame',
-        reqId,
-        windowId: targetWid,
-        maxDimension: Math.max(160, Math.min(2560, Math.round(Number(maxDimension) || 960))),
-        quality: Math.max(30, Math.min(95, Math.round(Number(quality) || 72))),
-      });
-      if (!sent) {
-        pendingFrameGrabs.delete(reqId);
-        clearTimeout(timer);
-        resolvePromise(null);
-      }
-    });
   }
 
   function destroy() {
     destroyed = true;
     activityStore.destroy();
-    failAllFrameGrabs();
+    helperController.failAllFrameGrabs();
     const wasRecording = recordingController.destroy();
     for (const run of runs.values()) {
       clearRunTimer(run);
@@ -1969,210 +1437,18 @@ export function createPipManager({
     }
     runs.clear();
     displayedRunKey = '';
-    lastShownSnapshot = null;
-    visible = false;
-    expanded = false;
-    pinned = false;
-    globalMonitorAvailable = null;
-
-    if (!proc) return Promise.resolve();
-
-    const child = proc;
-    const isAlive = !child.killed && child.exitCode === null;
-    if (wasRecording && isAlive) {
-      sendHelper({ cmd: 'stopRecording' });
-      sendHelper({ cmd: 'quit' });
-      proc = null;
-      return new Promise((resolvePromise) => {
-        let settled = false;
-        const done = () => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          child.off?.('exit', done);
-          child.off?.('error', done);
-          resolvePromise();
-        };
-        const timer = setTimeout(() => {
-          terminateChildProcess(child);
-          done();
-        }, safeDestroyGraceMs);
-        child.once('exit', done);
-        child.once('error', done);
-      });
-    }
-
-    sendHelper({ cmd: 'quit' });
-    proc = null;
-    terminateChildProcess(child);
-    return Promise.resolve();
+    return helperController.destroyHelperProcess({ wasRecording });
   }
 
   function syncConfig() {
-    if (destroyed || !proc || proc.killed) return false;
+    if (destroyed || !helperController.isProcAlive()) return false;
     const s = settingsStore.get();
     if (s.pipVirtualCursor === false) {
       for (const run of runs.values()) {
         cursorEngine.cancelCursorSequence(run);
       }
     }
-    if (lastShownSnapshot) {
-      lastShownSnapshot.onlyWhenHostActive = s.pipOnlyWhenHostActive !== false;
-      lastShownSnapshot.virtualCursor = s.pipVirtualCursor !== false;
-    }
-    sendHelper({
-      cmd: 'config',
-      onlyWhenHostActive: s.pipOnlyWhenHostActive !== false,
-      virtualCursor: s.pipVirtualCursor !== false,
-      hostBundleId: 'com.google.antigravity',
-    });
-    syncCoopConfig({
-      doubleEscPause: s.doubleEscPause !== false,
-      humanOverrideOnMouseMove: s.humanOverrideOnMouseMove === true,
-    });
-    return true;
-  }
-
-  function hasActiveAgentRun() {
-    for (const r of runs.values()) {
-      if (!r.actionEnded && !r.manual && r.source !== 'coop') return true;
-    }
-    return false;
-  }
-
-  function ensureCoopMonitorHelper() {
-    if (destroyed || platform !== 'darwin') return false;
-    const s = settingsStore.get();
-    const wantDoubleEsc = s.doubleEscPause !== false;
-    const wantMouseOverride = s.humanOverrideOnMouseMove === true;
-    coopConfigState.doubleEscPause = wantDoubleEsc;
-    coopConfigState.humanOverrideOnMouseMove = wantMouseOverride;
-    if (!wantDoubleEsc && !(wantMouseOverride && coopConfigState.mainDisplayActionActive)) {
-      return false;
-    }
-    if (proc && !proc.killed && proc.exitCode === null) {
-      return true;
-    }
-    const prewarm = binaryController.getPrewarmPromise();
-    if (!binaryController.getHelperBin() && prewarm) {
-      void prewarm.then(() => {
-        if (destroyed || (proc && !proc.killed && proc.exitCode === null)) return;
-        const latest = settingsStore.get();
-        const latestDoubleEsc = latest.doubleEscPause !== false;
-        const latestMouse = latest.humanOverrideOnMouseMove === true;
-        if (!latestDoubleEsc && !(latestMouse && coopConfigState.mainDisplayActionActive)) {
-          return;
-        }
-        if (ensureHelperProcess()) {
-          sendHelper({
-            cmd: 'coopConfig',
-            doubleEscPause: coopConfigState.doubleEscPause,
-            humanOverrideOnMouseMove: coopConfigState.humanOverrideOnMouseMove,
-            mainDisplayActionActive: coopConfigState.mainDisplayActionActive,
-          });
-        }
-      });
-      return false;
-    }
-    if (!ensureHelperProcess()) return false;
-    sendHelper({
-      cmd: 'coopConfig',
-      doubleEscPause: coopConfigState.doubleEscPause,
-      humanOverrideOnMouseMove: coopConfigState.humanOverrideOnMouseMove,
-      mainDisplayActionActive: coopConfigState.mainDisplayActionActive,
-    });
-    return true;
-  }
-
-  function syncCoopConfig({ doubleEscPause, humanOverrideOnMouseMove, mainDisplayActionActive } = {}) {
-    if (typeof doubleEscPause === 'boolean') {
-      coopConfigState.doubleEscPause = doubleEscPause;
-    }
-    if (typeof humanOverrideOnMouseMove === 'boolean') {
-      coopConfigState.humanOverrideOnMouseMove = humanOverrideOnMouseMove;
-    }
-    if (typeof mainDisplayActionActive === 'boolean') {
-      coopConfigState.mainDisplayActionActive = mainDisplayActionActive;
-    }
-    if (destroyed || platform !== 'darwin') {
-      return false;
-    }
-    if (!proc || proc.killed || proc.exitCode !== null) {
-      const shouldSpawnForMainDisplay =
-        mainDisplayActionActive === true &&
-        (coopConfigState.doubleEscPause || coopConfigState.humanOverrideOnMouseMove);
-      const shouldSpawnForActiveDoubleEsc =
-        coopConfigState.doubleEscPause === true && hasActiveAgentRun();
-      if (shouldSpawnForMainDisplay || shouldSpawnForActiveDoubleEsc) {
-        if (!ensureHelperProcess()) return false;
-      } else {
-        return false;
-      }
-    }
-    return sendHelper({
-      cmd: 'coopConfig',
-      doubleEscPause: coopConfigState.doubleEscPause,
-      humanOverrideOnMouseMove: coopConfigState.humanOverrideOnMouseMove,
-      mainDisplayActionActive: coopConfigState.mainDisplayActionActive,
-    });
-  }
-
-  function showAnnotations({ annotations = [], displayId = null, durationMs = 8_000 } = {}) {
-    if (destroyed) {
-      return { ok: false, mode: 'ui-fallback', reason: 'destroyed', count: 0 };
-    }
-    const list = Array.isArray(annotations) ? annotations.slice(0, 12) : [];
-    const safeDuration = Math.max(1_000, Math.min(60_000, Math.round(Number(durationMs) || 8_000)));
-    if (platform !== 'darwin') {
-      return { ok: true, mode: 'ui-fallback', count: list.length, durationMs: safeDuration };
-    }
-    if (!ensureHelperProcess()) {
-      return {
-        ok: true,
-        mode: 'ui-fallback',
-        count: list.length,
-        durationMs: safeDuration,
-        reason: binaryController.getCompileError() || 'helper_unavailable',
-      };
-    }
-    const cmdPayload = {
-      cmd: 'annotate',
-      annotations: list.map((item) => {
-        const clean = {
-          type: item.type,
-          x: item.x,
-          y: item.y,
-        };
-        if (item.width !== undefined) clean.width = item.width;
-        if (item.height !== undefined) clean.height = item.height;
-        if (item.toX !== undefined) clean.toX = item.toX;
-        if (item.toY !== undefined) clean.toY = item.toY;
-        if (item.label !== undefined) clean.label = item.label;
-        if (item.color !== undefined) clean.color = item.color;
-        if (item.step !== undefined) clean.step = item.step;
-        return clean;
-      }),
-      durationMs: safeDuration,
-    };
-    const numDisp = Number(displayId);
-    if (Number.isInteger(numDisp) && numDisp > 0) {
-      cmdPayload.displayId = numDisp;
-    }
-    const sent = sendHelper(cmdPayload);
-    return {
-      ok: true,
-      mode: sent ? 'overlay' : 'ui-fallback',
-      count: list.length,
-      durationMs: safeDuration,
-    };
-  }
-
-  function clearAnnotations() {
-    if (destroyed) return { ok: false, cleared: false };
-    if (platform === 'darwin' && proc && !proc.killed && proc.exitCode === null) {
-      sendHelper({ cmd: 'clearAnnotations' });
-    }
-    return { ok: true, cleared: true };
+    return helperController.syncHelperConfig(s);
   }
 
   function refreshTargetStream({ pid = null, windowId = null, bounds = null } = {}) {
@@ -2203,7 +1479,7 @@ export function createPipManager({
       }
     }
 
-    if (!proc || proc.killed || proc.exitCode !== null || (!visible && !recordingController.isRecordingBusy())) {
+    if (!helperController.isProcRunning() || (!helperController.isVisible() && !recordingController.isRecordingBusy())) {
       return { refreshed: false, reason: 'helper_idle' };
     }
 
@@ -2219,7 +1495,7 @@ export function createPipManager({
     }
 
     const targetWid = hasWid ? numWid : activeWid;
-    const ok = sendHelper({
+    const ok = helperController.sendHelper({
       cmd: 'refreshStream',
       windowId: targetWid || 0,
       forceRebuild: true,
@@ -2227,36 +1503,17 @@ export function createPipManager({
     return { refreshed: ok, windowId: targetWid || 0 };
   }
 
-  function requestNativeScreenCaptureAccess() {
-    if (destroyed || platform !== 'darwin') {
-      return { requested: false, nativeScreenCaptureAccess: binaryController.getNativeScreenCaptureAccess() };
-    }
-    if (!ensureHelperProcess()) {
-      return { requested: false, nativeScreenCaptureAccess: binaryController.getNativeScreenCaptureAccess() };
-    }
-    sendHelper({ cmd: 'requestScreenCapture' });
-    return { requested: true, nativeScreenCaptureAccess: binaryController.getNativeScreenCaptureAccess() };
-  }
-
-  async function requestNativeScreenCaptureAccessAsync() {
-    if (destroyed || platform !== 'darwin') {
-      return { requested: false, nativeScreenCaptureAccess: binaryController.getNativeScreenCaptureAccess() };
-    }
-    await binaryController.prewarmBinaryAsync();
-    return requestNativeScreenCaptureAccess();
-  }
-
   return {
     show,
     hide,
-    setExpanded,
-    setPinned,
+    setExpanded: helperController.setExpanded,
+    setPinned: helperController.setPinned,
     reportActivity,
     recordGuardrailAudit: activityStore.recordGuardrailAudit,
     getActivityLog: activityStore.getActivityLog,
     clearActivityLog: activityStore.clearActivityLog,
     getThumbnail: activityStore.getThumbnail,
-    grabNativeFrame,
+    grabNativeFrame: helperController.grabNativeFrame,
     startRecording: recordingController.startRecording,
     stopRecording: recordingController.stopRecording,
     getRecordingStatus: recordingController.getRecordingStatus,
@@ -2265,15 +1522,15 @@ export function createPipManager({
     hasActiveRuns,
     hasActiveAgentRun,
     syncConfig,
-    syncCoopConfig,
-    showAnnotations,
-    clearAnnotations,
+    syncCoopConfig: helperController.syncCoopConfig,
+    showAnnotations: helperController.showAnnotations,
+    clearAnnotations: helperController.clearAnnotations,
     refreshTargetStream,
     prewarmBinaryAsync: binaryController.prewarmBinaryAsync,
     probeNativeScreenCaptureAccess: binaryController.probeNativeScreenCaptureAccess,
     probeNativeScreenCaptureAccessAsync: binaryController.probeNativeScreenCaptureAccessAsync,
-    requestNativeScreenCaptureAccess,
-    requestNativeScreenCaptureAccessAsync,
+    requestNativeScreenCaptureAccess: helperController.requestNativeScreenCaptureAccess,
+    requestNativeScreenCaptureAccessAsync: helperController.requestNativeScreenCaptureAccessAsync,
     getStatus,
     destroy,
   };

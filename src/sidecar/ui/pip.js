@@ -5,6 +5,8 @@
   const SHARED = window.AgyCuShared || window.AGY_CU_SHARED;
   const COOP_CLIENT = window.AgyCuCoopClient;
   const PIP_NATIVE = window.AgyCuPipNative;
+  const PIP_COOP = window.AgyCuPipCoop;
+  const PIP_STREAM = window.AgyCuPipStream;
   const I18N = window.AgyCuI18n;
   const t = (key, vars) => (I18N ? I18N.t(key, vars) : key);
   const tf = (key, fallback, vars) => {
@@ -197,26 +199,15 @@
     handbackLabel: document.getElementById('pip-handback-label'),
   };
 
-  let frameAbort = null;
-  let frameTimer = null;
   let rafId = 0;
   let recTickTimer = null;
-  let guardrailTickTimer = null;
-  let takeoverClickTimer = null;
-  let takeoverWheelTimer = null;
-  let pendingTakeoverWheel = null;
-  let pollIntervalTimer = null;
-  let sseSource = null;
-  let sseReconnectTimer = null;
-  let sseConnected = false;
-  let sseRetryMs = 1500;
-  let pollTickCount = 0;
   let unloaded = false;
   let lastSurfacedRecError = '';
   let actionPeekTimer = null;
   let lastPeekActionLabel = '';
   let panelHidden = false;
-  let takeoverDragTracker = null;
+  let pipCoop = null;
+  let pipStream = null;
 
   const nativeBridge = PIP_NATIVE.createPipNativeBridge({
     state,
@@ -230,7 +221,7 @@
     callbacks: {
       clampPan,
       scheduleRender,
-      sendTakeoverInput,
+      sendTakeoverInput: (payload, ripplePt) => pipCoop.sendTakeoverInput(payload, ripplePt),
       selectTargetWindow,
       moveSelectedWindow,
       applyGhostMode,
@@ -260,6 +251,62 @@
     openWindowSwitcherMenu,
     openContextMenu,
   } = nativeBridge;
+
+  pipCoop = PIP_COOP.createPipCoopController({
+    state,
+    el,
+    apiFetch,
+    shared: SHARED,
+    coopClient: COOP_CLIENT,
+    icons: ICONS,
+    tf,
+    isPanelHidden: () => panelHidden,
+    isUnloaded: () => unloaded,
+    postNative,
+    syncNativeKeyInput,
+    scheduleHitRegionsSync,
+    showMiniToast,
+    syncOverlayLayoutClasses,
+    syncExpandedUi,
+    syncFocusUi,
+    updateLabel,
+    updateHintText,
+    refreshControlTips,
+    resetZoom,
+    scheduleNextFrame: (delayMs) => pipStream?.scheduleNextFrame(delayMs),
+    onEscape: () => (state.expanded ? toggleExpand() : closePip()),
+  });
+
+  pipStream = PIP_STREAM.createPipStreamController({
+    state,
+    el,
+    token: TOKEN,
+    apiFetch,
+    i18n: I18N,
+    shared: SHARED,
+    coopClient: COOP_CLIENT,
+    hudMeter,
+    t,
+    isPanelHidden: () => panelHidden,
+    isUnloaded: () => unloaded,
+    postNative,
+    scheduleHitRegionsSync,
+    setDot,
+    hideAgentCursor,
+    applyAgentCursorEvent,
+    applyRecordingState,
+    applyCoopState: (raw, opts) => pipCoop.applyCoopState(raw, opts),
+    applyGuardrailEvent: (raw) => pipCoop.applyGuardrailEvent(raw),
+    setTakeoverMode: (next, opts) => pipCoop.setTakeoverMode(next, opts),
+    syncUnlockGpuButton,
+    syncPinnedUi,
+    syncFocusUi,
+    syncTakeoverUi: () => pipCoop.syncTakeoverUi(),
+    syncTopStatusUi,
+    updateLabel,
+    updateMetaHud,
+    scheduleRender,
+  });
 
   async function postApi(url, payload = {}, { requireOk = false } = {}) {
     try {
@@ -429,14 +476,6 @@
     virtualCursor?.apply(payload);
   }
 
-  function clearTakeoverTimers() {
-    clearTimeout(takeoverClickTimer);
-    takeoverClickTimer = null;
-    clearTimeout(takeoverWheelTimer);
-    takeoverWheelTimer = null;
-    pendingTakeoverWheel = null;
-  }
-
   function syncOverlayLayoutClasses() {
     if (!el.shell) return;
     const hasBottomBars = Boolean(
@@ -459,16 +498,16 @@
     }
     if (!state.expanded) {
       if (state.takeover) {
-        setTakeoverMode(false, { silent: true });
+        pipCoop.setTakeoverMode(false, { silent: true });
       }
       if (isLocalInputFocused()) {
         document.activeElement?.blur?.();
       }
       disableNativeKeyInput();
     }
-    syncAgentPauseUi();
-    syncTakeoverUi();
-    syncHandbackUi();
+    pipCoop.syncAgentPauseUi();
+    pipCoop.syncTakeoverUi();
+    pipCoop.syncHandbackUi();
     syncOverlayLayoutClasses();
     updateHintText();
     syncZoomBadge();
@@ -541,12 +580,11 @@
     if (!state.paused) {
       setDot(state.nativeStream || state.selected ? 'live' : '');
       if (!state.nativeStream && !panelHidden) {
-        scheduleNextFrame(10);
+        pipStream.scheduleNextFrame(10);
       }
     } else {
       setDot('paused');
-      clearTimeout(frameTimer);
-      if (frameAbort) frameAbort.abort();
+      pipStream.cancelPendingFrame();
     }
   }
 
@@ -682,8 +720,7 @@
     el.shell?.classList.toggle('native-stream', next);
     syncUnlockGpuButton();
     if (next) {
-      clearTimeout(frameTimer);
-      if (frameAbort) frameAbort.abort();
+      pipStream.cancelPendingFrame();
       if (el.empty) {
         el.empty.classList.remove('is-error');
         el.empty.classList.add('hidden');
@@ -692,7 +729,7 @@
       updateMetaHud({ force: true });
     } else if (changed && !panelHidden && !state.paused) {
       state.lastEtag = '';
-      scheduleNextFrame(10);
+      pipStream.scheduleNextFrame(10);
     }
   }
 
@@ -767,424 +804,6 @@
     }
   }
 
-  function updateGuardrailCountdown() {
-    const gr = state.coop.pendingGuardrail;
-    if (!gr || !el.grTimer) return;
-    const sec = COOP_CLIENT.computeGuardrailRemainingSec(gr, Date.now());
-    el.grTimer.textContent = tf('coop.guardrail.countdown', '{sec}s', { sec });
-  }
-
-  function syncGuardrailUi() {
-    const gr = state.coop.pendingGuardrail;
-    const active = Boolean(gr && gr.id);
-    if (el.grIcon && ICONS?.shield && !el.grIcon.innerHTML) {
-      el.grIcon.innerHTML = ICONS.shield;
-    }
-    if (el.guardrailCapsule) {
-      el.guardrailCapsule.classList.toggle('hidden', !active);
-    }
-    if (active) {
-      if (el.grSummary) el.grSummary.textContent = COOP_CLIENT.formatGuardrailSummary(gr);
-      updateGuardrailCountdown();
-      if (!guardrailTickTimer && !unloaded) {
-        guardrailTickTimer = setInterval(updateGuardrailCountdown, 500);
-      }
-    } else if (guardrailTickTimer) {
-      clearInterval(guardrailTickTimer);
-      guardrailTickTimer = null;
-    }
-    const busy = Boolean(state.guardrailBusy);
-    for (const btn of [el.btnGrOnce, el.btnGrSession, el.btnGrDeny]) {
-      if (!btn) continue;
-      btn.disabled = !active || busy;
-      btn.classList.toggle('is-busy', busy);
-    }
-    syncOverlayLayoutClasses();
-    scheduleHitRegionsSync();
-  }
-
-  function syncAgentPauseUi() {
-    const paused = Boolean(state.coop.paused);
-    const busy = Boolean(state.coopBusy);
-    if (el.btnAgentPause) {
-      el.btnAgentPause.classList.toggle('is-agent-paused', paused);
-      el.btnAgentPause.classList.toggle('is-busy', busy);
-      el.btnAgentPause.disabled = busy;
-      el.btnAgentPause.setAttribute?.('aria-pressed', paused ? 'true' : 'false');
-      el.btnAgentPause.setAttribute?.('aria-disabled', busy ? 'true' : 'false');
-    }
-    if (el.agentPauseGlyph) {
-      const svg = paused ? ICONS?.agentResume || ICONS?.play || '' : ICONS?.agentPause || ICONS?.pause || '';
-      if (el.agentPauseGlyph.innerHTML !== svg) el.agentPauseGlyph.innerHTML = svg;
-    }
-    if (el.pausedBar) {
-      el.pausedBar.classList.toggle('hidden', !paused);
-    }
-    if (el.pausedNote) {
-      el.pausedNote.classList.toggle('hidden', !state.expanded);
-    }
-    if (el.pausedReason) {
-      el.pausedReason.textContent = COOP_CLIENT.formatPauseReason(state.coop.reason, tf);
-    }
-    for (const btn of [el.btnPausedResume, el.btnPausedAbort]) {
-      if (!btn) continue;
-      btn.disabled = !paused || busy;
-      btn.classList.toggle('is-busy', busy);
-    }
-    syncOverlayLayoutClasses();
-    refreshControlTips();
-    scheduleHitRegionsSync();
-  }
-
-  function getEffectiveTakeoverCount() {
-    return Math.max(Number(state.coop.takeoverSummary?.count || 0), Number(state.localTakeoverCount || 0));
-  }
-
-  function syncGuidedStepUi() {
-    const gs = state.coop.guidedStep;
-    const active = Boolean(gs && gs.id);
-    if (el.guidedIcon && ICONS?.stepNext && !el.guidedIcon.innerHTML) {
-      el.guidedIcon.innerHTML = ICONS.stepNext;
-    }
-    if (el.guidedCapsule) {
-      el.guidedCapsule.classList.toggle('hidden', !active);
-    }
-    if (active) {
-      const stepNum = Number(gs.step || 0);
-      const totalNum = Number(gs.totalSteps || 0);
-      if (el.guidedStepBadge) {
-        el.guidedStepBadge.textContent =
-          stepNum > 0 && totalNum > 0
-            ? tf('coop.step.badge', 'Step {step}/{total}', { step: stepNum, total: totalNum })
-            : tf('coop.step.badge_single', 'Guided Step');
-      }
-      if (el.guidedText) {
-        el.guidedText.textContent = String(gs.instruction || '').trim();
-      }
-    }
-    const busy = Boolean(state.guidedStepBusy);
-    for (const btn of [el.btnGuidedNext, el.btnGuidedSkip, el.btnGuidedCancel]) {
-      if (!btn) continue;
-      btn.disabled = !active || busy;
-      btn.classList.toggle('is-busy', busy);
-    }
-    syncOverlayLayoutClasses();
-    scheduleHitRegionsSync();
-  }
-
-  function syncWatchdogUi() {
-    const wd = state.coop.watchdogAlert;
-    const active = Boolean(wd && wd.id);
-    if (el.wdIcon && ICONS?.watchdog && !el.wdIcon.innerHTML) {
-      el.wdIcon.innerHTML = ICONS.watchdog;
-    }
-    if (el.watchdogCapsule) {
-      el.watchdogCapsule.classList.toggle('hidden', !active);
-    }
-    if (active && el.wdSummary) {
-      const summary = String(wd.summary || wd.title || '').trim();
-      const badge =
-        wd.kind === 'dialog'
-          ? tf('coop.watchdog.badge_dialog', 'Dialog Alert')
-          : tf('coop.watchdog.badge_stall', 'Stall Alert');
-      el.wdSummary.textContent = summary || badge;
-    }
-    const busy = Boolean(state.watchdogBusy || state.coopBusy);
-    for (const btn of [el.btnWdTakeover, el.btnWdPause, el.btnWdDismiss]) {
-      if (!btn) continue;
-      btn.disabled = !active || busy;
-      btn.classList.toggle('is-busy', busy);
-    }
-    syncOverlayLayoutClasses();
-    scheduleHitRegionsSync();
-  }
-
-  function syncHandbackUi() {
-    const count = getEffectiveTakeoverCount();
-    const show = Boolean((state.takeover && state.expanded) || count > 0);
-    if (el.handbackBar) {
-      el.handbackBar.classList.toggle('hidden', !show);
-    }
-    if (el.handbackNote) {
-      el.handbackNote.classList.toggle('hidden', !state.expanded);
-    }
-    if (el.handbackIcon && ICONS?.handback && !el.handbackIcon.innerHTML) {
-      el.handbackIcon.innerHTML = ICONS.handback;
-    }
-    if (el.handbackLabel) {
-      el.handbackLabel.textContent =
-        count > 0
-          ? tf('coop.handback.btn_count', 'Hand Back ({count})', { count })
-          : tf('coop.handback.btn', 'Hand Back to Agent');
-    }
-    const busy = Boolean(state.handbackBusy);
-    if (el.btnHandback) {
-      el.btnHandback.disabled = !show || busy;
-      el.btnHandback.classList.toggle('is-busy', busy);
-    }
-    syncOverlayLayoutClasses();
-    scheduleHitRegionsSync();
-  }
-
-  function syncTakeoverUi() {
-    const hasTarget = Boolean(state.selected?.pid && state.selected?.windowId);
-    if (state.takeover && (!state.expanded || !hasTarget)) {
-      state.takeover = false;
-      takeoverDragTracker?.cancel?.();
-      clearTakeoverTimers();
-    }
-    el.shell?.classList?.toggle('is-takeover', Boolean(state.takeover && state.expanded));
-    if (el.btnTakeover) {
-      el.btnTakeover.classList.toggle('hidden', !state.expanded);
-      el.btnTakeover.classList.toggle('active', Boolean(state.takeover));
-      el.btnTakeover.classList.toggle('is-disabled', !hasTarget);
-      el.btnTakeover.classList.toggle('is-busy', Boolean(state.takeoverBusy));
-      el.btnTakeover.setAttribute?.('aria-pressed', state.takeover ? 'true' : 'false');
-      el.btnTakeover.setAttribute?.('aria-disabled', !hasTarget ? 'true' : 'false');
-    }
-    if (el.takeoverGlyph && ICONS?.takeover && el.takeoverGlyph.innerHTML !== ICONS.takeover) {
-      el.takeoverGlyph.innerHTML = ICONS.takeover;
-    }
-    syncNativeKeyInput();
-    syncHandbackUi();
-    updateHintText();
-    refreshControlTips();
-    scheduleHitRegionsSync();
-  }
-
-  function setTakeoverMode(nextActive, { silent = false } = {}) {
-    const want = Boolean(nextActive);
-    if (want) {
-      if (!state.expanded) return false;
-      if (!state.selected?.pid || !state.selected?.windowId) {
-        if (!silent) {
-          showMiniToast(tf('coop.takeover.toast_no_target', 'No target window selected'), { isError: true });
-        }
-        syncTakeoverUi();
-        return false;
-      }
-    }
-    const changed = state.takeover !== want;
-    state.takeover = want;
-    if (!want) {
-      takeoverDragTracker?.cancel?.();
-      clearTakeoverTimers();
-    }
-    syncTakeoverUi();
-    if (changed && !silent) {
-      showMiniToast(
-        want
-          ? tf('coop.takeover.toast_on', 'Takeover active (Esc to exit)')
-          : tf('coop.takeover.toast_off', 'Exited takeover'),
-      );
-    }
-    return state.takeover;
-  }
-
-  function applyCoopState(raw, { notifyReasonToast = false } = {}) {
-    if (!raw || typeof raw !== 'object') return;
-    const src = raw.coop && typeof raw.coop === 'object' ? raw.coop : raw;
-    const wasPaused = Boolean(state.coop.paused);
-    if (typeof src.paused === 'boolean') {
-      state.coop.paused = src.paused;
-    }
-    if (src.reason !== undefined) {
-      state.coop.reason = String(src.reason || '');
-    }
-    if (src.pausedAt !== undefined) {
-      state.coop.pausedAt = Number(src.pausedAt || 0);
-    }
-    if (src.pendingGuardrail !== undefined) {
-      state.coop.pendingGuardrail = src.pendingGuardrail && src.pendingGuardrail.id ? src.pendingGuardrail : null;
-    }
-    if (src.activeAnnotations !== undefined) {
-      state.coop.activeAnnotations = src.activeAnnotations || null;
-    }
-    if (src.guidedStep !== undefined) {
-      state.coop.guidedStep = src.guidedStep && src.guidedStep.id ? src.guidedStep : null;
-    }
-    if (src.watchdogAlert !== undefined) {
-      state.coop.watchdogAlert = src.watchdogAlert && src.watchdogAlert.id ? src.watchdogAlert : null;
-    }
-    if (src.takeoverSummary !== undefined) {
-      state.coop.takeoverSummary =
-        src.takeoverSummary && Number(src.takeoverSummary.count || 0) > 0 ? src.takeoverSummary : null;
-      if (!state.coop.takeoverSummary) {
-        state.localTakeoverCount = 0;
-      }
-    }
-    syncAgentPauseUi();
-    syncGuardrailUi();
-    syncGuidedStepUi();
-    syncWatchdogUi();
-    syncHandbackUi();
-    if (notifyReasonToast && !wasPaused && state.coop.paused) {
-      const r = String(state.coop.reason || '').toLowerCase();
-      if (r === 'double_esc' || r === 'doubleesc' || r === 'esc') {
-        showMiniToast(tf('coop.toast_paused_double_esc', 'Agent paused via Double-Esc'));
-      } else if (r === 'mouse_override' || r === 'human_mouse_override' || r === 'humanmouseoverride') {
-        showMiniToast(tf('coop.toast_paused_mouse', 'Physical mouse moved — Agent paused'));
-      }
-    }
-  }
-
-  const coopCtrl = COOP_CLIENT?.createCoopClient({
-    apiFetch,
-    state,
-    isReadOnly: () => false,
-    getConversationId: () => state.conversationId,
-    applyCoopState,
-    syncGuidedStep: syncGuidedStepUi,
-    syncWatchdog: syncWatchdogUi,
-    syncHandback: syncHandbackUi,
-    syncGuardrail: syncGuardrailUi,
-    syncAgentPause: syncAgentPauseUi,
-    showToast: showMiniToast,
-    formatMessage: tf,
-    defaultErrorText: 'network_error',
-    onHandbackCleared: () => {
-      if (el.handbackNote) {
-        el.handbackNote.value = '';
-        el.handbackNote.blur?.();
-      }
-      setTakeoverMode(false, { silent: true });
-      syncNativeKeyInput();
-    },
-    onResumeCleared: () => {
-      if (el.pausedNote) el.pausedNote.value = '';
-    },
-  });
-
-  async function triggerWatchdogTakeover() {
-    if (state.watchdogBusy) return;
-    const wd = state.coop.watchdogAlert;
-    const wdId = wd?.id ? String(wd.id) : '';
-    const wdPid = Number(wd?.pid || 0);
-    let wdWid = Number(wd?.windowId || 0);
-    if (wdPid > 0 && wdWid <= 0) {
-      const match = (state.windows || []).find((w) => Number(w.pid) === wdPid && Number(w.windowId) > 0);
-      if (match) wdWid = Number(match.windowId);
-    }
-    if (wdPid > 0 && wdWid > 0) {
-      const changed = !state.selected || state.selected.pid !== wdPid || state.selected.windowId !== wdWid;
-      state.selected = { pid: wdPid, windowId: wdWid };
-      if (wd?.app) state.appName = String(wd.app);
-      if (changed) {
-        state.lastEtag = '';
-        postNative({ action: 'setTarget', windowId: wdWid });
-        syncFocusUi();
-        updateLabel();
-      }
-    } else if (!state.selected && Array.isArray(state.windows) && state.windows[0]?.pid && state.windows[0]?.windowId) {
-      const fallbackWin = state.windows[0];
-      state.selected = { pid: Number(fallbackWin.pid), windowId: Number(fallbackWin.windowId) };
-      state.appName = fallbackWin.appName || fallbackWin.title || state.appName;
-      postNative({ action: 'setTarget', windowId: state.selected.windowId });
-      syncFocusUi();
-      updateLabel();
-    }
-    if (!state.expanded) {
-      state.expanded = true;
-      state.lastEtag = '';
-      resetZoom();
-      postNative({ action: 'setExpanded', expanded: true });
-      syncExpandedUi();
-      scheduleNextFrame(10);
-    }
-    setTakeoverMode(true);
-    await coopCtrl?.commitWatchdogTakeover({ wdId });
-  }
-
-  async function handBackToAgent() {
-    const note = String(el.handbackNote?.value || '').trim();
-    return coopCtrl?.handBackToAgent({ note });
-  }
-
-  function triggerTakeoverRipple(vx, vy, { right = false } = {}) {
-    if (!el.takeoverRipple) return;
-    el.takeoverRipple.classList?.remove('active', 'right');
-    el.takeoverRipple.style?.setProperty?.('--rx', `${vx}px`);
-    el.takeoverRipple.style?.setProperty?.('--ry', `${vy}px`);
-    if (right) el.takeoverRipple.classList?.add('right');
-    void el.takeoverRipple.offsetWidth;
-    el.takeoverRipple.classList?.add('active');
-  }
-
-  function mapPipClientPoint(clientX, clientY) {
-    if (typeof SHARED?.mapClientPointToTarget !== 'function' || !el.viewport) return null;
-    const rect = el.viewport.getBoundingClientRect?.();
-    const selectedWin =
-      (state.windows || []).find(
-        (w) => state.selected && w.pid === state.selected.pid && w.windowId === state.selected.windowId,
-      ) || null;
-    const sourceSize =
-      state.bitmap && state.bitmap.width > 16 && state.bitmap.height > 16
-        ? { width: state.bitmap.width, height: state.bitmap.height }
-        : state.cursorSourceSize?.width > 16 && state.cursorSourceSize?.height > 16
-          ? state.cursorSourceSize
-          : selectedWin?.bounds?.width > 16 && selectedWin?.bounds?.height > 16
-            ? { width: selectedWin.bounds.width, height: selectedWin.bounds.height }
-            : null;
-    const targetBounds =
-      selectedWin?.bounds?.width > 16 && selectedWin?.bounds?.height > 16
-        ? selectedWin.bounds
-        : state.cursorSourceSize?.width > 16 && state.cursorSourceSize?.height > 16
-          ? state.cursorSourceSize
-          : sourceSize;
-    return SHARED.mapClientPointToTarget({
-      clientX,
-      clientY,
-      viewportRect: rect,
-      sourceSize,
-      targetBounds,
-      transform: {
-        zoom: state.expanded ? state.zoom : 1,
-        panX: state.expanded ? state.panX : 0,
-        panY: state.expanded ? state.panY : 0,
-      },
-    });
-  }
-
-  async function sendTakeoverInput(inputPayload, ripplePt = null) {
-    if (!state.selected?.pid || !state.selected?.windowId) {
-      showMiniToast(tf('coop.takeover.toast_no_target', 'No target window selected'), { isError: true });
-      return false;
-    }
-    if (ripplePt) {
-      triggerTakeoverRipple(ripplePt.vx, ripplePt.vy, { right: inputPayload.action === 'right_click' });
-    }
-    state.takeoverBusy = true;
-    syncTakeoverUi();
-    try {
-      const data = await COOP_CLIENT.postTakeoverInput(apiFetch, {
-        pid: state.selected.pid,
-        windowId: state.selected.windowId,
-        inputPayload,
-      });
-      if (data?.coop) {
-        applyCoopState(data.coop);
-      } else if (data?.takeoverSummary) {
-        applyCoopState({ takeoverSummary: data.takeoverSummary });
-      } else {
-        state.localTakeoverCount += 1;
-        syncHandbackUi();
-      }
-      state.lastEtag = '';
-      if (!state.nativeStream && !state.paused && !panelHidden) {
-        scheduleNextFrame(35);
-      }
-      return true;
-    } catch (err) {
-      showMiniToast(tf('coop.takeover.toast_fail', 'Takeover failed: {err}', { err: err?.message || 'network_error' }), {
-        isError: true,
-      });
-      return false;
-    } finally {
-      state.takeoverBusy = false;
-      syncTakeoverUi();
-    }
-  }
-
   function toggleExpand() {
     setHoveredInteractive(null);
     state.expanded = !state.expanded;
@@ -1194,7 +813,7 @@
     scheduleHitRegionsSync({ delayed: true });
     updateMetaHud({ force: true });
     postNative({ action: 'setExpanded', expanded: state.expanded });
-    scheduleNextFrame(10);
+    pipStream.scheduleNextFrame(10);
   }
 
   function togglePin() {
@@ -1241,7 +860,7 @@
           ? tf('pip.ui.toast_moved_main', 'Moved {app} to Main Display', { app })
           : tf('pip.ui.toast_moved_display', 'Moved {app} to Virtual Display', { app }),
       );
-      void pollState();
+      void pipStream.pollState();
     } finally {
       state.focusBusy = false;
       syncFocusUi();
@@ -1284,7 +903,7 @@
       !state.selected || state.selected.pid !== numPid || state.selected.windowId !== numWid;
     if (switchedTarget) {
       hideAgentCursor({ resetSeq: true });
-      setTakeoverMode(false, { silent: true });
+      pipCoop.setTakeoverMode(false, { silent: true });
       state.cursorSourceSize = null;
     }
     state.lastManualSelectAt = Date.now();
@@ -1301,7 +920,7 @@
     syncFocusUi();
     syncTopStatusUi();
     updateLabel();
-    scheduleNextFrame(10);
+    pipStream.scheduleNextFrame(10);
     const result = await postApi('/api/pip/show', {
       pid: numPid,
       windowId: numWid,
@@ -1312,7 +931,7 @@
       showMiniToast(t('pip.ui.toast_focus_fail', { err: result.error }), { isError: true });
       return;
     }
-    void pollState();
+    void pipStream.pollState();
   }
 
   async function openSettingsPage() {
@@ -1510,7 +1129,7 @@
   }
 
   function closePip() {
-    setTakeoverMode(false, { silent: true });
+    pipCoop.setTakeoverMode(false, { silent: true });
     if (isLocalInputFocused()) document.activeElement?.blur?.();
     disableNativeKeyInput();
     if (!postNative({ action: 'close' })) {
@@ -1519,307 +1138,33 @@
   }
 
   function handlePanelHidden() {
-    clearTimeout(frameTimer);
+    pipStream.cancelPendingFrame();
     clearActionPeek();
     hideAgentCursor();
-    setTakeoverMode(false, { silent: true });
+    pipCoop.setTakeoverMode(false, { silent: true });
     if (isLocalInputFocused()) document.activeElement?.blur?.();
     disableNativeKeyInput();
-    if (frameAbort) frameAbort.abort();
-    closeSse();
+    pipStream.closeSse();
   }
 
   function handlePanelShown() {
-    if (!sseSource && !unloaded) connectSse();
-    void pollState();
+    pipStream.ensureSseConnected();
+    void pipStream.pollState();
     scheduleHitRegionsSync({ delayed: true });
     if (!state.nativeStream && !state.paused) {
       state.lastEtag = '';
-      scheduleNextFrame(15);
+      pipStream.scheduleNextFrame(15);
     }
   }
 
   function handlePanelRefresh() {
-    if (!sseSource && !unloaded) connectSse();
-    syncSettings().then(() => pollState()).then(() => {
-      if (!panelHidden && !state.nativeStream && !state.paused) scheduleNextFrame(15);
-    });
-  }
-
-  async function syncSettings() {
-    try {
-      const res = await apiFetch('/api/settings?compact=1');
-      if (!res.ok) return;
-      const data = await res.json().catch(() => null);
-      const s = data?.settings;
-      if (!s) return;
-      if (typeof data.hostLanguage === 'string') {
-        I18N?.setHostLang(data.hostLanguage);
-      }
-      if (s.language && I18N && s.language !== I18N.pref) {
-        I18N.setLang(s.language);
-      }
-      if (s.defaultFps === 'auto' || Number(s.defaultFps) === 0) {
-        state.fpsMode = 'auto';
-        state.fps = 30;
-      } else {
-        state.fpsMode = 'manual';
-        state.fps = Math.max(1, Math.min(60, Number(s.defaultFps) || 30));
-        state.effectiveFps = state.fps;
-      }
-      state.streamFormat = s.streamFormat || 'jpeg';
-      state.jpegQuality = Number(s.jpegQuality) || 82;
-      state.compactDim = Math.max(360, Number(s.compactDimension) || 680);
-      state.expandedDim = Number(s.expandedDimension) || 1600;
-      state.virtualCursorEnabled = s.pipVirtualCursor !== false;
-      state.lastEtag = '';
-      if (!state.virtualCursorEnabled) hideAgentCursor();
-    } catch {
-      // Keep defaults.
-    }
-  }
-
-  async function pollState() {
-    const startedAt = Date.now();
-    try {
-      const res = await apiFetch('/api/state');
-      if (!res.ok) return;
-      const data = await res.json().catch(() => ({}));
-      if (!data.ok) return;
-      if (data.coop && typeof data.coop === 'object') {
-        applyCoopState(data.coop);
-      }
-      if (typeof data.hostLanguage === 'string') {
-        I18N?.setHostLang(data.hostLanguage);
-      }
-      if (data.language && I18N && data.language !== I18N.pref) {
-        I18N.setLang(data.language);
-      }
-
-      const pipSt = data.pip || {};
-      const recSt = data.recording || pipSt.recording || null;
-      if (recSt && typeof recSt === 'object') {
-        applyRecordingState(recSt);
-      }
-      if (typeof pipSt.virtualCursorEnabled === 'boolean') {
-        state.virtualCursorEnabled = pipSt.virtualCursorEnabled;
-        if (!state.virtualCursorEnabled) hideAgentCursor();
-      }
-      if (typeof pipSt.nativeScreenCaptureAccess === 'boolean') {
-        state.nativeScreenAccess = pipSt.nativeScreenCaptureAccess;
-        syncUnlockGpuButton();
-      }
-      if (
-        typeof pipSt.pinned === 'boolean' &&
-        pipSt.pinned !== state.pinned &&
-        startedAt > state.lastPinToggleAt + 500
-      ) {
-        state.pinned = pipSt.pinned;
-        syncPinnedUi();
-      }
-      state.actionLabel =
-        (I18N && (pipSt.actionTool || pipSt.actionEnded)
-          ? I18N.formatActionLabel(pipSt.actionTool, pipSt.actionApp, pipSt.actionEnded)
-          : pipSt.actionLabel) || '';
-
-      const windows = Array.isArray(data.windows) ? data.windows : [];
-      const prevWinCount = state.windows.length;
-      state.windows = windows;
-      const activeT = pipSt.activeTarget;
-      const ignoreStaleActiveTarget = startedAt < state.lastManualSelectAt + 1200;
-      let preferred = null;
-      if (ignoreStaleActiveTarget && state.selected) {
-        preferred =
-          windows.find((w) => w.pid === state.selected.pid && w.windowId === state.selected.windowId) ||
-          { pid: state.selected.pid, windowId: state.selected.windowId, appName: state.appName, inVirtualDisplay: state.selectedInVirtualDisplay };
-      }
-      if (!preferred && activeT && activeT.pid) {
-        preferred =
-          (activeT.windowId && windows.find((w) => w.pid === activeT.pid && w.windowId === activeT.windowId)) ||
-          windows.find((w) => w.pid === activeT.pid) ||
-          (activeT.windowId
-            ? { pid: activeT.pid, windowId: activeT.windowId, appName: activeT.appName || '', inVirtualDisplay: false }
-            : null);
-      }
-      if (!preferred) {
-        preferred =
-          (state.selected && windows.find((w) => w.pid === state.selected.pid && w.windowId === state.selected.windowId)) ||
-          (data.recommendedTarget &&
-            windows.find(
-              (w) => w.pid === data.recommendedTarget.pid && w.windowId === data.recommendedTarget.windowId,
-            )) ||
-          windows[0] ||
-          null;
-      }
-
-      if (preferred) {
-        const hadPrev = Boolean(state.selected);
-        const changed =
-          !state.selected ||
-          state.selected.pid !== preferred.pid ||
-          state.selected.windowId !== preferred.windowId;
-        if (changed) {
-          if (hadPrev) {
-            hideAgentCursor({ resetSeq: true });
-            setTakeoverMode(false, { silent: true });
-            state.cursorSourceSize = null;
-          }
-          state.selected = { pid: preferred.pid, windowId: preferred.windowId };
-          state.lastEtag = '';
-          el.empty?.classList?.remove('is-error');
-          if (!state.nativeStream && !state.bitmap && el.emptyText) {
-            el.emptyText.textContent = t('pip.ui.connecting');
-          }
-          if (preferred.windowId) {
-            postNative({ action: 'setTarget', windowId: preferred.windowId });
-          }
-          scheduleNextFrame(10);
-        }
-        state.selectedInVirtualDisplay = Boolean(preferred.inVirtualDisplay);
-        state.appName = preferred.appName || preferred.title || 'Desktop';
-        const matchesPipTarget =
-          !activeT ||
-          !activeT.pid ||
-          (Number(activeT.pid) === Number(state.selected.pid) &&
-            (!activeT.windowId || Number(activeT.windowId) === Number(state.selected.windowId)));
-        if (matchesPipTarget && pipSt.activeTargetBounds?.width > 16 && pipSt.activeTargetBounds?.height > 16) {
-          state.cursorSourceSize = {
-            width: pipSt.activeTargetBounds.width,
-            height: pipSt.activeTargetBounds.height,
-          };
-        }
-        if (matchesPipTarget && pipSt.cursor && state.virtualCursorEnabled) {
-          applyAgentCursorEvent(pipSt.cursor);
-        }
-      } else {
-        if (state.selected) {
-          hideAgentCursor({ resetSeq: true });
-          state.cursorSourceSize = null;
-        }
-        state.selected = null;
-        state.selectedInVirtualDisplay = false;
-        state.appName = '';
-        if (el.empty) {
-          el.empty.classList.remove('is-error');
-          el.empty.classList.remove('hidden');
-        }
-        if (el.emptyText) el.emptyText.textContent = t('pip.ui.waiting');
-        setDot('');
-      }
-      syncFocusUi();
-      syncTakeoverUi();
-      syncTopStatusUi();
-      updateLabel();
-      if (windows.length !== prevWinCount) {
-        scheduleHitRegionsSync();
-      }
-    } catch {
-      // Retry on next poll.
-    }
-  }
-
-  function scheduleNextFrame(delayMs = null) {
-    clearTimeout(frameTimer);
-    if (state.nativeStream || panelHidden || state.paused) return;
-    const ms = delayMs !== null ? Math.max(0, Math.round(delayMs)) : Math.max(16, Math.round(1000 / state.effectiveFps));
-    frameTimer = setTimeout(fetchFrame, ms);
-  }
-
-  async function fetchFrame() {
-    if (state.nativeStream || panelHidden) return;
-    if (state.paused) {
-      setDot('paused');
-      return;
-    }
-    if (!state.selected) {
-      scheduleNextFrame(600);
-      return;
-    }
-
-    if (frameAbort) frameAbort.abort();
-    const controller = new AbortController();
-    frameAbort = controller;
-
-    const { pid, windowId } = state.selected;
-    const dim = state.expanded ? state.expandedDim : Math.min(state.compactDim, 480);
-    const quality = state.expanded ? state.jpegQuality : Math.min(state.jpegQuality, 76);
-    const headers = {};
-    if (state.lastEtag) headers['If-None-Match'] = state.lastEtag;
-    const startedAt = performance.now();
-
-    try {
-      const res = await apiFetch(
-        `/api/frame?pid=${pid}&window_id=${windowId}&dim=${dim}&format=${state.streamFormat}&quality=${quality}`,
-        { headers, signal: controller.signal },
-      );
-
-      if (state.nativeStream || panelHidden || state.paused || frameAbort !== controller) return;
-
-      if (res.status === 404) {
-        state.lastEtag = '';
-        await pollState();
-        scheduleNextFrame(250);
-        return;
-      }
-
-      const elapsed = performance.now() - startedAt;
-      state.ewmaLatencyMs = state.ewmaLatencyMs ? state.ewmaLatencyMs * 0.78 + elapsed * 0.22 : elapsed;
-      if (res.status === 304) {
-        state.consecutive304 += 1;
-        setDot('live');
-        const nextDelay = SHARED.computeAdaptiveDelay(state, elapsed, true);
-        updateMetaHud({ idle: state.consecutive304 >= 3 });
-        scheduleNextFrame(nextDelay);
-        return;
-      }
-
-      if (!res.ok) {
-        setDot('error');
-        if (!state.bitmap && el.empty && el.emptyText) {
-          el.empty.classList.add('is-error');
-          el.empty.classList.remove('hidden');
-          el.emptyText.textContent = res.status === 403 ? t('pip.ui.perm_error') : t('pip.ui.frame_error');
-        }
-        scheduleNextFrame(900);
-        return;
-      }
-
-      state.consecutive304 = 0;
-      const etag = res.headers.get('ETag') || '';
-      const blob = await res.blob();
-      const bmp = await createImageBitmap(blob);
-      if (state.nativeStream || state.paused || panelHidden || frameAbort !== controller) {
-        bmp.close?.();
-        return;
-      }
-      if (state.bitmap && typeof state.bitmap.close === 'function') {
-        state.bitmap.close();
-      }
-      state.bitmap = bmp;
-      state.lastEtag = etag;
-      if (el.empty) {
-        el.empty.classList.remove('is-error');
-        el.empty.classList.add('hidden');
-      }
-      setDot('live');
-      hudMeter.recordFrame();
-      const totalElapsed = performance.now() - startedAt;
-      const nextDelay = SHARED.computeAdaptiveDelay(state, totalElapsed, false);
-      updateMetaHud({ idle: false });
-      scheduleRender();
-      scheduleNextFrame(nextDelay);
-      return;
-    } catch (err) {
-      if (err?.name === 'AbortError' || frameAbort !== controller) return;
-      setDot('error');
-      if (!state.bitmap && el.empty && el.emptyText) {
-        el.empty.classList.add('is-error');
-        el.empty.classList.remove('hidden');
-        el.emptyText.textContent = t('pip.ui.frame_error');
-      }
-    }
-
-    scheduleNextFrame();
+    pipStream.ensureSseConnected();
+    pipStream
+      .syncSettings()
+      .then(() => pipStream.pollState())
+      .then(() => {
+        if (!panelHidden && !state.nativeStream && !state.paused) pipStream.scheduleNextFrame(15);
+      });
   }
 
   function wire() {
@@ -1828,19 +1173,6 @@
       node?.addEventListener('click', (ev) => {
         ev.stopPropagation();
         fn(ev);
-      });
-    };
-    const bindNoteKeys = (node, onEnter) => {
-      node?.addEventListener('keydown', (ev) => {
-        ev.stopPropagation();
-        if (ev.key === 'Enter') {
-          ev.preventDefault();
-          onEnter();
-        } else if (ev.key === 'Escape') {
-          ev.preventDefault();
-          node?.blur?.();
-          syncNativeKeyInput();
-        }
       });
     };
     const disarmEmergencyStop = () => {
@@ -1859,13 +1191,7 @@
     el.shell?.addEventListener('contextmenu', (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
-      if (state.takeover && state.expanded) {
-        const pt = mapPipClientPoint(ev.clientX, ev.clientY);
-        if (pt) {
-          void sendTakeoverInput({ action: 'right_click', nx: pt.nx, ny: pt.ny }, pt);
-        }
-        return;
-      }
+      if (pipCoop.handleContextMenu(ev)) return;
       openContextMenu();
     });
 
@@ -1882,43 +1208,9 @@
     onClick(el.btnSnap, () => void copySnapshotToClipboard());
     onClick(el.btnFocus, () => void focusTargetApp());
     onClick(el.btnExpand, toggleExpand);
-    onClick(el.btnTakeover, () => setTakeoverMode(!state.takeover));
-    onClick(el.btnAgentPause, () => {
-      if (state.coop.paused) {
-        void coopCtrl?.resumeAgentExecution({ note: el.pausedNote?.value || '' });
-      } else {
-        void coopCtrl?.pauseAgentExecution('manual');
-      }
-    });
 
-    for (const overlayEl of [
-      el.guardrailCapsule,
-      el.guidedCapsule,
-      el.watchdogCapsule,
-      el.pausedBar,
-      el.handbackBar,
-    ]) {
-      overlayEl?.addEventListener('pointerdown', stopProp);
-      overlayEl?.addEventListener('dblclick', stopProp);
-      overlayEl?.addEventListener('click', stopProp);
-    }
-    onClick(el.btnGrOnce, () => void coopCtrl?.resolveGuardrailDecision('allow_once'));
-    onClick(el.btnGrSession, () => void coopCtrl?.resolveGuardrailDecision('allow_session'));
-    onClick(el.btnGrDeny, () => void coopCtrl?.resolveGuardrailDecision('deny'));
-    onClick(el.btnGuidedNext, () => void coopCtrl?.resolveGuidedStep('next'));
-    onClick(el.btnGuidedSkip, () => void coopCtrl?.resolveGuidedStep('skip'));
-    onClick(el.btnGuidedCancel, () => void coopCtrl?.resolveGuidedStep('cancel'));
-    onClick(el.btnWdTakeover, () => void triggerWatchdogTakeover());
-    onClick(el.btnWdPause, () => void coopCtrl?.pauseAgentExecution('manual'));
-    onClick(el.btnWdDismiss, () => void coopCtrl?.dismissWatchdogAlert());
-    onClick(el.btnHandback, () => void handBackToAgent());
-    onClick(el.btnPausedResume, () => void coopCtrl?.resumeAgentExecution({ note: el.pausedNote?.value || '' }));
-    onClick(el.btnPausedAbort, () => void coopCtrl?.resumeAgentExecution({ abort: true }));
-
+    pipCoop.wire();
     nativeBridge.wireFocusListeners();
-
-    bindNoteKeys(el.pausedNote, () => void coopCtrl?.resumeAgentExecution({ note: el.pausedNote?.value || '' }));
-    bindNoteKeys(el.handbackNote, () => void handBackToAgent());
 
     onClick(el.zoomBadge, resetZoom);
     onClick(el.btnPause, () => applyPausedState(!state.paused));
@@ -1952,66 +1244,8 @@
       updateLabel();
     });
 
-    if (typeof SHARED?.createTakeoverDragTracker === 'function' && el.viewport) {
-      takeoverDragTracker = SHARED.createTakeoverDragTracker({
-        layerEl: el.viewport,
-        mapPoint: mapPipClientPoint,
-        isEnabled: () => Boolean(state.takeover && state.expanded),
-        onClick(pt) {
-          clearTimeout(takeoverClickTimer);
-          takeoverClickTimer = setTimeout(() => {
-            takeoverClickTimer = null;
-            void sendTakeoverInput({ action: 'click', nx: pt.nx, ny: pt.ny }, pt);
-          }, 180);
-        },
-        onDrag(drag) {
-          clearTimeout(takeoverClickTimer);
-          takeoverClickTimer = null;
-          const payload = {
-            action: 'drag',
-            fromNx: drag.fromNx,
-            fromNy: drag.fromNy,
-            toNx: drag.toNx,
-            toNy: drag.toNy,
-            durationMs: drag.durationMs,
-          };
-          if (Array.isArray(drag.modifiers) && drag.modifiers.length > 0) {
-            payload.modifiers = drag.modifiers;
-          }
-          void sendTakeoverInput(payload, drag.toPt);
-        },
-      });
-    }
-
-    el.viewport?.addEventListener('click', (ev) => {
-      if (!state.takeover || !state.expanded) return;
-      if (takeoverDragTracker?.wasRecentlyHandled?.()) return;
-      if (ev.button !== undefined && ev.button !== 0) return;
-      const pt = mapPipClientPoint(ev.clientX, ev.clientY);
-      if (!pt) return;
-      if (Number(ev.detail || 1) >= 2) {
-        clearTimeout(takeoverClickTimer);
-        takeoverClickTimer = null;
-        return;
-      }
-      clearTimeout(takeoverClickTimer);
-      takeoverClickTimer = setTimeout(() => {
-        takeoverClickTimer = null;
-        void sendTakeoverInput({ action: 'click', nx: pt.nx, ny: pt.ny }, pt);
-      }, 180);
-    });
-
     el.viewport?.addEventListener('dblclick', (ev) => {
-      if (state.takeover && state.expanded) {
-        takeoverDragTracker?.cancel?.();
-        clearTimeout(takeoverClickTimer);
-        takeoverClickTimer = null;
-        const pt = mapPipClientPoint(ev.clientX, ev.clientY);
-        if (pt) {
-          void sendTakeoverInput({ action: 'double_click', nx: pt.nx, ny: pt.ny }, pt);
-        }
-        return;
-      }
+      if (pipCoop.handleViewportDblClick(ev)) return;
       if (state.expanded && state.zoom > 1.02) {
         resetZoom();
       } else {
@@ -2025,37 +1259,7 @@
       (ev) => {
         if (!state.expanded) return;
         ev.preventDefault();
-        if (state.takeover) {
-          const pt = mapPipClientPoint(ev.clientX, ev.clientY);
-          if (!pt) return;
-          const dx = Math.round(Number(ev.deltaX || 0));
-          const dy = Math.round(Number(ev.deltaY || 0));
-          if (!pendingTakeoverWheel) {
-            pendingTakeoverWheel = { nx: pt.nx, ny: pt.ny, dx, dy };
-          } else {
-            pendingTakeoverWheel.nx = pt.nx;
-            pendingTakeoverWheel.ny = pt.ny;
-            pendingTakeoverWheel.dx += dx;
-            pendingTakeoverWheel.dy += dy;
-          }
-          if (!takeoverWheelTimer) {
-            takeoverWheelTimer = setTimeout(() => {
-              takeoverWheelTimer = null;
-              const batch = pendingTakeoverWheel;
-              pendingTakeoverWheel = null;
-              if (batch && (batch.dx !== 0 || batch.dy !== 0)) {
-                void sendTakeoverInput({
-                  action: 'scroll',
-                  nx: batch.nx,
-                  ny: batch.ny,
-                  dx: batch.dx,
-                  dy: batch.dy,
-                });
-              }
-            }, 70);
-          }
-          return;
-        }
+        if (pipCoop.handleViewportWheel(ev)) return;
         const factor = ev.deltaY < 0 ? 1.15 : 1 / 1.15;
         const nextZoom = Math.max(1, Math.min(4.5, state.zoom * factor));
         if (nextZoom <= 1.02) {
@@ -2078,28 +1282,6 @@
 
     nativeBridge.wirePointerGestures();
 
-    window.addEventListener('keydown', (ev) => {
-      const tag = document.activeElement?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      if (ev.key === 'Escape') {
-        if (state.takeover) {
-          ev.preventDefault?.();
-          setTakeoverMode(false);
-          return;
-        }
-        if (state.expanded) toggleExpand();
-        else closePip();
-        return;
-      }
-      if (state.takeover && state.expanded && typeof SHARED?.mapKeyboardEventToTakeover === 'function') {
-        const mapped = SHARED.mapKeyboardEventToTakeover(ev);
-        if (mapped) {
-          ev.preventDefault?.();
-          void sendTakeoverInput(mapped);
-        }
-      }
-    });
-
     if (typeof ResizeObserver === 'function' && el.viewport) {
       new ResizeObserver(() => {
         scheduleRender();
@@ -2112,183 +1294,19 @@
     });
   }
 
-  function closeSse() {
-    clearTimeout(sseReconnectTimer);
-    sseReconnectTimer = null;
-    sseConnected = false;
-    if (sseSource) {
-      try {
-        sseSource.close?.();
-      } catch {
-        // Ignore close failures in test sandboxes.
-      }
-      sseSource = null;
-    }
-  }
-
-  function scheduleSseReconnect() {
-    if (unloaded || panelHidden || sseReconnectTimer || typeof EventSource !== 'function') return;
-    const waitMs = sseRetryMs;
-    sseRetryMs = Math.min(15_000, Math.round(sseRetryMs * 1.7));
-    sseReconnectTimer = setTimeout(() => {
-      sseReconnectTimer = null;
-      connectSse();
-    }, waitMs);
-  }
-
-  function connectSse() {
-    if (unloaded || panelHidden || typeof EventSource !== 'function') return;
-    closeSse();
-    const url = TOKEN ? `/api/events?token=${encodeURIComponent(TOKEN)}` : '/api/events';
-    let es = null;
-    try {
-      es = new EventSource(url);
-    } catch {
-      scheduleSseReconnect();
-      return;
-    }
-    sseSource = es;
-
-    const markConnected = () => {
-      if (sseSource !== es) return;
-      sseConnected = true;
-      sseRetryMs = 1500;
-    };
-
-    es.addEventListener?.('open', markConnected);
-    es.addEventListener?.('connected', (ev) => {
-      markConnected();
-      const payload = COOP_CLIENT.parseSseData(ev);
-      if (typeof payload?.pip?.activeConversationId === 'string') {
-        state.conversationId = payload.pip.activeConversationId.trim();
-      }
-      if (payload?.coop && typeof payload.coop === 'object') {
-        applyCoopState(payload.coop);
-      }
-    });
-
-    es.addEventListener?.('coop', (ev) => {
-      if (sseSource !== es) return;
-      const payload = COOP_CLIENT.parseSseData(ev);
-      if (payload) applyCoopState(payload, { notifyReasonToast: true });
-    });
-
-    es.addEventListener?.('guardrail', (ev) => {
-      if (sseSource !== es) return;
-      const payload = COOP_CLIENT.parseSseData(ev);
-      if (payload) coopCtrl?.applyGuardrailEvent(payload);
-    });
-
-    es.addEventListener?.('annotations', (ev) => {
-      if (sseSource !== es) return;
-      const payload = COOP_CLIENT.parseSseData(ev);
-      if (payload) state.coop.activeAnnotations = payload;
-    });
-
-    es.addEventListener?.('recording', (ev) => {
-      if (sseSource !== es) return;
-      const payload = COOP_CLIENT.parseSseData(ev);
-      if (payload) applyRecordingState(payload);
-    });
-
-    es.addEventListener?.('cursor', (ev) => {
-      if (sseSource !== es) return;
-      const payload = COOP_CLIENT.parseSseData(ev);
-      if (!payload || typeof payload !== 'object' || !state.virtualCursorEnabled) return;
-      const envPid = Number(payload.pid || 0);
-      const envWid = Number(payload.windowId || 0);
-      if (envPid > 0 || envWid > 0) {
-        if (!state.selected) return;
-        if (envPid > 0 && envPid !== Number(state.selected.pid)) return;
-        if (envWid > 0 && envWid !== Number(state.selected.windowId)) return;
-      }
-      const cursorData = payload.cursor && typeof payload.cursor === 'object' ? payload.cursor : payload;
-      applyAgentCursorEvent(cursorData);
-    });
-
-    es.addEventListener?.('pip', (ev) => {
-      if (sseSource !== es) return;
-      const payload = COOP_CLIENT.parseSseData(ev);
-      if (!payload || typeof payload !== 'object') return;
-      if (typeof payload.activeConversationId === 'string') {
-        state.conversationId = payload.activeConversationId.trim();
-      }
-      if (typeof payload.virtualCursorEnabled === 'boolean') {
-        state.virtualCursorEnabled = payload.virtualCursorEnabled;
-        if (!state.virtualCursorEnabled) hideAgentCursor();
-      }
-      if (typeof payload.nativeScreenCaptureAccess === 'boolean') {
-        state.nativeScreenAccess = payload.nativeScreenCaptureAccess;
-        syncUnlockGpuButton();
-      }
-      if (typeof payload.pinned === 'boolean' && payload.pinned !== state.pinned && Date.now() > state.lastPinToggleAt + 500) {
-        state.pinned = payload.pinned;
-        syncPinnedUi();
-      }
-      if (payload.recording && typeof payload.recording === 'object') {
-        applyRecordingState(payload.recording);
-      }
-      if (payload.actionTool || payload.actionEnded || typeof payload.actionLabel === 'string') {
-        state.actionLabel =
-          (I18N && (payload.actionTool || payload.actionEnded)
-            ? I18N.formatActionLabel(payload.actionTool, payload.actionApp, payload.actionEnded)
-            : payload.actionLabel) || '';
-        updateLabel();
-      }
-      if (payload.activeTarget && (!state.selected || state.selected.pid !== payload.activeTarget.pid || state.selected.windowId !== payload.activeTarget.windowId)) {
-        if (!panelHidden) void pollState();
-      }
-    });
-
-    es.addEventListener?.('state-hint', (ev) => {
-      if (sseSource !== es || unloaded) return;
-      const payload = COOP_CLIENT.parseSseData(ev);
-      const reason = typeof payload?.reason === 'string' ? payload.reason : '';
-      if (reason === 'settings_updated' || reason === 'settings_reset') {
-        void syncSettings();
-      }
-      if (panelHidden) return;
-      void pollState();
-    });
-
-    es.addEventListener?.('error', () => {
-      if (sseSource !== es) return;
-      closeSse();
-      scheduleSseReconnect();
-    });
-  }
-
   function cleanupOnUnload() {
     unloaded = true;
-    closeSse();
+    pipStream.destroy();
     disableNativeKeyInput();
     nativeBridge.clearPendingTimers();
     clearActionPeek();
     toastCtrl.hide();
-    takeoverDragTracker?.destroy?.();
-    takeoverDragTracker = null;
+    pipCoop.destroy();
     virtualCursor?.destroy?.();
-    clearTimeout(frameTimer);
     clearTimeout(state.stopTimer);
-    clearTakeoverTimers();
-    if (guardrailTickTimer) {
-      clearInterval(guardrailTickTimer);
-      guardrailTickTimer = null;
-    }
     if (recTickTimer) {
       clearInterval(recTickTimer);
       recTickTimer = null;
-    }
-    if (pollIntervalTimer) {
-      clearInterval(pollIntervalTimer);
-      pollIntervalTimer = null;
-    }
-    if (frameAbort) {
-      try {
-        frameAbort.abort();
-      } catch {
-        // Ignore abort errors on unload.
-      }
     }
   }
 
@@ -2296,12 +1314,7 @@
     syncExpandedUi();
     syncPinnedUi();
     syncFocusUi();
-    syncTakeoverUi();
-    syncAgentPauseUi();
-    syncGuardrailUi();
-    syncGuidedStepUi();
-    syncWatchdogUi();
-    syncHandbackUi();
+    pipCoop.syncAll();
     syncTopStatusUi();
     syncRecordingUi();
   }
@@ -2315,12 +1328,5 @@
   });
   wire();
   window.addEventListener?.('beforeunload', cleanupOnUnload);
-  connectSse();
-  syncSettings().then(() => pollState()).then(() => scheduleNextFrame(15));
-  pollIntervalTimer = setInterval(() => {
-    if (panelHidden || unloaded) return;
-    pollTickCount += 1;
-    if (sseConnected && pollTickCount % 4 !== 0) return;
-    pollState();
-  }, 1600);
+  pipStream.start();
 })();

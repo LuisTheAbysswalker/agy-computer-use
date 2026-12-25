@@ -112,7 +112,7 @@ test('HTML pages, STATIC_ASSETS, Viewer script isolation, and zero-ESM UI invari
   }
 
   const viewerScripts = parseHtmlScriptAssets('viewer.html');
-  for (const forbidden of ['app-macros.js', 'app-recordings.js', 'app-activity.js']) {
+  for (const forbidden of ['app-macros.js', 'app-recordings.js', 'app-activity.js', 'app-windows.js', 'app-coop.js']) {
     assert.equal(viewerScripts.includes(forbidden), false, `viewer.html must NOT load admin script ${forbidden}`);
   }
 

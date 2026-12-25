@@ -18,7 +18,6 @@ import { ANNOTATE_SCREEN_TOOL, WAIT_FOR_USER_STEP_TOOL } from '../mcp/proxy.mjs'
 import { createPipManager, resolveDefaultRecordingDir } from '../pip/manager.mjs';
 import {
   clearRuntimeEndpoint,
-  extractCursorHintFromToolArgs,
   writeRuntimeEndpoint,
 } from '../pip/runtime-bridge.mjs';
 import { resolveCallerConversationFromTranscripts } from '../pip/transcript-attribution.mjs';
@@ -44,12 +43,8 @@ import {
   sendJson,
 } from './http-utils.mjs';
 import { createEventHub } from './events.mjs';
-import {
-  ACTION_BUBBLE_DURATION_MS,
-  createCoopCoordinator,
-  formatActionBubbleLabel,
-  normalizeAnnotations,
-} from './coop.mjs';
+import { createCoopCoordinator } from './coop.mjs';
+import { createPassivePoller } from './passive-poller.mjs';
 import { launchPopoutWindow } from './popout.mjs';
 import { createControlRouteHandler } from './routes-control.mjs';
 import { createDriverRouteHandler } from './routes-driver.mjs';
@@ -191,6 +186,7 @@ export async function createLivePaneServer(options = {}) {
       : null);
 
   let pipManager = null;
+  let passivePoller = null;
   let coop = null;
   let watchdog = null;
 
@@ -257,7 +253,7 @@ export async function createLivePaneServer(options = {}) {
             options.captureThumbnail !== undefined ? options.captureThumbnail : defaultCaptureThumbnail,
           onEvent: (type, payload, opts) => {
             if (type === 'activity' || type === 'pip' || type === 'cursor') {
-              resetPassivePollBackoff();
+              passivePoller?.resetPassivePollBackoff();
             }
             if (type === 'activity') {
               watchdog?.notifyActivity?.({ lastActivityAt: Date.now() });
@@ -302,22 +298,20 @@ export async function createLivePaneServer(options = {}) {
     capture.setNativeFrameProvider((opts) => pipManager.grabNativeFrame(opts));
   }
 
-  async function surfacePipForCoopAttention(item) {
-    if (!pipManager || closingPromise) return;
-    try {
-      if (!pipManager.getStatus().visible) {
-        await pipManager.show({
-          pid: item?.pid || null,
-          windowId: item?.windowId || null,
-          appName: item?.app || '',
-          coopAttention: true,
-          conversationId: item?.conversationId || '',
-        });
-      }
-    } catch {
-      // Best-effort non-activating PiP surface pop when user attention is needed.
-    }
-  }
+  passivePoller = createPassivePoller({
+    pipManager,
+    hostInjector,
+    settingsStore,
+    discovery,
+    bridge,
+    ownedDisplayIds,
+    resolveWindowCoordinateSpace,
+    getCoop: () => coop,
+    isClosing: () => Boolean(closingPromise),
+    passivePollBackoffMs: options.passivePollBackoffMs,
+    enablePassivePipObserver: options.enablePassivePipObserver !== false,
+    enableConversationWatcher: options.enableConversationWatcher !== false,
+  });
 
   coop =
     options.coop ||
@@ -334,63 +328,13 @@ export async function createLivePaneServer(options = {}) {
       onSyncCoopConfig: (cfg) => {
         pipManager?.syncCoopConfig?.(cfg);
       },
-      onGuardrailRequested: surfacePipForCoopAttention,
+      onGuardrailRequested: passivePoller.surfacePipForCoopAttention,
       onGuardrailAudited: (ev) => {
         pipManager?.recordGuardrailAudit?.(ev);
       },
-      onCoopAttention: surfacePipForCoopAttention,
-      hasActiveAgentRun: () => {
-        if (!pipManager) return false;
-        if (typeof pipManager.hasActiveAgentRun === 'function') {
-          return Boolean(pipManager.hasActiveAgentRun());
-        }
-        const st = pipManager.getStatus?.();
-        return (
-          Array.isArray(st?.activeRuns) &&
-          st.activeRuns.some(
-            (r) =>
-              r &&
-              !r.ended &&
-              !r.dismissed &&
-              !String(r.runKey || '').startsWith('manual:') &&
-              !String(r.runKey || '').startsWith('coop:'),
-          )
-        );
-      },
-      onActionAnnotate: async ({ tool, args, pid, windowId, durationMs = ACTION_BUBBLE_DURATION_MS }) => {
-        if (closingPromise) return;
-        const space = await resolveWindowCoordinateSpace({ pid, windowId });
-        const { windowBounds, screenshotSize, displayId } = space;
-        const cursorHint =
-          args?.x === undefined && args?.to_x === undefined ? extractCursorHintFromToolArgs(tool, args) : null;
-        const rawX = Number(args?.x ?? args?.to_x ?? cursorHint?.x);
-        const rawY = Number(args?.y ?? args?.to_y ?? cursorHint?.y);
-        const hasCoords = Number.isFinite(rawX) && Number.isFinite(rawY);
-        if (!hasCoords && !windowBounds) return;
-        const srcW = screenshotSize?.width || windowBounds?.width || 0;
-        const srcH = screenshotSize?.height || windowBounds?.height || 0;
-        const bubble = {
-          type: 'label',
-          x: hasCoords ? rawX : Math.round(srcW * 0.5),
-          y: hasCoords ? rawY : Math.min(48, Math.round(srcH * 0.2)),
-          label: formatActionBubbleLabel(tool, args),
-          color: '#3b82f6',
-        };
-        const normalized = normalizeAnnotations([bubble], { windowBounds, screenshotSize });
-        const helperRes =
-          typeof pipManager?.showAnnotations === 'function'
-            ? pipManager.showAnnotations({ annotations: normalized, displayId, durationMs })
-            : { ok: true, mode: 'ui-fallback' };
-        coop?.setAnnotations({
-          annotations: normalized,
-          pid,
-          windowId,
-          displayId,
-          windowBounds,
-          durationMs,
-          mode: helperRes?.mode === 'overlay' ? 'overlay' : 'ui-fallback',
-        });
-      },
+      onCoopAttention: passivePoller.surfacePipForCoopAttention,
+      hasActiveAgentRun: passivePoller.hasActiveAgentRun,
+      onActionAnnotate: passivePoller.handleActionAnnotate,
       onClearAnnotations: () => {
         pipManager?.clearAnnotations?.();
       },
@@ -402,143 +346,13 @@ export async function createLivePaneServer(options = {}) {
       settingsStore,
       pollIntervalMs: options.watchdogPollIntervalMs,
       nowFn: options.watchdogNowFn,
-      getRunContext: () => {
-        if (!pipManager) return { active: false };
-        const st = pipManager.getStatus();
-        const liveAgentRuns = Array.isArray(st.activeRuns)
-          ? st.activeRuns.filter(
-              (r) =>
-                r &&
-                !r.ended &&
-                !r.dismissed &&
-                !String(r.runKey || '').startsWith('manual:') &&
-                !String(r.runKey || '').startsWith('coop:'),
-            )
-          : [];
-        if (liveAgentRuns.length === 0) {
-          return { active: false };
-        }
-        const displayedAgentRun =
-          liveAgentRuns.find((r) => r.runKey === st.displayedRunKey) ||
-          liveAgentRuns.find((r) => Number(r.inflightCount) > 0) ||
-          liveAgentRuns[0];
-        const inflightCount = liveAgentRuns.reduce(
-          (sum, r) => sum + Math.max(0, Number(r.inflightCount) || 0),
-          0,
-        );
-        const activeTarget =
-          displayedAgentRun && (displayedAgentRun.pid || displayedAgentRun.windowId || displayedAgentRun.appName)
-            ? {
-                pid: displayedAgentRun.pid || null,
-                windowId: displayedAgentRun.windowId || null,
-                appName: displayedAgentRun.appName || '',
-                title:
-                  st.activeTarget &&
-                  st.activeTarget.pid === displayedAgentRun.pid &&
-                  (!displayedAgentRun.windowId || st.activeTarget.windowId === displayedAgentRun.windowId)
-                    ? st.activeTarget.title || ''
-                    : '',
-              }
-            : st.activeTarget || null;
-        return {
-          active: true,
-          runKey: displayedAgentRun.runKey || 'active',
-          inflightCount,
-          lastActivityAt: st.lastActivityAt || 0,
-          activeTarget,
-          conversationId: displayedAgentRun.conversationId || st.activeConversationId || '',
-        };
-      },
+      getRunContext: passivePoller.getWatchdogRunContext,
       getCoopState: () => coop?.getState?.() || null,
-      listWindows: async () => {
-        if (typeof discovery?.listWindowsOnly === 'function') {
-          const snap = await discovery.listWindowsOnly({ force: false }).catch(() => null);
-          return Array.isArray(snap?.windows) ? snap.windows : [];
-        }
-        if (!discovery?.getSnapshot) return [];
-        const snap = await discovery.getSnapshot({ force: false }).catch(() => null);
-        return Array.isArray(snap?.windows) ? snap.windows : [];
-      },
+      listWindows: passivePoller.listWatchdogWindows,
       onAlertChanged: (alert, meta) => {
         coop?.setWatchdogAlert?.(alert, { surfacePip: Boolean(meta?.newlyDetected) });
       },
     });
-
-  const passivePollBackoff =
-    Array.isArray(options.passivePollBackoffMs) && options.passivePollBackoffMs.length > 0
-      ? options.passivePollBackoffMs
-          .map((v) => Math.max(10, Number(v)))
-          .filter((v) => Number.isFinite(v))
-      : [5_000, 15_000, 30_000, 60_000];
-  let passivePollStep = 0;
-  let passivePipTimer = null;
-  let passivePipChecking = false;
-  let conversationWatchTimer = null;
-  let conversationChecking = false;
-  const IDLE_CONV_SYNC_TTL_MS = 1_500;
-  let lastIdleConvSyncAt = 0;
-  let idleConvSyncInFlight = null;
-
-  function schedulePassivePoll() {
-    if (closingPromise || !pipManager || options.enablePassivePipObserver === false) return;
-    if (passivePipTimer) {
-      clearTimeout(passivePipTimer);
-      passivePipTimer = null;
-    }
-    const idx = Math.max(0, Math.min(passivePollBackoff.length - 1, passivePollStep));
-    const waitMs = passivePollBackoff[idx];
-    passivePipTimer = setTimeout(async () => {
-      passivePipTimer = null;
-      await pollPassiveExternalSession();
-      schedulePassivePoll();
-    }, waitMs);
-    passivePipTimer.unref?.();
-  }
-
-  function resetPassivePollBackoff() {
-    if (passivePollStep === 0) return;
-    passivePollStep = 0;
-    if (passivePipTimer) {
-      schedulePassivePoll();
-    }
-  }
-
-  async function syncConversationContextIfIdle({ conversationId = '' } = {}) {
-    if (
-      conversationId ||
-      closingPromise ||
-      !pipManager ||
-      !hostInjector ||
-      typeof hostInjector.getActiveConversationId !== 'function' ||
-      typeof pipManager.setActiveConversation !== 'function'
-    ) {
-      return;
-    }
-    if (typeof pipManager.hasActiveRuns === 'function' && pipManager.hasActiveRuns()) {
-      return;
-    }
-    const now = Date.now();
-    if (now - lastIdleConvSyncAt < IDLE_CONV_SYNC_TTL_MS) {
-      return;
-    }
-    if (idleConvSyncInFlight) {
-      return idleConvSyncInFlight;
-    }
-    idleConvSyncInFlight = (async () => {
-      try {
-        const convId = await hostInjector.getActiveConversationId({ timeoutMs: 800 });
-        lastIdleConvSyncAt = Date.now();
-        if (convId !== null && !closingPromise) {
-          await pipManager.setActiveConversation(convId);
-        }
-      } catch {
-        lastIdleConvSyncAt = Date.now();
-      } finally {
-        idleConvSyncInFlight = null;
-      }
-    })();
-    return idleConvSyncInFlight;
-  }
 
   const updateCoordinator = createUpdateCoordinator({
     pluginUpdater,
@@ -632,110 +446,6 @@ export async function createLivePaneServer(options = {}) {
     };
   }
 
-  async function pollActiveConversation() {
-    if (
-      !pipManager ||
-      !hostInjector ||
-      typeof hostInjector.getActiveConversationId !== 'function' ||
-      conversationChecking ||
-      closingPromise
-    ) {
-      return;
-    }
-    // Zero background overhead when no Computer Use runs are active.
-    if (typeof pipManager.hasActiveRuns === 'function' && !pipManager.hasActiveRuns()) {
-      return;
-    }
-    conversationChecking = true;
-    try {
-      const convId = await hostInjector.getActiveConversationId({ timeoutMs: 800 });
-      if (convId !== null && typeof pipManager.setActiveConversation === 'function') {
-        await pipManager.setActiveConversation(convId);
-      }
-    } catch {
-      // Never crash sidecar on transient CDP polling errors.
-    } finally {
-      conversationChecking = false;
-    }
-  }
-
-  async function pollPassiveExternalSession() {
-    if (!pipManager || passivePipChecking || closingPromise) return;
-    const s = settingsStore.get();
-    if (!s.autoPip) {
-      passivePollStep = Math.min(passivePollBackoff.length - 1, passivePollStep + 1);
-      return;
-    }
-    const st = pipManager.getStatus();
-    const now = Date.now();
-    const hasActiveRuns =
-      typeof pipManager.hasActiveRuns === 'function'
-        ? pipManager.hasActiveRuns()
-        : Array.isArray(st.activeRuns) && st.activeRuns.length > 0;
-    // Never let passive daemon-session polling override recent direct MCP activity or visible PiP.
-    if (
-      st.visible ||
-      hasActiveRuns ||
-      now - st.lastActivityAt < 4_500 ||
-      (st.lastDirectActivityAt > 0 && now - st.lastDirectActivityAt < 60_000)
-    ) {
-      passivePollStep = 0;
-      return;
-    }
-    if (typeof discovery.listDaemonSessions !== 'function' && typeof bridge.listDaemonSessions !== 'function') {
-      passivePollStep = Math.min(passivePollBackoff.length - 1, passivePollStep + 1);
-      return;
-    }
-
-    passivePipChecking = true;
-    try {
-      const sessions =
-        typeof discovery.listDaemonSessions === 'function'
-          ? await discovery.listDaemonSessions()
-          : await bridge.listDaemonSessions();
-      const activeExt = (sessions || []).find(
-        (sess) =>
-          sess &&
-          sess.state === 'active' &&
-          sess.session &&
-          sess.session !== SESSION_LABEL &&
-          Number(sess.idle_seconds ?? 99) <= 10,
-      );
-      if (!activeExt) {
-        passivePollStep = Math.min(passivePollBackoff.length - 1, passivePollStep + 1);
-        return;
-      }
-      passivePollStep = 0;
-      discovery.invalidateWindows?.();
-      const snap = await discovery.getSnapshot({ force: false }).catch(() => null);
-      const existingAlive =
-        st.activeTarget &&
-        snap?.windows?.find(
-          (w) =>
-            w.pid === st.activeTarget.pid &&
-            (!st.activeTarget.windowId || w.windowId === st.activeTarget.windowId),
-        );
-      const target =
-        snap?.windows?.find((w) => w.inVirtualDisplay && !w.isHostApp) ||
-        existingAlive ||
-        snap?.windows?.find((w) => !w.isHostApp) ||
-        null;
-      await pipManager.reportActivity({
-        pid: target?.pid || null,
-        windowId: target?.windowId || null,
-        app: target?.appName || '',
-        tool: 'session_active',
-        session: String(activeExt.session || ''),
-        source: 'passive',
-      });
-    } catch {
-      passivePollStep = Math.min(passivePollBackoff.length - 1, passivePollStep + 1);
-      // Passive observer must never crash sidecar.
-    } finally {
-      passivePipChecking = false;
-    }
-  }
-
   async function getToolsCatalog({ force = false } = {}) {
     const now = Date.now();
     if (!force && toolsCatalogCache.tools.length > 0 && now - toolsCatalogCache.fetchedAt < 30_000) {
@@ -784,16 +494,6 @@ export async function createLivePaneServer(options = {}) {
     return promise;
   }
 
-  function reconcileOwnedDisplays(displays, displaysKnown = true) {
-    if (!displaysKnown || !Array.isArray(displays) || ownedDisplayIds.size === 0) return;
-    const liveIds = new Set(displays.map((d) => d.displayId));
-    for (const id of [...ownedDisplayIds]) {
-      if (!liveIds.has(id)) {
-        ownedDisplayIds.delete(id);
-      }
-    }
-  }
-
   const clearToolsCatalogCache = () => {
     toolsCatalogGen += 1;
     toolsCatalogCache = { tools: [], fetchedAt: 0 };
@@ -825,7 +525,7 @@ export async function createLivePaneServer(options = {}) {
     getWindowVisualRegions,
     macroStore,
     clearToolsCatalogCache,
-    syncConversationContextIfIdle,
+    syncConversationContextIfIdle: passivePoller.syncConversationContextIfIdle,
   });
 
   const handleMutatingApi = createControlRouteHandler({
@@ -962,7 +662,7 @@ export async function createLivePaneServer(options = {}) {
           }
           const limit = Number(url.searchParams.get('limit')) || 25;
           const conversationId = String(url.searchParams.get('conversationId') || '').trim();
-          await syncConversationContextIfIdle({ conversationId });
+          await passivePoller.syncConversationContextIfIdle({ conversationId });
           const items =
             typeof pipManager?.getActivityLog === 'function'
               ? pipManager.getActivityLog({ limit, conversationId })
@@ -1040,9 +740,9 @@ export async function createLivePaneServer(options = {}) {
           const isAdmin = auth.isAdmin(req, url);
           const force = url.searchParams.get('force') === '1';
           const conversationId = String(url.searchParams.get('conversationId') || '').trim();
-          await syncConversationContextIfIdle({ conversationId });
+          await passivePoller.syncConversationContextIfIdle({ conversationId });
           const snapshot = await discovery.getSnapshot({ force });
-          reconcileOwnedDisplays(snapshot.displays, snapshot.displaysKnown);
+          passivePoller.reconcileOwnedDisplays(snapshot.displays, snapshot.displaysKnown);
           const recStatus = getRecordingStatus();
           if (!isAdmin) {
             const { sessions: _omittedSessions, ...viewerSnapshot } = snapshot;
@@ -1140,7 +840,7 @@ export async function createLivePaneServer(options = {}) {
             return;
           }
           if (pathname === '/api/pip/activity') {
-            resetPassivePollBackoff();
+            passivePoller.resetPassivePollBackoff();
             watchdog?.notifyActivity?.({ lastActivityAt: Date.now() });
           }
           await handleMutatingApi(req, res, pathname);
@@ -1183,13 +883,7 @@ export async function createLivePaneServer(options = {}) {
         filePath: options.runtimeFilePath,
       });
     }
-    if (pipManager && options.enablePassivePipObserver !== false) {
-      schedulePassivePoll();
-    }
-    if (pipManager && hostInjector && options.enableConversationWatcher !== false) {
-      conversationWatchTimer = setInterval(pollActiveConversation, 650);
-      conversationWatchTimer.unref?.();
-    }
+    passivePoller.start();
     if (options.enableWatchdog !== false) {
       watchdog?.start?.();
     }
@@ -1209,14 +903,7 @@ export async function createLivePaneServer(options = {}) {
     if (closingPromise) return closingPromise;
     closingPromise = (async () => {
       updateCoordinator.stop();
-      if (passivePipTimer) {
-        clearTimeout(passivePipTimer);
-        passivePipTimer = null;
-      }
-      if (conversationWatchTimer) {
-        clearInterval(conversationWatchTimer);
-        conversationWatchTimer = null;
-      }
+      passivePoller.destroy();
       watchdog?.destroy?.();
       coop?.destroy?.();
       await pipManager?.destroy?.();

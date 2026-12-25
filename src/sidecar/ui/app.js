@@ -1,4 +1,5 @@
-// Frontend controller for AGY Computer Use Aux Pane & Standalone HD Viewer (`src/sidecar/ui/app.js`).
+// Frontend shell & orchestrator for AGY Computer Use Aux Pane & Standalone HD Viewer (`src/sidecar/ui/app.js`).
+// Classic IIFE (zero ES module syntax) for Antigravity `plugin://`, WKWebView, and Chromium.
 (function () {
   'use strict';
   const { createViewportController } = window.AgyCuViewport || {};
@@ -114,11 +115,6 @@
   const DEFAULT_COMPACT_DIM = 680;
   const DEFAULT_EXPANDED_DIM = 1600;
   const DEFAULT_STREAM_QUALITY = 82;
-  const STATE_POLL_MS = 2200;
-  const STATE_POLL_ACTIVE_MS = 900;
-  const STATE_POLL_SSE_MS = 6500;
-  const SSE_RECONNECT_BASE_MS = 1000;
-  const SSE_RECONNECT_MAX_MS = 15000;
 
   const state = {
     windows: [],
@@ -182,7 +178,7 @@
     revokeTimer: null,
     sseConnected: false,
     sseSuperseded: false,
-    sseBackoffMs: SSE_RECONNECT_BASE_MS,
+    sseBackoffMs: 1000,
     recording: {
       active: false,
       supported: BOOT.platform === 'darwin',
@@ -447,23 +443,7 @@
     },
   });
 
-  let frameAbort = null;
-  let frameTimer = null;
-  let pollTimer = null;
-  let sseSource = null;
-  let sseReconnectTimer = null;
-  let paneResizeObserver = null;
-  let lbBarResizeObserver = null;
-  let lastPaneVisible = true;
-  let stateHintTimer = null;
   let recDurationTimer = null;
-  let guardrailTickTimer = null;
-  let takeoverClickTimer = null;
-  let takeoverWheelTimer = null;
-  let pendingTakeoverWheel = null;
-  let lbTakeoverDragTracker = null;
-  let lastSurfacedRecError = '';
-  let captureSeq = 0;
   let unloaded = false;
 
   const toastCtrl = SHARED.createToastController({ getEl: () => el.toast });
@@ -688,7 +668,7 @@
       }
       if (starting) {
         applyRecordingState(result.recording);
-        lastSurfacedRecError = '';
+        streamCtrl.setLastSurfacedRecError('');
       } else {
         const rec = result.recording || { active: false };
         applyRecordingState({ ...rec, active: false });
@@ -704,7 +684,7 @@
       }
     } catch (err) {
       const errMsg = err?.message || 'failed';
-      lastSurfacedRecError = `${state.recording.startedAt || 0}:${errMsg}`;
+      streamCtrl.setLastSurfacedRecError(`${state.recording.startedAt || 0}:${errMsg}`);
       showToast(t('aux.rec_fail', { err: errMsg }), { isError: true });
     } finally {
       state.recordingBusy = false;
@@ -728,223 +708,6 @@
         (w) => w.pid === state.selected.pid && w.windowId === state.selected.windowId,
       ) || null
     );
-  }
-
-  function renderOnboardingPanel(kind, message) {
-    let title = t('aux.onboard.err_title');
-    let desc = message || '';
-    let cmd = '';
-    const isWin = BOOT.platform === 'win32';
-
-    if (kind === 'binary_missing') {
-      title = t('aux.onboard.missing_title');
-      desc = isWin ? t('aux.onboard.missing_desc_win') : t('aux.onboard.missing_desc');
-      cmd = isWin
-        ? 'irm https://cua.ai/driver/install.ps1 | iex'
-        : '/bin/bash -c "$(curl -fsSL https://cua.ai/driver/install.sh)" -- --no-connect';
-    } else if (kind === 'permissions_needed') {
-      title = t('aux.onboard.perm_title');
-      desc = t('aux.onboard.perm_desc');
-      cmd = '~/.local/bin/cua-driver permissions grant';
-    } else {
-      title = t('aux.onboard.err_title');
-      desc = message || t('aux.onboard.err_desc');
-      cmd = isWin ? 'cua-driver doctor' : '~/.local/bin/cua-driver doctor';
-    }
-
-    if (!el.statePanel) {
-      if (el.stageEmptyText) el.stageEmptyText.textContent = `${title}: ${desc}`;
-      if (el.stageEmpty && (!viewport.hasFrame || kind === 'binary_missing' || kind === 'permissions_needed')) {
-        el.stageEmpty.classList.remove('hidden');
-      }
-      if (el.captionMeta) el.captionMeta.textContent = title;
-      return;
-    }
-
-    el.statePanel.classList.remove('hidden');
-    el.statePanel.classList.toggle('state-error', kind === 'error' || kind === 'binary_missing');
-
-    el.statePanel.innerHTML = '';
-    const h = document.createElement('div');
-    h.className = 'state-title';
-    h.textContent = title;
-    const p = document.createElement('p');
-    p.className = 'state-desc';
-    p.textContent = desc;
-    el.statePanel.append(h, p);
-
-    if (cmd) {
-      const box = document.createElement('div');
-      box.className = 'cmd-box';
-      const code = document.createElement('code');
-      code.textContent = cmd;
-      const copyBtn = document.createElement('button');
-      copyBtn.className = 'action-btn';
-      copyBtn.textContent = t('common.copy');
-      copyBtn.addEventListener('click', async () => {
-        const ok = await SHARED.copyTextToClipboard(cmd);
-        showToast(ok ? t('aux.toast.cmd_copied') : t('aux.toast.cmd_manual'));
-      });
-      box.append(code, copyBtn);
-      el.statePanel.append(box);
-    }
-  }
-
-  function hideOnboardingPanel() {
-    if (el.statePanel) el.statePanel.classList.add('hidden');
-  }
-
-  function computeWindowOptionsSignature(windows) {
-    return windows
-      .map((w) => `${w.pid}:${w.windowId}:${w.inVirtualDisplay ? 1 : 0}:${w.appName}:${w.title}`)
-      .join('|');
-  }
-
-  function renderWindowOptions() {
-    if (!el.windowSelect) return;
-    const selectedKey = state.selected ? `${state.selected.pid}:${state.selected.windowId}` : '';
-    const currentKey = state.autoFollow ? '__auto__' : selectedKey;
-    const langKey = I18N?.lang || 'zh-CN';
-    const signature = `${langKey}|${state.autoFollow ? 'A' : 'M'}|${selectedKey}|${computeWindowOptionsSignature(state.windows)}`;
-
-    if (signature === state.lastOptionsSignature) {
-      state.pendingOptionsRefresh = false;
-      if (currentKey && el.windowSelect.value !== currentKey) {
-        el.windowSelect.value = currentKey;
-      }
-      return;
-    }
-    if (document.activeElement === el.windowSelect) {
-      state.pendingOptionsRefresh = true;
-      return;
-    }
-
-    state.pendingOptionsRefresh = false;
-    state.lastOptionsSignature = signature;
-    el.windowSelect.innerHTML = '';
-
-    if (!IS_VIEWER) {
-      const autoOpt = document.createElement('option');
-      autoOpt.value = '__auto__';
-      const win = getSelectedWindow();
-      autoOpt.textContent = win
-        ? t('aux.auto_follow_app', { app: win.appName })
-        : t('aux.auto_follow_opt');
-      el.windowSelect.append(autoOpt);
-    }
-
-    if (state.windows.length === 0) {
-      if (IS_VIEWER) {
-        const opt = document.createElement('option');
-        opt.value = '';
-        opt.textContent = t('aux.no_windows_opt');
-        el.windowSelect.append(opt);
-      }
-      return;
-    }
-
-    const vdispWins = state.windows.filter((w) => w.inVirtualDisplay);
-    const normalWins = state.windows.filter((w) => !w.inVirtualDisplay);
-
-    const appendGroup = (label, list) => {
-      if (list.length === 0) return;
-      const grp = document.createElement('optgroup');
-      grp.label = label;
-      for (const w of list) {
-        const opt = document.createElement('option');
-        opt.value = `${w.pid}:${w.windowId}`;
-        const shortTitle = w.title && w.title !== w.appName ? ` — ${w.title}` : '';
-        const prefix = w.inVirtualDisplay ? `[${t('aux.vdisp_tag', { id: w.displayId })}] ` : '';
-        opt.textContent = `${prefix}${w.appName}${shortTitle}`.slice(0, 60);
-        grp.append(opt);
-      }
-      el.windowSelect.append(grp);
-    };
-
-    appendGroup(t('aux.group_vdisp'), vdispWins);
-    appendGroup(t('aux.group_normal'), normalWins);
-    if (currentKey) {
-      el.windowSelect.value = currentKey;
-    }
-  }
-
-  function selectWindowForInlinePreview(win) {
-    if (!win?.pid || !win?.windowId) return;
-    const targetChanged =
-      !state.selected || state.selected.pid !== win.pid || state.selected.windowId !== win.windowId;
-    state.selected = { pid: win.pid, windowId: win.windowId };
-    state.autoFollow = false;
-    state.previewOpen = true;
-    state.userCollapsedPreview = false;
-    state.lastEtag = '';
-    if (targetChanged) {
-      state.frameSize = null;
-      hideAllVirtualCursors({ resetSeq: true });
-      setTakeoverMode(false, { silent: true, restoreXray: false });
-      clearXrayOverlay({ disable: true });
-    }
-    renderWindowList();
-    syncControlsUI();
-    syncVirtualCursors();
-    scheduleNextFrame(10);
-  }
-
-  async function focusWindow(win) {
-    try {
-      const res = await apiFetch('/api/window/bring-to-front', {
-        method: 'POST',
-        body: JSON.stringify({ pid: win.pid, windowId: win.windowId }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
-      showToast(t('aux.toast.focus_ok', { app: win.appName || 'App' }));
-    } catch (err) {
-      showToast(err?.message || 'failed', { isError: true });
-    }
-  }
-
-  async function moveWindowToVirtualDisplay(win) {
-    if (!win || !state.displays[0]) return;
-    try {
-      const res = await apiFetch('/api/window/move-to-display', {
-        method: 'POST',
-        body: JSON.stringify({
-          pid: win.pid,
-          windowId: win.windowId,
-          displayId: state.displays[0].displayId,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.ok) throw new Error(data?.error || t('aux.toast.move_vdisp_fail'));
-      showToast(t('aux.toast.move_vdisp_ok'));
-      state.lastEtag = '';
-      await pollState({ force: true });
-      if (state.previewOpen) scheduleNextFrame(80);
-    } catch (err) {
-      showToast(err?.message || t('aux.toast.move_vdisp_fail'), { isError: true });
-    }
-  }
-
-  async function moveWindowToMainDisplay(win) {
-    if (!win) return;
-    try {
-      const res = await apiFetch('/api/window/move-to-main', {
-        method: 'POST',
-        body: JSON.stringify({
-          pid: win.pid,
-          windowId: win.windowId,
-          focus: true,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.ok) throw new Error(data?.error || t('aux.toast.move_main_fail'));
-      showToast(t('aux.toast.move_main_ok'));
-      state.lastEtag = '';
-      await pollState({ force: true });
-      if (state.previewOpen) scheduleNextFrame(80);
-    } catch (err) {
-      showToast(err?.message || t('aux.toast.move_main_fail'), { isError: true });
-    }
   }
 
   function syncControlsUI() {
@@ -1064,556 +827,115 @@
     renderMissionControl();
   }
 
-  function updateGuardrailCountdown() {
-    if (IS_VIEWER) return;
-    const gr = state.coop.pendingGuardrail;
-    if (!gr || !el.grTimer) return;
-    const sec = COOP_CLIENT.computeGuardrailRemainingSec ? COOP_CLIENT.computeGuardrailRemainingSec(gr) : 0;
-    el.grTimer.textContent = t('coop.guardrail.countdown', { sec });
+  // Viewer-safe fallbacks when Admin-only `app-windows.js` is not loaded (e.g. `viewer.html`).
+  function renderOnboardingPanelFallback(kind, message) {
+    let title = t('aux.onboard.err_title');
+    let desc = message || '';
+    const isWin = BOOT.platform === 'win32';
+    if (kind === 'binary_missing') {
+      title = t('aux.onboard.missing_title');
+      desc = isWin ? t('aux.onboard.missing_desc_win') : t('aux.onboard.missing_desc');
+    } else if (kind === 'permissions_needed') {
+      title = t('aux.onboard.perm_title');
+      desc = t('aux.onboard.perm_desc');
+    } else {
+      desc = message || t('aux.onboard.err_desc');
+    }
+    if (el.stageEmptyText) el.stageEmptyText.textContent = `${title}: ${desc}`;
+    if (el.stageEmpty && (!viewport.hasFrame || kind === 'binary_missing' || kind === 'permissions_needed')) {
+      el.stageEmpty.classList.remove('hidden');
+    }
+    if (el.captionMeta) el.captionMeta.textContent = title;
   }
 
-  function syncOverLightboxLayout() {
-    if (IS_VIEWER) return;
-    const capsules = [
-      el.agentPausedBar,
-      el.guardrailCapsule,
-      el.guidedStepCapsule,
-      el.watchdogCapsule,
-    ].filter(Boolean);
+  function hideOnboardingPanelFallback() {
+    if (el.statePanel) el.statePanel.classList.add('hidden');
+  }
 
-    if (!state.expanded) {
-      for (const cap of capsules) {
-        if (cap.style) cap.style.top = '';
-      }
+  function renderWindowOptionsFallback() {
+    if (!el.windowSelect) return;
+    const selectedKey = state.selected ? `${state.selected.pid}:${state.selected.windowId}` : '';
+    const langKey = I18N?.lang || 'zh-CN';
+    const winSig = state.windows
+      .map((w) => `${w.pid}:${w.windowId}:${w.inVirtualDisplay ? 1 : 0}:${w.appName}:${w.title}`)
+      .join('|');
+    const signature = `${langKey}|${state.autoFollow ? 'A' : 'M'}|${selectedKey}|${winSig}`;
+    if (signature === state.lastOptionsSignature) {
+      state.pendingOptionsRefresh = false;
+      if (selectedKey && el.windowSelect.value !== selectedKey) el.windowSelect.value = selectedKey;
       return;
     }
-
-    const lbBar =
-      el.lightboxBar ||
-      el.lightbox?.querySelector?.('.lightbox-bar') ||
-      document.querySelector?.('.lightbox-bar') ||
-      null;
-    const measuredBarH =
-      Number(lbBar?.offsetHeight || 0) || Number(lbBar?.getBoundingClientRect?.()?.height || 0);
-    const barH = measuredBarH > 0 ? Math.round(measuredBarH) : 48;
-    document.documentElement?.style?.setProperty?.('--lb-bar-h', `${barH}px`);
-    if (el.lightbox?.style?.setProperty) {
-      el.lightbox.style.setProperty('--lb-bar-h', `${barH}px`);
+    if (document.activeElement === el.windowSelect) {
+      state.pendingOptionsRefresh = true;
+      return;
     }
-
-    let curTop = barH + 6;
-    for (const cap of capsules) {
-      const isVisibleOver =
-        cap.classList?.contains('over-lightbox') && !cap.classList?.contains('hidden');
-      if (isVisibleOver) {
-        if (cap.style) cap.style.top = `${curTop}px`;
-        const measuredH =
-          Number(cap.offsetHeight || 0) || Number(cap.getBoundingClientRect?.()?.height || 0);
-        const capH = measuredH > 0 ? Math.round(measuredH) : 38;
-        curTop += capH + 6;
-      } else if (cap.style) {
-        cap.style.top = '';
+    state.pendingOptionsRefresh = false;
+    state.lastOptionsSignature = signature;
+    el.windowSelect.innerHTML = '';
+    if (state.windows.length === 0) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = t('aux.no_windows_opt');
+      el.windowSelect.append(opt);
+      return;
+    }
+    const appendGroup = (label, list) => {
+      if (list.length === 0) return;
+      const grp = document.createElement('optgroup');
+      grp.label = label;
+      for (const w of list) {
+        const opt = document.createElement('option');
+        opt.value = `${w.pid}:${w.windowId}`;
+        const shortTitle = w.title && w.title !== w.appName ? ` — ${w.title}` : '';
+        const prefix = w.inVirtualDisplay ? `[${t('aux.vdisp_tag', { id: w.displayId })}] ` : '';
+        opt.textContent = `${prefix}${w.appName}${shortTitle}`.slice(0, 60);
+        grp.append(opt);
       }
-    }
-  }
-
-  function syncGuardrailUI() {
-    if (IS_VIEWER) return;
-    const gr = state.coop.pendingGuardrail;
-    const active = Boolean(gr && gr.id);
-    if (el.grIcon && !el.grIcon.innerHTML) {
-      el.grIcon.innerHTML = getIcon('shield');
-    }
-    if (el.guardrailCapsule) {
-      el.guardrailCapsule.classList.toggle('hidden', !active);
-      el.guardrailCapsule.classList.toggle('over-lightbox', active && state.expanded);
-    }
-    if (active) {
-      if (el.grSummary) el.grSummary.textContent = COOP_CLIENT.formatGuardrailSummary ? COOP_CLIENT.formatGuardrailSummary(gr) : '';
-      updateGuardrailCountdown();
-      if (!guardrailTickTimer && !unloaded) {
-        guardrailTickTimer = setInterval(updateGuardrailCountdown, 500);
-      }
-    } else if (guardrailTickTimer) {
-      clearInterval(guardrailTickTimer);
-      guardrailTickTimer = null;
-    }
-    const busy = Boolean(state.guardrailBusy);
-    for (const btn of [el.btnGrOnce, el.btnGrSession, el.btnGrDeny]) {
-      if (!btn) continue;
-      btn.disabled = !active || busy;
-      btn.classList.toggle('is-busy', busy);
-    }
-    syncOverLightboxLayout();
-  }
-
-  function syncAgentPauseUI() {
-    if (IS_VIEWER) return;
-    const paused = Boolean(state.coop.paused);
-    const busy = Boolean(state.coopBusy);
-    const labelText = paused ? t('coop.agent_resume') : t('coop.agent_pause');
-    const tipText = paused ? t('coop.agent_resume_tip') : t('coop.agent_pause_tip');
-
-    for (const [btn, lbl] of [
-      [el.btnAgentPauseStandby, el.agentPauseStandbyLabel],
-      [el.btnAgentPauseInline, el.agentPauseInlineLabel],
-    ]) {
-      if (!btn) continue;
-      btn.disabled = busy;
-      btn.classList.toggle('is-agent-paused', paused);
-      btn.classList.toggle('is-busy', busy);
-      btn.setAttribute('aria-pressed', paused ? 'true' : 'false');
-      btn.title = tipText;
-      if (lbl) lbl.textContent = labelText;
-    }
-
-    if (el.agentPausedBar) {
-      el.agentPausedBar.classList.toggle('hidden', !paused);
-      el.agentPausedBar.classList.toggle('over-lightbox', paused && state.expanded);
-    }
-    if (el.agentPausedReason) {
-      el.agentPausedReason.textContent = COOP_CLIENT.formatPauseReason
-        ? COOP_CLIENT.formatPauseReason(state.coop.reason, (key) => t(key))
-        : t('coop.paused_reason_generic');
-    }
-    for (const btn of [el.btnAgentResume, el.btnAgentAbort]) {
-      if (!btn) continue;
-      btn.disabled = !paused || busy;
-      btn.classList.toggle('is-busy', busy);
-    }
-    syncOverLightboxLayout();
-  }
-
-  function getEffectiveTakeoverCount() {
-    return Math.max(Number(state.coop.takeoverSummary?.count || 0), Number(state.localTakeoverCount || 0));
-  }
-
-  function syncGuidedStepUI() {
-    if (IS_VIEWER) return;
-    const gs = state.coop.guidedStep;
-    const active = Boolean(gs && gs.id);
-    if (el.gsIcon && !el.gsIcon.innerHTML) {
-      el.gsIcon.innerHTML = getIcon('stepNext');
-    }
-    if (el.guidedStepCapsule) {
-      el.guidedStepCapsule.classList.toggle('hidden', !active);
-      el.guidedStepCapsule.classList.toggle('over-lightbox', active && state.expanded);
-    }
-    if (active) {
-      const stepNum = Number(gs.step || 0);
-      const totalNum = Number(gs.totalSteps || 0);
-      if (el.gsBadge) {
-        el.gsBadge.textContent =
-          stepNum > 0 && totalNum > 0
-            ? t('coop.step.badge', { step: stepNum, total: totalNum })
-            : t('coop.step.badge_single');
-      }
-      if (el.gsInstruction) {
-        el.gsInstruction.textContent = String(gs.instruction || '').trim();
-      }
-    }
-    const busy = Boolean(state.guidedStepBusy);
-    for (const btn of [el.btnGsNext, el.btnGsSkip, el.btnGsCancel]) {
-      if (!btn) continue;
-      btn.disabled = !active || busy;
-      btn.classList.toggle('is-busy', busy);
-    }
-    syncOverLightboxLayout();
-  }
-
-  function syncWatchdogUI() {
-    if (IS_VIEWER) return;
-    const wd = state.coop.watchdogAlert;
-    const active = Boolean(wd && wd.id);
-    if (el.wdIcon && !el.wdIcon.innerHTML) {
-      el.wdIcon.innerHTML = getIcon('watchdog');
-    }
-    if (el.watchdogCapsule) {
-      el.watchdogCapsule.classList.toggle('hidden', !active);
-      el.watchdogCapsule.classList.toggle('over-lightbox', active && state.expanded);
-    }
-    if (active) {
-      if (el.wdBadge) {
-        el.wdBadge.textContent =
-          wd.kind === 'dialog' ? t('coop.watchdog.badge_dialog') : t('coop.watchdog.badge_stall');
-      }
-      if (el.wdSummary) {
-        el.wdSummary.textContent = String(wd.summary || wd.title || '').trim();
-      }
-    }
-    const busy = Boolean(state.watchdogBusy || state.coopBusy);
-    for (const btn of [el.btnWdTakeover, el.btnWdPause, el.btnWdDismiss]) {
-      if (!btn) continue;
-      btn.disabled = !active || busy;
-      btn.classList.toggle('is-busy', busy);
-    }
-    syncOverLightboxLayout();
-  }
-
-  function syncHandbackUI() {
-    if (IS_VIEWER) return;
-    const count = getEffectiveTakeoverCount();
-    const showInLightbox = Boolean(state.expanded && (state.takeover || count > 0 || state.coop.paused));
-    const showInAux = Boolean(!state.expanded && count > 0);
-    const labelText =
-      count > 0 ? t('coop.handback.btn_count', { count }) : t('coop.handback.btn');
-    const busy = Boolean(state.handbackBusy);
-
-    if (el.handbackIcon && !el.handbackIcon.innerHTML) {
-      el.handbackIcon.innerHTML = getIcon('handback');
-    }
-    if (el.lbHandbackIcon && !el.lbHandbackIcon.innerHTML) {
-      el.lbHandbackIcon.innerHTML = getIcon('handback');
-    }
-    if (el.handbackBar) {
-      el.handbackBar.classList.toggle('hidden', !showInAux);
-    }
-    if (el.handbackLabel) {
-      el.handbackLabel.textContent = labelText;
-    }
-    if (el.btnHandback) {
-      el.btnHandback.disabled = !showInAux || busy;
-      el.btnHandback.classList.toggle('is-busy', busy);
-    }
-    if (el.lbHandbackBar) {
-      el.lbHandbackBar.classList.toggle('hidden', !showInLightbox);
-    }
-    if (el.lbHandbackLabel) {
-      el.lbHandbackLabel.textContent = labelText;
-    }
-    if (el.btnLbHandback) {
-      el.btnLbHandback.disabled = !showInLightbox || busy;
-      el.btnLbHandback.classList.toggle('is-busy', busy);
-    }
-  }
-
-  function applyCoopState(raw, { notifyReasonToast = false } = {}) {
-    if (IS_VIEWER || !raw || typeof raw !== 'object') return;
-    const src = raw.coop && typeof raw.coop === 'object' ? raw.coop : raw;
-    const wasPaused = Boolean(state.coop.paused);
-    if (typeof src.paused === 'boolean') {
-      state.coop.paused = src.paused;
-    }
-    if (src.reason !== undefined) {
-      state.coop.reason = String(src.reason || '');
-    }
-    if (src.pausedAt !== undefined) {
-      state.coop.pausedAt = Number(src.pausedAt || 0);
-    }
-    if (src.pendingGuardrail !== undefined) {
-      state.coop.pendingGuardrail = src.pendingGuardrail && src.pendingGuardrail.id ? src.pendingGuardrail : null;
-    }
-    if (src.activeAnnotations !== undefined) {
-      applyAnnotationsState(src.activeAnnotations);
-    }
-    if (src.guidedStep !== undefined) {
-      state.coop.guidedStep = src.guidedStep && src.guidedStep.id ? src.guidedStep : null;
-    }
-    if (src.watchdogAlert !== undefined) {
-      state.coop.watchdogAlert = src.watchdogAlert && src.watchdogAlert.id ? src.watchdogAlert : null;
-    }
-    if (src.takeoverSummary !== undefined) {
-      state.coop.takeoverSummary =
-        src.takeoverSummary && Number(src.takeoverSummary.count || 0) > 0 ? src.takeoverSummary : null;
-      if (!state.coop.takeoverSummary) {
-        state.localTakeoverCount = 0;
-      }
-    }
-    syncAgentPauseUI();
-    syncGuardrailUI();
-    syncGuidedStepUI();
-    syncWatchdogUI();
-    syncHandbackUI();
-    renderMissionControl();
-
-    if (notifyReasonToast && !wasPaused && state.coop.paused) {
-      const r = String(state.coop.reason || '').toLowerCase();
-      if (r === 'double_esc' || r === 'doubleesc' || r === 'esc') {
-        showToast(t('coop.toast_paused_double_esc'));
-      } else if (r === 'mouse_override' || r === 'human_mouse_override' || r === 'humanmouseoverride') {
-        showToast(t('coop.toast_paused_mouse'));
-      }
-    }
-  }
-
-  const coopCtrl = COOP_CLIENT.createCoopClient?.({
-    apiFetch,
-    state,
-    isReadOnly: () => IS_VIEWER,
-    getConversationId: () => activeConversationId,
-    applyCoopState,
-    syncGuidedStep: syncGuidedStepUI,
-    syncWatchdog: syncWatchdogUI,
-    syncHandback: syncHandbackUI,
-    syncGuardrail: syncGuardrailUI,
-    syncAgentPause: syncAgentPauseUI,
-    showToast,
-    formatMessage: (key, _fallback, vars) => t(key, vars),
-    defaultErrorText: 'failed',
-    onHandbackCleared: () => {
-      if (el.handbackNote) el.handbackNote.value = '';
-      if (el.lbHandbackNote) el.lbHandbackNote.value = '';
-      setTakeoverMode(false, { silent: true });
-    },
-    onResumeCleared: () => {
-      if (el.agentPausedNote) el.agentPausedNote.value = '';
-    },
-  });
-
-  async function resolveGuidedStep(action) {
-    return coopCtrl?.resolveGuidedStep(action);
-  }
-
-  async function dismissWatchdogAlert() {
-    return coopCtrl?.dismissWatchdogAlert();
-  }
-
-  async function triggerWatchdogTakeover() {
-    if (IS_VIEWER || state.watchdogBusy) return;
-    const wd = state.coop.watchdogAlert;
-    const wdId = wd?.id ? String(wd.id) : '';
-    const wdPid = Number(wd?.pid || 0);
-    let wdWid = Number(wd?.windowId || 0);
-    if (wdPid > 0 && wdWid <= 0) {
-      const match = (state.windows || []).find((w) => Number(w.pid) === wdPid && Number(w.windowId) > 0);
-      if (match) wdWid = Number(match.windowId);
-    }
-    if (wdPid > 0 && wdWid > 0) {
-      selectWindowForInlinePreview({ pid: wdPid, windowId: wdWid });
-    } else if (state.selected) {
-      state.previewOpen = true;
-      syncControlsUI();
-    } else if (Array.isArray(state.windows) && state.windows[0]?.pid && state.windows[0]?.windowId) {
-      selectWindowForInlinePreview({ pid: state.windows[0].pid, windowId: state.windows[0].windowId });
-    }
-    if (!state.expanded) {
-      openLightbox();
-    }
-    setTakeoverMode(true);
-    await coopCtrl?.commitWatchdogTakeover({ wdId });
-  }
-
-  async function handBackToAgent(noteInputEl = null) {
-    if (IS_VIEWER || state.handbackBusy) return;
-    const sourceNote =
-      noteInputEl?.value !== undefined
-        ? noteInputEl.value
-        : (state.expanded ? el.lbHandbackNote?.value : el.handbackNote?.value) || '';
-    return coopCtrl?.handBackToAgent({ note: sourceNote });
-  }
-
-  function applyGuardrailEvent(raw) {
-    coopCtrl?.applyGuardrailEvent(raw);
-  }
-
-  async function resolveGuardrailDecision(decision) {
-    return coopCtrl?.resolveGuardrailDecision(decision);
-  }
-
-  async function pauseAgentExecution(reason = 'manual') {
-    return coopCtrl?.pauseAgentExecution(reason);
-  }
-
-  async function resumeAgentExecution({ abort = false, note = '' } = {}) {
-    return coopCtrl?.resumeAgentExecution({ abort, note });
-  }
-
-  function syncTakeoverUI() {
-    if (IS_VIEWER) return;
-    const hasTarget = Boolean(state.selected?.pid && state.selected?.windowId);
-    if (state.takeover && (!state.expanded || !hasTarget)) {
-      state.takeover = false;
-      state.takeoverPausedXray = false;
-      clearTimeout(takeoverClickTimer);
-      takeoverClickTimer = null;
-      clearTimeout(takeoverWheelTimer);
-      takeoverWheelTimer = null;
-      pendingTakeoverWheel = null;
-    }
-    const active = Boolean(state.takeover && state.expanded && hasTarget);
-    if (el.lbTakeoverToggle) {
-      el.lbTakeoverToggle.disabled = !hasTarget;
-      el.lbTakeoverToggle.classList.toggle('active', active);
-      el.lbTakeoverToggle.classList.toggle('is-disabled', !hasTarget);
-      el.lbTakeoverToggle.classList.toggle('is-busy', Boolean(state.takeoverBusy));
-      el.lbTakeoverToggle.setAttribute('aria-pressed', active ? 'true' : 'false');
-      el.lbTakeoverToggle.setAttribute('aria-disabled', hasTarget ? 'false' : 'true');
-      el.lbTakeoverToggle.title = !hasTarget
-        ? t('coop.takeover.tip_no_target')
-        : active
-          ? t('coop.takeover.tip_active')
-          : t('coop.takeover.tip');
-    }
-    if (el.lbTakeoverIcon && !el.lbTakeoverIcon.innerHTML) {
-      el.lbTakeoverIcon.innerHTML = getIcon('takeover');
-    }
-    if (el.lbTakeoverLabel) {
-      el.lbTakeoverLabel.textContent = active ? t('coop.takeover.active') : t('coop.takeover.toggle');
-    }
-    if (el.lbTakeoverBadge) {
-      el.lbTakeoverBadge.textContent = t('coop.takeover.hint');
-    }
-    if (el.lbTakeoverLayer) {
-      el.lbTakeoverLayer.classList.toggle('hidden', !active);
-      el.lbTakeoverLayer.setAttribute('aria-hidden', active ? 'false' : 'true');
-    }
-    syncHandbackUI();
-  }
-
-  function setTakeoverMode(nextActive, { silent = false, restoreXray = true } = {}) {
-    if (IS_VIEWER) return false;
-    const want = Boolean(nextActive);
-    if (want) {
-      if (!state.expanded) return false;
-      if (!state.selected?.pid || !state.selected?.windowId) {
-        if (!silent) showToast(t('coop.takeover.toast_no_target'), { isError: true });
-        syncTakeoverUI();
-        return false;
-      }
-      if (state.xray.enabled) {
-        state.takeoverPausedXray = true;
-        clearXrayOverlay({ disable: true });
-      }
-      state.takeover = true;
-      syncTakeoverUI();
-      if (!silent) showToast(t('coop.takeover.toast_on'));
-      return true;
-    }
-
-    const wasActive = state.takeover;
-    const shouldRestoreXray = restoreXray && state.takeoverPausedXray && state.expanded;
-    state.takeover = false;
-    state.takeoverPausedXray = false;
-    lbTakeoverDragTracker?.cancel?.();
-    clearTimeout(takeoverClickTimer);
-    takeoverClickTimer = null;
-    clearTimeout(takeoverWheelTimer);
-    takeoverWheelTimer = null;
-    pendingTakeoverWheel = null;
-    syncTakeoverUI();
-
-    if (shouldRestoreXray) {
-      state.xray.enabled = true;
-      syncXrayUI();
-      void fetchXrayElements({ force: false });
-    }
-    if (wasActive && !silent) {
-      showToast(t('coop.takeover.toast_off'));
-    }
-    return false;
-  }
-
-  function triggerLbTakeoverRipple(vx, vy, { right = false } = {}) {
-    if (!el.lbTakeoverRipple) return;
-    el.lbTakeoverRipple.classList.remove('active', 'right');
-    el.lbTakeoverRipple.style.setProperty('--rx', `${vx}px`);
-    el.lbTakeoverRipple.style.setProperty('--ry', `${vy}px`);
-    if (right) el.lbTakeoverRipple.classList.add('right');
-    void el.lbTakeoverRipple.offsetWidth;
-    el.lbTakeoverRipple.classList.add('active');
-  }
-
-  function mapLightboxClientPoint(clientX, clientY) {
-    if (IS_VIEWER || typeof SHARED?.mapClientPointToTarget !== 'function' || !el.lbViewport) return null;
-    const rect = el.lbViewport.getBoundingClientRect?.();
-    const win = getSelectedWindow();
-    const sourceSize = getVirtualCursorSourceSize();
-    const targetBounds =
-      win?.bounds?.width > 16 && win?.bounds?.height > 16
-        ? win.bounds
-        : state.activeTargetBounds?.width > 16 && state.activeTargetBounds?.height > 16
-          ? state.activeTargetBounds
-          : sourceSize;
-    const tf = typeof viewport.getTransform === 'function' ? viewport.getTransform() : { zoom: 1, panX: 0, panY: 0 };
-    return SHARED.mapClientPointToTarget({
-      clientX,
-      clientY,
-      viewportRect: rect,
-      sourceSize,
-      targetBounds,
-      transform: tf,
-    });
-  }
-
-  async function sendTakeoverInput(inputPayload, ripplePt = null) {
-    if (IS_VIEWER) return false;
-    if (!state.selected?.pid || !state.selected?.windowId) {
-      showToast(t('coop.takeover.toast_no_target'), { isError: true });
-      return false;
-    }
-    if (ripplePt) {
-      triggerLbTakeoverRipple(ripplePt.vx, ripplePt.vy, { right: inputPayload.action === 'right_click' });
-    }
-    state.takeoverBusy = true;
-    syncTakeoverUI();
-    try {
-      if (typeof COOP_CLIENT.postTakeoverInput !== 'function') {
-        throw new Error('Takeover client unavailable');
-      }
-      const data = await COOP_CLIENT.postTakeoverInput(apiFetch, {
-        pid: state.selected.pid,
-        windowId: state.selected.windowId,
-        inputPayload,
-      });
-      if (data?.coop) {
-        applyCoopState(data.coop);
-      } else if (data?.takeoverSummary) {
-        applyCoopState({ takeoverSummary: data.takeoverSummary });
-      } else {
-        state.localTakeoverCount += 1;
-        syncHandbackUI();
-      }
-      state.lastEtag = '';
-      if (!state.paused && (IS_VIEWER || state.previewOpen || state.expanded)) {
-        scheduleNextFrame(35);
-      }
-      return true;
-    } catch (err) {
-      showToast(t('coop.takeover.toast_fail', { err: err?.message || 'failed' }), { isError: true });
-      return false;
-    } finally {
-      state.takeoverBusy = false;
-      syncTakeoverUI();
-    }
+      el.windowSelect.append(grp);
+    };
+    appendGroup(t('aux.group_vdisp'), state.windows.filter((w) => w.inVirtualDisplay));
+    appendGroup(t('aux.group_normal'), state.windows.filter((w) => !w.inVirtualDisplay));
+    if (selectedKey) el.windowSelect.value = selectedKey;
   }
 
   const NOOP = () => {};
-  const makeStub = (names) => Object.fromEntries(names.map((n) => [n, NOOP]));
+  const makeStub = (names, overrides = {}) => ({
+    ...Object.fromEntries(names.map((n) => [n, NOOP])),
+    ...overrides,
+  });
+
+  const baseDeps = {
+    state,
+    el,
+    isViewer: IS_VIEWER,
+    isUnloaded: () => unloaded,
+    apiFetch,
+    shared: SHARED,
+    t,
+    showToast,
+  };
 
   const xrayCtrl =
     typeof window.AgyCuAppXray?.createXrayController === 'function'
       ? window.AgyCuAppXray.createXrayController({
-          state,
-          el,
-          isViewer: IS_VIEWER,
-          apiFetch,
+          ...baseDeps,
           viewport,
-          shared: SHARED,
           coopClient: COOP_CLIENT,
-          t,
           getIcon,
-          showToast,
           getSelectedWindow,
           getVirtualCursorSourceSize,
-          setTakeoverMode,
-          applyCoopState,
-          scheduleNextFrame,
+          setTakeoverMode: (...args) => coopUiCtrl.setTakeoverMode(...args),
+          applyCoopState: (...args) => coopUiCtrl.applyCoopState(...args),
+          scheduleNextFrame: (...args) => streamCtrl.scheduleNextFrame(...args),
         })
       : makeStub(['syncXrayUI', 'clearXrayOverlay', 'repositionXrayOverlay', 'renderXrayBoxes', 'fetchXrayElements', 'toggleXray', 'wireEvents', 'destroy']);
 
   const annotationsCtrl =
     typeof window.AgyCuAppAnnotations?.createAnnotationsController === 'function'
       ? window.AgyCuAppAnnotations.createAnnotationsController({
-          state,
-          el,
-          isViewer: IS_VIEWER,
-          isUnloaded: () => unloaded,
-          apiFetch,
+          ...baseDeps,
           viewport,
-          shared: SHARED,
-          t,
           getIcon,
-          showToast,
           getSelectedWindow,
           getVirtualCursorSourceSize,
         })
@@ -1622,77 +944,153 @@
   const activityCtrl =
     !IS_VIEWER && typeof window.AgyCuAppActivity?.createActivityController === 'function'
       ? window.AgyCuAppActivity.createActivityController({
-          state,
-          el,
-          isViewer: IS_VIEWER,
-          isUnloaded: () => unloaded,
+          ...baseDeps,
           token: TOKEN,
-          apiFetch,
-          shared: SHARED,
           i18n: I18N,
           icons: ICONS,
           getConversationId: () => activeConversationId,
-          t,
-          showToast,
-          computeWindowOptionsSignature,
-          selectWindowForInlinePreview,
-          focusWindow,
-          moveWindowToVirtualDisplay,
-          moveWindowToMainDisplay,
+          selectWindowForInlinePreview: (...args) => windowsCtrl.selectWindowForInlinePreview(...args),
+        })
+      : makeStub(['syncExportButtonsUI', 'renderMissionControl', 'exportActivity', 'focusActivityRow', 'renderFilmstripPreview', 'renderActivityFilmstrip', 'renderActivityTimeline', 'loadFullActivityTimeline', 'handleSseActivity', 'wireEvents', 'destroy']);
+
+  const windowsCtrl =
+    !IS_VIEWER && typeof window.AgyCuAppWindows?.createWindowsController === 'function'
+      ? window.AgyCuAppWindows.createWindowsController({
+          ...baseDeps,
+          platform: BOOT.platform,
+          i18n: I18N,
+          icons: ICONS,
+          viewport,
+          getSelectedWindow,
+          hideAllVirtualCursors,
+          setTakeoverMode: (...args) => coopUiCtrl.setTakeoverMode(...args),
+          clearXrayOverlay: (...args) => xrayCtrl.clearXrayOverlay(...args),
+          syncControlsUI,
+          syncVirtualCursors,
+          scheduleNextFrame: (...args) => streamCtrl.scheduleNextFrame(...args),
           openWindowInPip,
           triggerPopout,
-          pollState,
+          pollState: (...args) => streamCtrl.pollState(...args),
         })
-      : makeStub(['syncExportButtonsUI', 'renderMissionControl', 'exportActivity', 'focusActivityRow', 'renderFilmstripPreview', 'renderActivityFilmstrip', 'renderActivityTimeline', 'loadFullActivityTimeline', 'handleSseActivity', 'disarmSessionRevoke', 'renderSessionsPanel', 'renderWindowList', 'wireEvents', 'destroy']);
+      : makeStub(
+          ['computeWindowOptionsSignature', 'selectWindowForInlinePreview', 'focusWindow', 'moveWindowToVirtualDisplay', 'moveWindowToMainDisplay', 'disarmSessionRevoke', 'renderSessionsPanel', 'renderWindowList', 'wireEvents', 'destroy'],
+          {
+            renderOnboardingPanel: renderOnboardingPanelFallback,
+            hideOnboardingPanel: hideOnboardingPanelFallback,
+            renderWindowOptions: renderWindowOptionsFallback,
+          },
+        );
+
+  const coopUiCtrl =
+    !IS_VIEWER && typeof window.AgyCuAppCoop?.createCoopUiController === 'function'
+      ? window.AgyCuAppCoop.createCoopUiController({
+          ...baseDeps,
+          viewport,
+          coopClient: COOP_CLIENT,
+          getConversationId: () => activeConversationId,
+          getIcon,
+          getSelectedWindow,
+          getVirtualCursorSourceSize,
+          applyAnnotationsState: (...args) => annotationsCtrl.applyAnnotationsState(...args),
+          renderMissionControl: (...args) => activityCtrl.renderMissionControl(...args),
+          selectWindowForInlinePreview: (...args) => windowsCtrl.selectWindowForInlinePreview(...args),
+          syncControlsUI,
+          openLightbox,
+          clearXrayOverlay: (...args) => xrayCtrl.clearXrayOverlay(...args),
+          syncXrayUI: (...args) => xrayCtrl.syncXrayUI(...args),
+          fetchXrayElements: (...args) => xrayCtrl.fetchXrayElements(...args),
+          scheduleNextFrame: (...args) => streamCtrl.scheduleNextFrame(...args),
+        })
+      : makeStub(
+          ['updateGuardrailCountdown', 'syncOverLightboxLayout', 'syncGuardrailUI', 'syncAgentPauseUI', 'syncGuidedStepUI', 'syncWatchdogUI', 'syncHandbackUI', 'applyCoopState', 'resolveGuidedStep', 'dismissWatchdogAlert', 'triggerWatchdogTakeover', 'handBackToAgent', 'applyGuardrailEvent', 'resolveGuardrailDecision', 'pauseAgentExecution', 'resumeAgentExecution', 'syncTakeoverUI', 'triggerLbTakeoverRipple', 'mapLightboxClientPoint', 'wireEvents', 'destroy'],
+          { setTakeoverMode: () => false, sendTakeoverInput: async () => false },
+        );
 
   const macrosCtrl =
     !IS_VIEWER && typeof window.AgyCuAppMacros?.createMacrosController === 'function'
       ? window.AgyCuAppMacros.createMacrosController({
-          state,
-          el,
-          isViewer: IS_VIEWER,
-          isUnloaded: () => unloaded,
-          apiFetch,
+          ...baseDeps,
           getConversationId: () => activeConversationId,
           getLang: () => I18N?.lang || 'zh-CN',
-          t,
-          showToast,
           getSelectedWindow,
           syncExportButtonsUI: () => activityCtrl.syncExportButtonsUI(),
-          scheduleNextFrame,
+          scheduleNextFrame: (...args) => streamCtrl.scheduleNextFrame(...args),
         })
       : makeStub(['replayTimeline', 'openSaveMacroBar', 'closeSaveMacroBar', 'confirmSaveMacro', 'loadMacros', 'disarmMacroDelete', 'runSavedMacro', 'handleMacroDeleteClick', 'renderMacrosPanel', 'wireEvents', 'destroy']);
 
   const recordingsCtrl =
     !IS_VIEWER && typeof window.AgyCuAppRecordings?.createRecordingsController === 'function'
       ? window.AgyCuAppRecordings.createRecordingsController({
-          state,
-          el,
-          isViewer: IS_VIEWER,
-          isUnloaded: () => unloaded,
+          ...baseDeps,
           platform: BOOT.platform,
           token: TOKEN,
-          apiFetch,
-          shared: SHARED,
           getLang: () => I18N?.lang || 'zh-CN',
-          t,
-          showToast,
           revealRecordingInFinder,
         })
       : makeStub(['buildRecordingStreamUrl', 'formatFileSizeKb', 'disarmRecordingDelete', 'selectRecording', 'renderRecordingGalleryList', 'loadRecordings', 'openRecordingGallery', 'closeRecordingGallery', 'handleGalleryDeleteClick', 'wireEvents', 'destroy']);
 
-  const { syncXrayUI, clearXrayOverlay, repositionXrayOverlay, renderXrayBoxes, fetchXrayElements } = xrayCtrl;
-  const { syncAnnotationsButtons, repositionAnnotationsOverlay, applyAnnotationsState } = annotationsCtrl;
+  const streamCtrl =
+    typeof window.AgyCuAppStream?.createStreamController === 'function'
+      ? window.AgyCuAppStream.createStreamController({
+          ...baseDeps,
+          isPluginScheme: IS_PLUGIN_SCHEME,
+          token: TOKEN,
+          hudMeter,
+          viewport,
+          coopClient: COOP_CLIENT,
+          i18n: I18N,
+          getConversationId: () => activeConversationId,
+          setPill,
+          getSelectedWindow,
+          hideAllVirtualCursors,
+          repositionActiveVirtualCursor,
+          syncVirtualCursors,
+          applyRecordingState,
+          syncRecordingUI,
+          renderOnboardingPanel: (...args) => windowsCtrl.renderOnboardingPanel(...args),
+          hideOnboardingPanel: (...args) => windowsCtrl.hideOnboardingPanel(...args),
+          renderWindowOptions: (...args) => windowsCtrl.renderWindowOptions(...args),
+          renderWindowList: (...args) => windowsCtrl.renderWindowList(...args),
+          renderActivityTimeline: (...args) => activityCtrl.renderActivityTimeline(...args),
+          renderSessionsPanel: (...args) => windowsCtrl.renderSessionsPanel(...args),
+          syncControlsUI,
+          setTakeoverMode: (...args) => coopUiCtrl.setTakeoverMode(...args),
+          clearXrayOverlay: (...args) => xrayCtrl.clearXrayOverlay(...args),
+          applyCoopState: (...args) => coopUiCtrl.applyCoopState(...args),
+          applyGuardrailEvent: (...args) => coopUiCtrl.applyGuardrailEvent(...args),
+          applyAnnotationsState: (...args) => annotationsCtrl.applyAnnotationsState(...args),
+          handleSseActivity: (...args) => activityCtrl.handleSseActivity(...args),
+          syncTakeoverUI: (...args) => coopUiCtrl.syncTakeoverUI(...args),
+          repositionAnnotationsOverlay: (...args) => annotationsCtrl.repositionAnnotationsOverlay(...args),
+          loadUserSettings,
+          loadMacros: (...args) => macrosCtrl.loadMacros(...args),
+          loadRecordings: (...args) => recordingsCtrl.loadRecordings(...args),
+          requestHostContext,
+          requestHostTheme,
+        })
+      : makeStub(
+          ['applyPipState', 'syncSseIndicator', 'closeEventSource', 'connectEventSource', 'stopFrameLoop', 'scheduleNextFrame', 'scheduleStatePoll', 'syncPaneVisibility', 'setLastSurfacedRecError', 'clearStateHintTimer', 'wireEvents', 'destroy'],
+          { pollState: async () => {}, isPaneLayoutVisible: () => true, isSseOpen: () => false, hasSsePending: () => false },
+        );
+
+  const { syncXrayUI, clearXrayOverlay, repositionXrayOverlay, renderXrayBoxes } = xrayCtrl;
+  const { syncAnnotationsButtons, repositionAnnotationsOverlay } = annotationsCtrl;
+  const { renderMissionControl, renderActivityTimeline, loadFullActivityTimeline } = activityCtrl;
+  const { renderWindowOptions, renderSessionsPanel, renderWindowList } = windowsCtrl;
   const {
-    renderMissionControl,
-    renderActivityTimeline,
-    loadFullActivityTimeline,
-    handleSseActivity,
-    renderSessionsPanel,
-    renderWindowList,
-  } = activityCtrl;
+    syncOverLightboxLayout,
+    syncGuardrailUI,
+    syncAgentPauseUI,
+    syncGuidedStepUI,
+    syncWatchdogUI,
+    syncHandbackUI,
+    syncTakeoverUI,
+    setTakeoverMode,
+    sendTakeoverInput,
+  } = coopUiCtrl;
   const { loadMacros, renderMacrosPanel } = macrosCtrl;
-  const { loadRecordings, closeRecordingGallery, renderRecordingGalleryList } = recordingsCtrl;
+  const { closeRecordingGallery, renderRecordingGalleryList } = recordingsCtrl;
+  const { syncSseIndicator, connectEventSource, pollState, stopFrameLoop, scheduleNextFrame, scheduleStatePoll } = streamCtrl;
 
   function openLightbox() {
     if (IS_VIEWER || !el.lightbox) return;
@@ -1738,659 +1136,6 @@
     syncOverLightboxLayout();
     repositionAnnotationsOverlay();
     scheduleNextFrame(10);
-  }
-
-  function applyPipState(pip) {
-    if (!pip || typeof pip !== 'object') return;
-    if (typeof pip.visible === 'boolean') state.pipVisible = pip.visible;
-    if (typeof pip.supported === 'boolean') state.pipSupported = pip.supported;
-    if (pip.activeTarget !== undefined) {
-      state.agentTarget = pip.activeTarget || null;
-      state.pipCursorTarget = null;
-    }
-    if (typeof pip.virtualCursorEnabled === 'boolean') {
-      state.virtualCursorEnabled = pip.virtualCursorEnabled;
-    }
-    if (pip.activeTargetBounds !== undefined) state.activeTargetBounds = pip.activeTargetBounds || null;
-    if (pip.cursor !== undefined) state.pipCursor = pip.cursor || null;
-    if (Array.isArray(pip.activeRuns)) state.activeRuns = pip.activeRuns;
-
-    const lastDirect = Number(pip.lastDirectActivityAt || 0);
-    const hasRecentDirectTool =
-      Number(pip.inflightCount || 0) > 0 || (lastDirect > 0 && Date.now() - lastDirect < 20_000);
-    const recentlyActive =
-      Boolean(state.agentTarget?.pid) && !pip.actionEnded && hasRecentDirectTool;
-    if (state.agentActive && !recentlyActive) {
-      // Reset manual collapse memory once an agent run finishes so future runs can auto-expand cleanly.
-      state.userCollapsedPreview = false;
-    }
-    if (recentlyActive && !state.agentActive && !state.userCollapsedPreview && !IS_VIEWER) {
-      state.previewOpen = true;
-      scheduleNextFrame(15);
-    }
-    state.agentActive = recentlyActive;
-  }
-
-  function isPaneLayoutVisible() {
-    if (unloaded || document.hidden) return false;
-    if (!IS_VIEWER) {
-      if (
-        typeof window.innerWidth === 'number' &&
-        typeof window.innerHeight === 'number' &&
-        (window.innerWidth <= 0 || window.innerHeight <= 0)
-      ) {
-        return false;
-      }
-      const docEl = document.documentElement;
-      if (
-        docEl &&
-        typeof docEl.clientWidth === 'number' &&
-        typeof docEl.clientHeight === 'number' &&
-        (docEl.clientWidth <= 0 || docEl.clientHeight <= 0)
-      ) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  function buildEventsUrl() {
-    const qs = new URLSearchParams();
-    if (TOKEN) qs.set('token', TOKEN);
-    if (activeConversationId) qs.set('conversationId', activeConversationId);
-    if (IS_PLUGIN_SCHEME) qs.set('transport', 'plugin');
-    const suffix = qs.toString();
-    return suffix ? `/api/events?${suffix}` : '/api/events';
-  }
-
-  function syncSseIndicator() {
-    if (!el.sseDot) return;
-    const connected = Boolean(state.sseConnected);
-    el.sseDot.classList.toggle('hidden', !connected);
-    el.sseDot.classList.toggle('connected', connected);
-    el.sseDot.title = t('aux.sse_live');
-  }
-
-  const parseSseData = (ev) => (COOP_CLIENT.parseSseData ? COOP_CLIENT.parseSseData(ev) : null);
-
-  function handleSsePip(payload) {
-    if (
-      activeConversationId &&
-      payload?.conversationId &&
-      String(payload.conversationId) !== activeConversationId
-    ) {
-      return;
-    }
-    const pip = payload?.pip || payload;
-    if (!pip || typeof pip !== 'object') return;
-    const prevTargetPid = Number(state.agentTarget?.pid || 0);
-    const prevTargetWid = Number(state.agentTarget?.windowId || 0);
-    applyPipState(pip);
-    if (state.autoFollow && state.agentTarget?.pid) {
-      const hit =
-        (state.agentTarget.windowId &&
-          state.windows.find(
-            (w) => w.pid === state.agentTarget.pid && w.windowId === state.agentTarget.windowId,
-          )) ||
-        state.windows.find((w) => w.pid === state.agentTarget.pid);
-      const nextTarget = hit
-        ? { pid: hit.pid, windowId: hit.windowId }
-        : state.agentTarget.windowId
-          ? { pid: state.agentTarget.pid, windowId: state.agentTarget.windowId }
-          : null;
-      const agentTargetChanged =
-        Number(state.agentTarget.pid || 0) !== prevTargetPid ||
-        Number(state.agentTarget.windowId || 0) !== prevTargetWid;
-      const selectedDiffers =
-        nextTarget &&
-        (!state.selected ||
-          state.selected.pid !== nextTarget.pid ||
-          state.selected.windowId !== nextTarget.windowId);
-      if (selectedDiffers && (agentTargetChanged || state.agentActive)) {
-        state.selected = { ...nextTarget };
-        state.lastEtag = '';
-        state.frameSize = null;
-        hideAllVirtualCursors({ resetSeq: true });
-        setTakeoverMode(false, { silent: true, restoreXray: false });
-        clearXrayOverlay({ disable: true });
-        if (IS_VIEWER || state.previewOpen) scheduleNextFrame(10);
-      }
-    }
-    renderWindowOptions();
-    renderWindowList();
-    syncControlsUI();
-    syncVirtualCursors();
-  }
-
-  function handleSseCursor(payload) {
-    if (!payload || typeof payload !== 'object') return;
-    if (
-      activeConversationId &&
-      payload.conversationId &&
-      String(payload.conversationId) !== activeConversationId
-    ) {
-      return;
-    }
-    const payloadPid = Number(payload.pid || payload.activeTarget?.pid || 0);
-    const payloadWid = Number(payload.windowId || payload.activeTarget?.windowId || 0);
-    if (payloadPid <= 0) return;
-
-    let matchedBySelectedFallback = false;
-    if (state.agentTarget?.pid) {
-      if (payloadPid !== Number(state.agentTarget.pid)) return;
-      if (
-        payloadWid > 0 &&
-        Number(state.agentTarget.windowId || 0) > 0 &&
-        payloadWid !== Number(state.agentTarget.windowId)
-      ) {
-        return;
-      }
-    } else {
-      const selWin = getSelectedWindow() || state.selected;
-      if (!selWin?.pid || payloadPid !== Number(selWin.pid)) return;
-      if (
-        payloadWid > 0 &&
-        Number(selWin.windowId || 0) > 0 &&
-        payloadWid !== Number(selWin.windowId)
-      ) {
-        return;
-      }
-      matchedBySelectedFallback = true;
-    }
-
-    const cursor = payload.cursor || (payload.nx !== undefined && payload.ny !== undefined ? payload : null);
-    if (payload.activeTargetBounds) state.activeTargetBounds = payload.activeTargetBounds;
-    if (typeof payload.virtualCursorEnabled === 'boolean') {
-      state.virtualCursorEnabled = payload.virtualCursorEnabled;
-    }
-    if (cursor) {
-      state.pipCursor = cursor;
-      if (matchedBySelectedFallback) {
-        const selWin = getSelectedWindow() || state.selected;
-        state.pipCursorTarget = {
-          pid: payloadPid,
-          windowId: payloadWid || Number(selWin?.windowId || 0) || null,
-        };
-      }
-    }
-    syncVirtualCursors();
-  }
-
-  function handleSseRecording(payload, { silent = false } = {}) {
-    const rec = payload?.recording || payload;
-    if (!rec || typeof rec !== 'object') return;
-    applyRecordingState(rec);
-    syncRecordingUI();
-    if (state.recording.active && !state.recording.error) {
-      lastSurfacedRecError = '';
-      return;
-    }
-    if (!IS_VIEWER && state.recording.error) {
-      const errSig = `${state.recording.startedAt || 0}:${state.recording.error}`;
-      if (silent) {
-        lastSurfacedRecError = errSig;
-      } else if (errSig !== lastSurfacedRecError) {
-        lastSurfacedRecError = errSig;
-        showToast(t('aux.rec_fail', { err: state.recording.error }), { isError: true });
-      }
-    }
-  }
-
-  function handleSseStateHint(payload) {
-    if (unloaded) return;
-    const reason = typeof payload?.reason === 'string' ? payload.reason : '';
-    if (reason === 'settings_updated' || reason === 'settings_reset') {
-      void loadUserSettings({ initial: false });
-    }
-    if (!IS_VIEWER && (reason === 'macros_updated' || reason === 'macro_executed')) {
-      void loadMacros();
-    }
-    if (!IS_VIEWER && state.galleryOpen && reason === 'recordings_updated') {
-      void loadRecordings();
-    }
-    clearTimeout(stateHintTimer);
-    const force = Boolean(payload?.force);
-    stateHintTimer = setTimeout(() => {
-      stateHintTimer = null;
-      if (!unloaded && !document.hidden) {
-        void pollState({ force });
-      }
-    }, 120);
-  }
-
-  function closeEventSource() {
-    clearTimeout(sseReconnectTimer);
-    sseReconnectTimer = null;
-    if (sseSource) {
-      try {
-        sseSource.close?.();
-      } catch {
-        // Ignore close errors.
-      }
-      sseSource = null;
-    }
-    if (state.sseConnected) {
-      state.sseConnected = false;
-      syncSseIndicator();
-    }
-  }
-
-  function scheduleSseReconnect() {
-    clearTimeout(sseReconnectTimer);
-    sseReconnectTimer = null;
-    const ES = typeof EventSource === 'function' ? EventSource : window.EventSource;
-    if (unloaded || state.sseSuperseded || !isPaneLayoutVisible() || typeof ES !== 'function') return;
-    const delay = Math.min(SSE_RECONNECT_MAX_MS, Math.max(SSE_RECONNECT_BASE_MS, state.sseBackoffMs));
-    state.sseBackoffMs = Math.min(SSE_RECONNECT_MAX_MS, delay * 2);
-    sseReconnectTimer = setTimeout(() => {
-      sseReconnectTimer = null;
-      if (!unloaded && !state.sseSuperseded && isPaneLayoutVisible()) {
-        connectEventSource();
-      }
-    }, delay);
-  }
-
-  function connectEventSource() {
-    if (unloaded) return;
-    if (!isPaneLayoutVisible()) {
-      closeEventSource();
-      return;
-    }
-    const ES = typeof EventSource === 'function' ? EventSource : window.EventSource;
-    if (typeof ES !== 'function') return;
-    state.sseSuperseded = false;
-    closeEventSource();
-
-    let source = null;
-    try {
-      source = new ES(buildEventsUrl());
-    } catch {
-      scheduleSseReconnect();
-      return;
-    }
-    sseSource = source;
-
-    const markConnected = () => {
-      if (sseSource !== source || unloaded) return;
-      state.sseSuperseded = false;
-      state.sseConnected = true;
-      state.sseBackoffMs = SSE_RECONNECT_BASE_MS;
-      syncSseIndicator();
-      scheduleStatePoll();
-    };
-
-    source.addEventListener?.('open', markConnected);
-    source.addEventListener?.('connected', (ev) => {
-      markConnected();
-      const data = parseSseData(ev);
-      if (data?.recording) handleSseRecording(data.recording, { silent: true });
-      if (data?.pip) handleSsePip(data.pip);
-      if (!IS_VIEWER && data?.coop && typeof data.coop === 'object') {
-        applyCoopState(data.coop);
-      }
-    });
-    source.addEventListener?.('coop', (ev) => {
-      if (IS_VIEWER || sseSource !== source || unloaded) return;
-      const payload = parseSseData(ev);
-      if (payload) applyCoopState(payload, { notifyReasonToast: true });
-    });
-    source.addEventListener?.('guardrail', (ev) => {
-      if (IS_VIEWER || sseSource !== source || unloaded) return;
-      const payload = parseSseData(ev);
-      if (payload) applyGuardrailEvent(payload);
-    });
-    source.addEventListener?.('annotations', (ev) => {
-      if (IS_VIEWER || sseSource !== source || unloaded) return;
-      const payload = parseSseData(ev);
-      if (payload) applyAnnotationsState(payload);
-    });
-    source.addEventListener?.('activity', (ev) => {
-      if (sseSource !== source || unloaded) return;
-      handleSseActivity(parseSseData(ev));
-    });
-    source.addEventListener?.('pip', (ev) => {
-      if (sseSource !== source || unloaded) return;
-      handleSsePip(parseSseData(ev));
-    });
-    source.addEventListener?.('cursor', (ev) => {
-      if (sseSource !== source || unloaded) return;
-      handleSseCursor(parseSseData(ev));
-    });
-    source.addEventListener?.('recording', (ev) => {
-      if (sseSource !== source || unloaded) return;
-      handleSseRecording(parseSseData(ev));
-    });
-    source.addEventListener?.('state-hint', (ev) => {
-      if (sseSource !== source || unloaded) return;
-      handleSseStateHint(parseSseData(ev));
-    });
-    source.addEventListener?.('superseded', () => {
-      if (sseSource !== source || unloaded) return;
-      // Another newer plugin:// pane reclaimed the limited HTTP/1.1 SSE slot; gracefully fall back to polling
-      // without tight reconnect loops until this pane becomes actively focused/visible again.
-      state.sseSuperseded = true;
-      closeEventSource();
-      scheduleStatePoll();
-    });
-    source.addEventListener?.('error', () => {
-      if (sseSource !== source || unloaded) return;
-      closeEventSource();
-      scheduleStatePoll();
-      if (!state.sseSuperseded) {
-        scheduleSseReconnect();
-      }
-    });
-  }
-
-  async function pollState({ force = false } = {}) {
-    try {
-      const qs = new URLSearchParams();
-      if (force) qs.set('force', '1');
-      if (activeConversationId) qs.set('conversationId', activeConversationId);
-      const suffix = qs.toString() ? `?${qs.toString()}` : '';
-      const res = await apiFetch(`/api/state${suffix}`);
-      let data = null;
-      try {
-        data = await res.json();
-      } catch {
-        data = null;
-      }
-      if (!res.ok || !data?.ok) {
-        const errMsg = data?.error || `HTTP ${res.status}`;
-        state.sessionsLoaded = true;
-        state.sessionsError = errMsg;
-        renderSessionsPanel();
-        renderOnboardingPanel(data?.code === 'BINARY_MISSING' ? 'binary_missing' : 'error', errMsg);
-        setPill('error', 'ERROR');
-        return;
-      }
-
-      if (typeof data.hostLanguage === 'string') {
-        I18N?.setHostLang(data.hostLanguage);
-      }
-      if (data.language && I18N && data.language !== I18N.pref) {
-        I18N.setLang(data.language);
-      }
-      state.status = data.status;
-      state.windows = data.windows || [];
-      state.displays = data.displays || [];
-      state.sessions = data.sessions || [];
-      state.sessionsLoaded = true;
-      state.sessionsError =
-        data.status === 'binary_missing'
-          ? t('aux.onboard.missing_title')
-          : data.status === 'permissions_needed'
-            ? t('aux.onboard.perm_title')
-            : '';
-      state.ownedDisplayIds = data.ownedDisplayIds || [];
-      const incomingActivity = Array.isArray(data.recentActivity) ? data.recentActivity : [];
-      if (incomingActivity.length === 0) {
-        state.recentActivity = [];
-        state.activityFullLoaded = false;
-      } else if (
-        state.activityOpen &&
-        state.activityFullLoaded &&
-        state.recentActivity.length > incomingActivity.length
-      ) {
-        const seen = new Set(incomingActivity.map((x) => String(x?.id || '')));
-        const tail = state.recentActivity.filter((x) => {
-          const id = String(x?.id || '');
-          return !id || !seen.has(id);
-        });
-        state.recentActivity = [...incomingActivity, ...tail].slice(0, 40);
-      } else {
-        state.recentActivity = incomingActivity;
-      }
-      state.permissions = data.permissions;
-      if (data.recording) {
-        applyRecordingState(data.recording);
-      }
-      if (data.pip) {
-        applyPipState(data.pip);
-      }
-      if (!IS_VIEWER && data.coop && typeof data.coop === 'object') {
-        applyCoopState(data.coop);
-      }
-
-      if (data.status === 'binary_missing' || data.status === 'permissions_needed') {
-        renderOnboardingPanel(data.status);
-        setPill('error', data.status === 'binary_missing' ? 'NO DRIVER' : 'NO PERM');
-      } else {
-        hideOnboardingPanel();
-      }
-
-      let agentPreferred = null;
-      if (state.agentActive && state.agentTarget?.pid) {
-        const hit =
-          (state.agentTarget.windowId &&
-            state.windows.find(
-              (w) => w.pid === state.agentTarget.pid && w.windowId === state.agentTarget.windowId,
-            )) ||
-          state.windows.find((w) => w.pid === state.agentTarget.pid);
-        if (hit) {
-          agentPreferred = { pid: hit.pid, windowId: hit.windowId };
-        } else if (state.agentTarget.windowId) {
-          agentPreferred = { pid: state.agentTarget.pid, windowId: state.agentTarget.windowId };
-        }
-      }
-      const autoTarget = agentPreferred || data.recommendedTarget || null;
-
-      const stillAlive =
-        state.selected &&
-        state.windows.some((w) => w.pid === state.selected.pid && w.windowId === state.selected.windowId);
-
-      if (state.autoFollow && autoTarget) {
-        const changed =
-          !state.selected ||
-          state.selected.pid !== autoTarget.pid ||
-          state.selected.windowId !== autoTarget.windowId;
-        if (changed) {
-          state.selected = { ...autoTarget };
-          state.lastEtag = '';
-          state.frameSize = null;
-          hideAllVirtualCursors({ resetSeq: true });
-          setTakeoverMode(false, { silent: true, restoreXray: false });
-          clearXrayOverlay({ disable: true });
-          if (state.previewOpen) scheduleNextFrame(10);
-        }
-      } else if (!stillAlive) {
-        state.selected = autoTarget ? { ...autoTarget } : null;
-        state.lastEtag = '';
-        state.frameSize = null;
-        hideAllVirtualCursors({ resetSeq: true });
-        setTakeoverMode(false, { silent: true, restoreXray: false });
-        clearXrayOverlay({ disable: true });
-      }
-
-      renderWindowOptions();
-      renderWindowList();
-      renderActivityTimeline();
-      renderSessionsPanel();
-      syncControlsUI();
-      if (!IS_VIEWER) {
-        syncTakeoverUI();
-        repositionAnnotationsOverlay();
-      }
-
-      if (!state.selected) {
-        viewport.clearBitmap();
-        state.frameSize = null;
-        hideAllVirtualCursors({ resetSeq: true });
-        if (el.stageEmpty) el.stageEmpty.classList.remove('hidden');
-        if (el.stageEmptyText) el.stageEmptyText.textContent = t('aux.stage_empty_none');
-        setPill('idle', 'IDLE');
-      } else {
-        syncVirtualCursors();
-      }
-
-      if (data.captureStats && el.telePerf) {
-        state.lastSavedKb = Math.round((data.captureStats.bytesSaved || 0) / 1024);
-        const lat =
-          data.captureStats.totalCaptures > 0
-            ? `${data.captureStats.lastLatencyMs}ms`
-            : state.lastLatencyMs > 0
-              ? `${state.lastLatencyMs}ms`
-              : '--';
-        el.telePerf.textContent = t('aux.tele_perf', { lat, kb: state.lastSavedKb });
-      }
-    } catch (err) {
-      state.sessionsLoaded = true;
-      state.sessionsError = err?.message || 'offline';
-      renderSessionsPanel();
-      renderOnboardingPanel('error', err.message);
-      setPill('error', 'OFFLINE');
-    }
-  }
-
-  function stopFrameLoop() {
-    clearTimeout(frameTimer);
-    frameTimer = null;
-    frameAbort?.abort();
-    frameAbort = null;
-  }
-
-  function scheduleNextFrame(delayOverride = null) {
-    clearTimeout(frameTimer);
-    frameTimer = null;
-    // Zero timer churn while collapsed in standby mode or unloaded!
-    if (unloaded || (!IS_VIEWER && !state.previewOpen)) return;
-    const intervalMs =
-      delayOverride !== null
-        ? Math.max(0, Math.round(delayOverride))
-        : Math.max(16, Math.round(1000 / state.effectiveFps));
-    frameTimer = setTimeout(fetchFrameTick, intervalMs);
-  }
-
-  async function fetchFrameTick() {
-    if (!IS_VIEWER && !state.previewOpen) return;
-    if (state.paused || document.hidden) {
-      setPill('paused', document.hidden ? 'HIDDEN' : 'PAUSED');
-      if (!document.hidden) scheduleNextFrame(600);
-      return;
-    }
-    if (!state.selected || state.status === 'binary_missing' || state.status === 'permissions_needed') {
-      scheduleNextFrame(800);
-      return;
-    }
-
-    if (frameAbort) frameAbort.abort();
-    const controller = new AbortController();
-    frameAbort = controller;
-    const seq = ++captureSeq;
-
-    const { pid, windowId } = state.selected;
-    const dim = state.expanded ? state.expandedDim : state.compactDim;
-    const headers = {};
-    if (state.lastEtag) headers['If-None-Match'] = state.lastEtag;
-    const startedAt = performance.now();
-
-    try {
-      const res = await apiFetch(
-        `/api/frame?pid=${pid}&window_id=${windowId}&dim=${dim}&format=${state.streamFormat}&quality=${state.jpegQuality}`,
-        { headers, signal: controller.signal },
-      );
-
-      if (seq !== captureSeq) return;
-
-      if (res.status === 404) {
-        state.lastEtag = '';
-        await pollState({ force: true });
-        if (seq === captureSeq) scheduleNextFrame(350);
-        return;
-      }
-
-      const latencyMs = Number(res.headers.get('X-Frame-Latency-Ms') || 0);
-      const frameW = Number(res.headers.get('X-Frame-Width') || 0);
-      const frameH = Number(res.headers.get('X-Frame-Height') || 0);
-      state.lastLatencyMs = latencyMs;
-
-      const elapsed = performance.now() - startedAt;
-      state.ewmaLatencyMs = state.ewmaLatencyMs ? state.ewmaLatencyMs * 0.78 + elapsed * 0.22 : elapsed;
-
-      if (res.status === 304) {
-        state.dedup304Count += 1;
-        state.consecutive304 += 1;
-        const nextDelay = SHARED.computeAdaptiveDelay(state, elapsed, true);
-        updateFrameMeta(frameW, frameH, latencyMs, state.consecutive304 >= 3);
-        scheduleNextFrame(nextDelay);
-        return;
-      }
-
-      if (!res.ok) {
-        const errJson = await res.json().catch(() => ({}));
-        const errText = errJson.error || t('aux.toast.frame_failed', { status: res.status });
-        setPill('error', 'ERR');
-        if (el.stageEmptyText) el.stageEmptyText.textContent = errText;
-        if (!viewport.hasFrame && el.stageEmpty) el.stageEmpty.classList.remove('hidden');
-        if ((res.status === 401 || res.status === 503) && Date.now() - state.lastErrorPollAt > 3000) {
-          state.lastErrorPollAt = Date.now();
-          pollState({ force: true });
-        }
-        scheduleNextFrame(1000);
-        return;
-      }
-
-      state.consecutive304 = 0;
-      const etag = res.headers.get('ETag') || '';
-      const blob = await res.blob();
-      const bitmap = await createImageBitmap(blob);
-
-      if (seq !== captureSeq) {
-        bitmap.close?.();
-        return;
-      }
-
-      state.lastEtag = etag;
-      state.frameSize =
-        bitmap.width > 16 && bitmap.height > 16 ? { width: bitmap.width, height: bitmap.height } : null;
-      viewport.setBitmap(bitmap);
-      repositionActiveVirtualCursor();
-      if (el.stageEmpty) el.stageEmpty.classList.add('hidden');
-      hudMeter.recordFrame();
-      const nextDelay = SHARED.computeAdaptiveDelay(state, performance.now() - startedAt, false);
-      updateFrameMeta(bitmap.width, bitmap.height, latencyMs, false);
-      scheduleNextFrame(nextDelay);
-      return;
-    } catch (err) {
-      if (err.name === 'AbortError' || seq !== captureSeq) {
-        return;
-      }
-      setPill('error', 'RETRY');
-    }
-
-    if (seq === captureSeq) {
-      scheduleNextFrame();
-    }
-  }
-
-  function updateFrameMeta(w, h, latencyMs, isIdle) {
-    const sample = hudMeter.sample({
-      key: `${isIdle ? 'idle' : 'live'}:${state.fpsMode}`,
-      isIdle,
-      effectiveFps: state.effectiveFps,
-    });
-    if (!sample) return;
-
-    const smoothMs = Math.max(1, Math.round(state.ewmaLatencyMs || latencyMs || 0));
-    setPill('live', `LIVE · ${smoothMs}ms`);
-    const dims = w && h ? `${w}×${h}` : '';
-    const fpsTag = state.fpsMode === 'auto' ? `Auto · ${sample.measuredFps} fps` : `${sample.measuredFps} fps`;
-    if (el.captionMeta) {
-      el.captionMeta.textContent = isIdle ? `${fpsTag} · idle` : `${fpsTag} · ${smoothMs}ms`;
-    }
-    if (el.lbDims) {
-      el.lbDims.textContent = dims;
-    }
-    if (el.lbPerf) {
-      el.lbPerf.textContent = t('aux.lb_perf', {
-        fps: sample.measuredFps,
-        ms: smoothMs,
-        dedup: isIdle ? t('aux.lb_dedup') : '',
-      });
-    }
-    if (el.telePerf) {
-      el.telePerf.textContent = t('aux.tele_perf', { lat: `${smoothMs}ms`, kb: state.lastSavedKb });
-    }
   }
 
   async function openWindowInPip(win) {
@@ -2596,184 +1341,6 @@
         ev.stopPropagation();
         void toggleRecording();
       });
-
-      // v0.4.0 & v0.5.0 Admin-only Guardrail, Guided Step, Watchdog, Agent Pause/Resume, Hand-Back & Direct Takeover
-      el.btnGrOnce?.addEventListener('click', () => void resolveGuardrailDecision('allow_once'));
-      el.btnGrSession?.addEventListener('click', () => void resolveGuardrailDecision('allow_session'));
-      el.btnGrDeny?.addEventListener('click', () => void resolveGuardrailDecision('deny'));
-
-      el.btnGsNext?.addEventListener('click', () => void resolveGuidedStep('next'));
-      el.btnGsSkip?.addEventListener('click', () => void resolveGuidedStep('skip'));
-      el.btnGsCancel?.addEventListener('click', () => void resolveGuidedStep('cancel'));
-
-      el.btnWdTakeover?.addEventListener('click', () => void triggerWatchdogTakeover());
-      el.btnWdPause?.addEventListener('click', () => void pauseAgentExecution('manual'));
-      el.btnWdDismiss?.addEventListener('click', () => void dismissWatchdogAlert());
-
-      el.btnHandback?.addEventListener('click', () => void handBackToAgent(el.handbackNote));
-      el.btnLbHandback?.addEventListener('click', () => void handBackToAgent(el.lbHandbackNote));
-      el.handbackNote?.addEventListener('keydown', (ev) => {
-        if (ev.key === 'Enter') {
-          ev.preventDefault();
-          void handBackToAgent(el.handbackNote);
-        } else if (ev.key === 'Escape') {
-          ev.preventDefault();
-          el.handbackNote?.blur?.();
-        }
-      });
-      el.lbHandbackNote?.addEventListener('keydown', (ev) => {
-        if (ev.key === 'Enter') {
-          ev.preventDefault();
-          void handBackToAgent(el.lbHandbackNote);
-        } else if (ev.key === 'Escape') {
-          ev.preventDefault();
-          el.lbHandbackNote?.blur?.();
-        }
-      });
-
-      const onToggleAgentPause = () => {
-        if (state.coop.paused) {
-          void resumeAgentExecution({ note: el.agentPausedNote?.value || '' });
-        } else {
-          void pauseAgentExecution('manual');
-        }
-      };
-      el.btnAgentPauseStandby?.addEventListener('click', onToggleAgentPause);
-      el.btnAgentPauseInline?.addEventListener('click', onToggleAgentPause);
-      el.btnAgentResume?.addEventListener('click', () => {
-        void resumeAgentExecution({ note: el.agentPausedNote?.value || '' });
-      });
-      el.btnAgentAbort?.addEventListener('click', () => {
-        void resumeAgentExecution({ abort: true });
-      });
-      el.agentPausedNote?.addEventListener('keydown', (ev) => {
-        if (ev.key === 'Enter') {
-          ev.preventDefault();
-          void resumeAgentExecution({ note: el.agentPausedNote?.value || '' });
-        } else if (ev.key === 'Escape') {
-          ev.preventDefault();
-          el.agentPausedNote?.blur?.();
-        }
-      });
-
-      el.lbTakeoverToggle?.addEventListener('click', () => {
-        setTakeoverMode(!state.takeover);
-      });
-
-      if (el.lbTakeoverLayer) {
-        if (typeof SHARED?.createTakeoverDragTracker === 'function') {
-          lbTakeoverDragTracker = SHARED.createTakeoverDragTracker({
-            layerEl: el.lbTakeoverLayer,
-            mapPoint: mapLightboxClientPoint,
-            isEnabled: () => Boolean(!IS_VIEWER && state.takeover && state.expanded),
-            stopPropagation: true,
-            onClick(pt) {
-              clearTimeout(takeoverClickTimer);
-              takeoverClickTimer = setTimeout(() => {
-                takeoverClickTimer = null;
-                void sendTakeoverInput({ action: 'click', nx: pt.nx, ny: pt.ny }, pt);
-              }, 180);
-            },
-            onDrag(drag) {
-              clearTimeout(takeoverClickTimer);
-              takeoverClickTimer = null;
-              const payload = {
-                action: 'drag',
-                fromNx: drag.fromNx,
-                fromNy: drag.fromNy,
-                toNx: drag.toNx,
-                toNy: drag.toNy,
-                durationMs: drag.durationMs,
-              };
-              if (Array.isArray(drag.modifiers) && drag.modifiers.length > 0) {
-                payload.modifiers = drag.modifiers;
-              }
-              void sendTakeoverInput(payload, drag.toPt);
-            },
-          });
-        } else {
-          el.lbTakeoverLayer.addEventListener('pointerdown', (ev) => {
-            if (!state.takeover || !state.expanded) return;
-            ev.stopPropagation();
-          });
-        }
-        el.lbTakeoverLayer.addEventListener('click', (ev) => {
-          if (!state.takeover || !state.expanded) return;
-          ev.stopPropagation();
-          if (lbTakeoverDragTracker?.wasRecentlyHandled?.()) return;
-          if (ev.button !== undefined && ev.button !== 0) return;
-          const pt = mapLightboxClientPoint(ev.clientX, ev.clientY);
-          if (!pt) return;
-          if (Number(ev.detail || 1) >= 2) {
-            clearTimeout(takeoverClickTimer);
-            takeoverClickTimer = null;
-            return;
-          }
-          clearTimeout(takeoverClickTimer);
-          takeoverClickTimer = setTimeout(() => {
-            takeoverClickTimer = null;
-            void sendTakeoverInput({ action: 'click', nx: pt.nx, ny: pt.ny }, pt);
-          }, 180);
-        });
-        el.lbTakeoverLayer.addEventListener('dblclick', (ev) => {
-          if (!state.takeover || !state.expanded) return;
-          ev.preventDefault();
-          ev.stopPropagation();
-          lbTakeoverDragTracker?.cancel?.();
-          clearTimeout(takeoverClickTimer);
-          takeoverClickTimer = null;
-          const pt = mapLightboxClientPoint(ev.clientX, ev.clientY);
-          if (pt) {
-            void sendTakeoverInput({ action: 'double_click', nx: pt.nx, ny: pt.ny }, pt);
-          }
-        });
-        el.lbTakeoverLayer.addEventListener('contextmenu', (ev) => {
-          if (!state.takeover || !state.expanded) return;
-          ev.preventDefault();
-          ev.stopPropagation();
-          const pt = mapLightboxClientPoint(ev.clientX, ev.clientY);
-          if (pt) {
-            void sendTakeoverInput({ action: 'right_click', nx: pt.nx, ny: pt.ny }, pt);
-          }
-        });
-        el.lbTakeoverLayer.addEventListener(
-          'wheel',
-          (ev) => {
-            if (!state.takeover || !state.expanded) return;
-            ev.preventDefault();
-            ev.stopPropagation();
-            const pt = mapLightboxClientPoint(ev.clientX, ev.clientY);
-            if (!pt) return;
-            const dx = Math.round(Number(ev.deltaX || 0));
-            const dy = Math.round(Number(ev.deltaY || 0));
-            if (!pendingTakeoverWheel) {
-              pendingTakeoverWheel = { nx: pt.nx, ny: pt.ny, dx, dy };
-            } else {
-              pendingTakeoverWheel.nx = pt.nx;
-              pendingTakeoverWheel.ny = pt.ny;
-              pendingTakeoverWheel.dx += dx;
-              pendingTakeoverWheel.dy += dy;
-            }
-            if (!takeoverWheelTimer) {
-              takeoverWheelTimer = setTimeout(() => {
-                takeoverWheelTimer = null;
-                const batch = pendingTakeoverWheel;
-                pendingTakeoverWheel = null;
-                if (batch && (batch.dx !== 0 || batch.dy !== 0)) {
-                  void sendTakeoverInput({
-                    action: 'scroll',
-                    nx: batch.nx,
-                    ny: batch.ny,
-                    dx: batch.dx,
-                    dy: batch.dy,
-                  });
-                }
-              }, 70);
-            }
-          },
-          { passive: false },
-        );
-      }
     }
 
     el.btnCollapsePreview?.addEventListener('click', (ev) => {
@@ -2789,8 +1356,11 @@
     xrayCtrl.wireEvents();
     annotationsCtrl.wireEvents();
     activityCtrl.wireEvents();
+    windowsCtrl.wireEvents();
+    coopUiCtrl.wireEvents();
     macrosCtrl.wireEvents();
     recordingsCtrl.wireEvents();
+    streamCtrl.wireEvents();
 
     el.btnAutoFollow?.addEventListener('click', () => {
       state.autoFollow = !state.autoFollow;
@@ -2931,21 +1501,6 @@
     el.btnVdisp?.addEventListener('click', onToggleVdisp);
     el.btnVdispInline?.addEventListener('click', onToggleVdisp);
 
-    el.btnMoveVdisp?.addEventListener('click', async () => {
-      const win = getSelectedWindow();
-      if (!win) return;
-      el.btnMoveVdisp.disabled = true;
-      try {
-        if (win.inVirtualDisplay) {
-          await moveWindowToMainDisplay(win);
-        } else {
-          await moveWindowToVirtualDisplay(win);
-        }
-      } finally {
-        el.btnMoveVdisp.disabled = false;
-      }
-    });
-
     const setRevokeVisual = (armed) => {
       for (const rBtn of [el.btnRevoke, el.btnRevokeInline]) {
         if (!rBtn) continue;
@@ -3009,7 +1564,7 @@
         if (convChanged) {
           state.activityFullLoaded = false;
         }
-        if (convChanged && !unloaded && (sseSource || sseReconnectTimer)) {
+        if (convChanged && !unloaded && streamCtrl.hasSsePending()) {
           connectEventSource();
         }
         void apiFetch('/api/host/context', {
@@ -3019,8 +1574,7 @@
           .then((res) => {
             if (!convChanged && state.sseConnected && res?.ok) return;
             if (!unloaded && !document.hidden) {
-              clearTimeout(stateHintTimer);
-              stateHintTimer = null;
+              streamCtrl.clearStateHintTimer();
               void pollState({ force: true });
               if (convChanged && state.activityOpen && !IS_VIEWER) {
                 void loadFullActivityTimeline();
@@ -3087,143 +1641,24 @@
       }
     });
 
-    lastPaneVisible = isPaneLayoutVisible();
-    const syncPaneVisibility = ({ forceReconnect = false } = {}) => {
-      if (unloaded) return;
-      const visible = isPaneLayoutVisible();
-      const becameVisible = visible && !lastPaneVisible;
-      lastPaneVisible = visible;
-      if (visible) {
-        if (becameVisible || forceReconnect) {
-          state.sseSuperseded = false;
-          void pollState();
-          scheduleStatePoll();
-          if (!state.sseConnected && !sseSource) {
-            state.sseBackoffMs = SSE_RECONNECT_BASE_MS;
-            connectEventSource();
-          }
-          requestHostContext();
-          requestHostTheme();
-          if (!state.paused && (IS_VIEWER || state.previewOpen)) {
-            scheduleNextFrame(20);
-          }
-        }
-      } else {
-        closeEventSource();
-        stopFrameLoop();
-        hideAllVirtualCursors();
-      }
-    };
-
-    document.addEventListener('visibilitychange', () => {
-      syncPaneVisibility({ forceReconnect: !document.hidden });
-    });
-
-    window.addEventListener('resize', () => {
-      syncPaneVisibility();
-      syncOverLightboxLayout();
-    });
-
-    window.addEventListener('focus', () => {
-      if (state.sseSuperseded && isPaneLayoutVisible() && !sseSource) {
-        syncPaneVisibility({ forceReconnect: true });
-      }
-    });
-
-    if (!IS_VIEWER && typeof ResizeObserver === 'function' && document.documentElement) {
-      try {
-        paneResizeObserver = new ResizeObserver(() => {
-          syncPaneVisibility();
-        });
-        paneResizeObserver.observe(document.documentElement);
-      } catch {
-        paneResizeObserver = null;
-      }
-    }
-
-    const lbBarForObs =
-      el.lightboxBar || el.lightbox?.querySelector?.('.lightbox-bar') || document.querySelector?.('.lightbox-bar') || null;
-    if (!IS_VIEWER && typeof ResizeObserver === 'function' && lbBarForObs) {
-      try {
-        lbBarResizeObserver = new ResizeObserver(() => {
-          syncOverLightboxLayout();
-        });
-        lbBarResizeObserver.observe(lbBarForObs);
-        for (const cap of [el.agentPausedBar, el.guardrailCapsule, el.guidedStepCapsule, el.watchdogCapsule]) {
-          if (cap) lbBarResizeObserver.observe(cap);
-        }
-      } catch {
-        lbBarResizeObserver = null;
-      }
-    }
-
     window.addEventListener('beforeunload', () => {
       unloaded = true;
-      if (paneResizeObserver) {
-        try {
-          paneResizeObserver.disconnect();
-        } catch {
-          // Ignore teardown errors.
-        }
-        paneResizeObserver = null;
-      }
-      if (lbBarResizeObserver) {
-        try {
-          lbBarResizeObserver.disconnect();
-        } catch {
-          // Ignore teardown errors.
-        }
-        lbBarResizeObserver = null;
-      }
-      stopFrameLoop();
-      closeEventSource();
-      stopRecDurationTimer();
-      clearInterval(guardrailTickTimer);
-      guardrailTickTimer = null;
-      clearTimeout(takeoverClickTimer);
-      takeoverClickTimer = null;
-      clearTimeout(takeoverWheelTimer);
-      takeoverWheelTimer = null;
-      pendingTakeoverWheel = null;
-      lbTakeoverDragTracker?.destroy?.();
-      lbTakeoverDragTracker = null;
+      streamCtrl.destroy();
+      coopUiCtrl.destroy();
+      windowsCtrl.destroy();
       xrayCtrl.destroy();
       annotationsCtrl.destroy();
       activityCtrl.destroy();
       macrosCtrl.destroy();
       recordingsCtrl.destroy();
-      clearTimeout(pollTimer);
-      pollTimer = null;
-      clearTimeout(stateHintTimer);
-      stateHintTimer = null;
+      stopRecDurationTimer();
       toastCtrl.hide();
       clearTimeout(state.revokeTimer);
+      state.revokeTimer = null;
       stageCursorOverlay?.destroy();
       lbCursorOverlay?.destroy();
       viewport.destroy();
     });
-  }
-
-  function scheduleStatePoll() {
-    clearTimeout(pollTimer);
-    pollTimer = null;
-    if (unloaded) return;
-    let delayMs;
-    if (state.sseConnected) {
-      delayMs = STATE_POLL_SSE_MS;
-    } else {
-      const fastCursorPoll =
-        state.agentActive && (IS_VIEWER || state.previewOpen) && state.virtualCursorEnabled && !state.paused;
-      delayMs = fastCursorPoll ? STATE_POLL_ACTIVE_MS : STATE_POLL_MS;
-    }
-    pollTimer = setTimeout(async () => {
-      pollTimer = null;
-      if (unloaded) return;
-      if (isPaneLayoutVisible()) {
-        await pollState();
-      }
-      if (!unloaded) scheduleStatePoll();
-    }, delayMs);
   }
 
   async function loadUserSettings({ initial = false } = {}) {
@@ -3326,7 +1761,7 @@
     .then(() => (unloaded ? null : pollState({ force: true })))
     .then(() => {
       if (unloaded) return;
-      if (!sseSource && !state.sseSuperseded) {
+      if (!streamCtrl.isSseOpen() && !state.sseSuperseded) {
         connectEventSource();
       }
       if (IS_VIEWER || state.previewOpen) scheduleNextFrame(30);

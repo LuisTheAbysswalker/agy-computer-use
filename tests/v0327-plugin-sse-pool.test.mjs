@@ -1,16 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
+import { parseHtmlScriptAssets, readUiFile } from './helpers/ui-loader.mjs';
 
 import { createLivePaneServer } from '../src/sidecar/server.mjs';
 import { MAX_PLUGIN_SSE_CLIENTS } from '../src/sidecar/events.mjs';
-
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = join(__dirname, '..');
-const UI_DIR = join(REPO_ROOT, 'src', 'sidecar', 'ui');
 
 function createMockBridge() {
   return {
@@ -337,8 +331,7 @@ function bootPluginAuxSandbox({ initialWidth = 0, initialHeight = 0 } = {}) {
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
 
-  const src = readFileSync(join(UI_DIR, 'app.js'), 'utf8');
-  const sharedSrc = readFileSync(join(UI_DIR, 'shared.js'), 'utf8');
+  const sharedSrc = readUiFile('shared.js');
   vm.runInNewContext(sharedSrc, sandbox, { filename: 'shared.js' });
   sandbox.AgyCuShared = {
     ...sandbox.AgyCuShared,
@@ -361,7 +354,10 @@ function bootPluginAuxSandbox({ initialWidth = 0, initialHeight = 0 } = {}) {
     },
     createHudMeter: () => ({ reset() {}, recordFrame() {}, getText: () => '' }),
   };
-  vm.runInNewContext(src, sandbox, { filename: 'app.js' });
+  for (const scriptName of parseHtmlScriptAssets('index.html')) {
+    if (scriptName === 'shared.js' || scriptName === 'i18n.js' || scriptName === 'viewport.js') continue;
+    vm.runInNewContext(readUiFile(scriptName), sandbox, { filename: scriptName });
+  }
 
   const flush = async () => {
     for (let i = 0; i < 16; i++) await Promise.resolve();

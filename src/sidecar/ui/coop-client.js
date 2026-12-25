@@ -363,6 +363,67 @@
     });
   }
 
+  /**
+   * Merge an incoming Coop snapshot into `state.coop`, returning pause-transition toast info.
+   */
+  function mergeCoopState(state, raw, { onAnnotations = null } = {}) {
+    if (!state?.coop || !raw || typeof raw !== 'object') {
+      return { applied: false, pauseToastKey: '', pauseToastFallback: '' };
+    }
+    const src = raw.coop && typeof raw.coop === 'object' ? raw.coop : raw;
+    const wasPaused = Boolean(state.coop.paused);
+    if (typeof src.paused === 'boolean') {
+      state.coop.paused = src.paused;
+    }
+    if (src.reason !== undefined) {
+      state.coop.reason = String(src.reason || '');
+    }
+    if (src.pausedAt !== undefined) {
+      state.coop.pausedAt = Number(src.pausedAt || 0);
+    }
+    if (src.pendingGuardrail !== undefined) {
+      state.coop.pendingGuardrail = src.pendingGuardrail && src.pendingGuardrail.id ? src.pendingGuardrail : null;
+    }
+    if (src.activeAnnotations !== undefined) {
+      if (typeof onAnnotations === 'function') {
+        onAnnotations(src.activeAnnotations);
+      } else {
+        state.coop.activeAnnotations = src.activeAnnotations || null;
+      }
+    }
+    if (src.guidedStep !== undefined) {
+      state.coop.guidedStep = src.guidedStep && src.guidedStep.id ? src.guidedStep : null;
+    }
+    if (src.watchdogAlert !== undefined) {
+      state.coop.watchdogAlert = src.watchdogAlert && src.watchdogAlert.id ? src.watchdogAlert : null;
+    }
+    if (src.takeoverSummary !== undefined) {
+      state.coop.takeoverSummary =
+        src.takeoverSummary && Number(src.takeoverSummary.count || 0) > 0 ? src.takeoverSummary : null;
+      if (!state.coop.takeoverSummary) {
+        state.localTakeoverCount = 0;
+      }
+    }
+    let pauseToastKey = '';
+    let pauseToastFallback = '';
+    if (!wasPaused && state.coop.paused) {
+      const r = String(state.coop.reason || '').toLowerCase();
+      if (r === 'double_esc' || r === 'doubleesc' || r === 'esc') {
+        pauseToastKey = 'coop.toast_paused_double_esc';
+        pauseToastFallback = 'Agent paused via Double-Esc';
+      } else if (r === 'mouse_override' || r === 'human_mouse_override' || r === 'humanmouseoverride') {
+        pauseToastKey = 'coop.toast_paused_mouse';
+        pauseToastFallback = 'Physical mouse moved — Agent paused';
+      }
+    }
+    return { applied: true, pauseToastKey, pauseToastFallback };
+  }
+
+  function getEffectiveTakeoverCount(state) {
+    const serverCount = Number(state?.coop?.takeoverSummary?.count || 0);
+    return Math.max(serverCount, Number(state?.localTakeoverCount || 0));
+  }
+
   globalScope.AgyCuCoopClient = {
     parseSseData,
     normalizeGuardrailEvent,
@@ -371,6 +432,8 @@
     formatGuardrailSummary,
     computeGuardrailRemainingSec,
     postTakeoverInput,
+    mergeCoopState,
+    getEffectiveTakeoverCount,
     createCoopClient,
   };
 })(window);

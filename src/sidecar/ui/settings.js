@@ -163,6 +163,16 @@
   });
   state.profileSets = toolsCtrl.normalizeProfileSets({});
 
+  const cursorCtrl = window.AgyCuSettingsCursor.createSettingsCursorController({
+    state,
+    $,
+    t,
+    SHARED,
+    apiFetch,
+    showToast,
+    flashSaved,
+  });
+
   const driverCtrl = window.AgyCuSettingsDriver.createSettingsDriverController({
     state,
     $,
@@ -173,8 +183,28 @@
     flashSaved,
     syncCollapsibleCard,
     loadDiagnostics,
+    cursorCtrl,
     renderToolsSection: () => toolsCtrl.renderToolsSection(),
     renderPackedGuideBanner: () => toolsCtrl.renderPackedGuideBanner(),
+  });
+
+  const diagnosticsCtrl = window.AgyCuSettingsDiagnostics.createSettingsDiagnosticsController({
+    state,
+    BOOT,
+    IS_EMBEDDED_HOST,
+    fallbackVersion: '0.7.1',
+    $,
+    t,
+    SHARED,
+    apiFetch,
+    showToast,
+    flashSaved,
+    savePatch,
+    switchTab,
+    renderPermissionsCollapse,
+    isPackedProfile: (profile) => toolsCtrl.isPackedProfile(profile),
+    renderPerfSparkline: (cs) => toolsCtrl.renderPerfSparkline(cs),
+    loadAll,
   });
 
   function renderLangControls(langPref) {
@@ -309,409 +339,9 @@
 
     $('kpi-profile').textContent = s.toolProfile;
 
-    renderDoubleEscMonitorHint();
+    diagnosticsCtrl.renderDoubleEscMonitorHint();
     updateSectionHeader();
     toolsCtrl.renderToolsSection();
-  }
-
-  function renderDoubleEscMonitorHint() {
-    const d = state.diagnostics;
-    const s = state.settings;
-    const globalMon =
-      d?.pip?.globalMonitorAvailable !== undefined
-        ? d.pip.globalMonitorAvailable
-        : d?.coop?.globalMonitorAvailable;
-    const shouldWarn = Boolean(
-      d?.platform === 'darwin' &&
-        globalMon === false &&
-        s?.doubleEscPause !== false,
-    );
-
-    let hintEl = $('double-esc-monitor-hint');
-    if (!hintEl && shouldWarn) {
-      const toggle = $('set-double-esc-pause');
-      const row = toggle?.closest?.('.row-item') || null;
-      const rowInfo = row?.querySelector?.('.row-info') || null;
-      const host = rowInfo || $('coop-guardrails-body') || $('card-coop-guardrails') || toggle?.parentNode || null;
-      if (host && typeof document.createElement === 'function') {
-        hintEl = document.createElement('div');
-        hintEl.id = 'double-esc-monitor-hint';
-        hintEl.className = 'driver-banner driver-banner-warn';
-        hintEl.setAttribute('role', 'status');
-        if (hintEl.style) {
-          hintEl.style.margin = rowInfo ? '8px 0 0 0' : '8px 20px 4px';
-          hintEl.style.padding = '8px 10px';
-          hintEl.style.fontSize = '12px';
-        }
-        host.append(hintEl);
-      }
-    }
-    if (!hintEl) return;
-    hintEl.classList.toggle('hidden', !shouldWarn);
-    if (shouldWarn) {
-      hintEl.textContent = t('settings.coop.double_esc_monitor_warn');
-    }
-  }
-
-  function renderDiagnostics() {
-    const d = state.diagnostics;
-    if (!d) return;
-
-    const verText = `v${d.version || BOOT.version || '0.7.1'}`;
-    if ($('nav-version')) $('nav-version').textContent = verText;
-    if ($('about-version')) $('about-version').textContent = verText;
-
-    // Driver KPI
-    const drv = d.bridge || {};
-    $('kpi-driver').textContent = drv.binaryFound
-      ? drv.serverInfo?.version
-        ? `v${drv.serverInfo.version}`
-        : d.cliVersion || t('kpi.driver_installed')
-      : t('kpi.driver_missing');
-    $('kpi-driver-sub').textContent = drv.binaryPath || t('kpi.driver_not_found');
-    if ($('kpi-driver-dot')) {
-      $('kpi-driver-dot').className = `status-dot ${drv.binaryFound ? 'dot-ok' : 'dot-warn'}`;
-    }
-
-    // Permissions KPI + Quick-Jump Card
-    const perms = d.permissions;
-    const pip = d.pip || {};
-    const permDot = $('kpi-perms-dot');
-    const permCard = $('card-permissions');
-    const setPermPill = (elId, stateKind, text) => {
-      const el = $(elId);
-      if (!el) return;
-      el.textContent = text;
-      el.className = `status-pill${stateKind ? ` ${stateKind}` : ''}`;
-    };
-
-    if (d.platform !== 'darwin') {
-      $('kpi-perms').textContent = t('kpi.perms_not_needed');
-      $('kpi-perms-sub').textContent = d.platform;
-      if ($('btn-grant-perms')) $('btn-grant-perms').disabled = true;
-      if (permCard) permCard.classList.add('hidden');
-      if (permDot) permDot.className = 'status-dot dot-ok';
-    } else {
-      if (permCard) permCard.classList.remove('hidden');
-      if (perms) {
-        const bothOk = perms.accessibility && perms.screenRecording;
-        $('kpi-perms').textContent = bothOk ? t('kpi.perms_ready') : t('kpi.perms_missing');
-        $('kpi-perms-sub').textContent = t('kpi.perms_sub', {
-          acc: perms.accessibility ? t('kpi.perms_on') : t('kpi.perms_off'),
-          scr: perms.screenRecording ? t('kpi.perms_on') : t('kpi.perms_off'),
-        });
-        if (permDot) permDot.className = `status-dot ${bothOk ? 'dot-ok' : 'dot-warn'}`;
-        setPermPill(
-          'perm-acc-pill',
-          perms.accessibility ? 'ok' : 'warn',
-          perms.accessibility ? t('perm.status.granted') : t('perm.status.missing'),
-        );
-        setPermPill(
-          'perm-scr-pill',
-          perms.screenRecording ? 'ok' : 'warn',
-          perms.screenRecording ? t('perm.status.granted') : t('perm.status.missing'),
-        );
-      } else {
-        $('kpi-perms').textContent = t('common.unknown');
-        $('kpi-perms-sub').textContent = t('kpi.perms_unconnected');
-        if (permDot) permDot.className = 'status-dot';
-        setPermPill('perm-acc-pill', '', t('perm.status.unknown'));
-        setPermPill('perm-scr-pill', '', t('perm.status.unknown'));
-      }
-      if (pip.nativeScreenCaptureAccess === true) {
-        setPermPill('perm-agy-pill', 'ok', t('perm.status.gpu_ready'));
-      } else if (pip.nativeScreenCaptureAccess === false) {
-        setPermPill('perm-agy-pill', 'warn', t('perm.status.missing'));
-      } else {
-        setPermPill('perm-agy-pill', '', t('perm.status.unknown'));
-      }
-      const btnPermAgy = $('btn-perm-agy');
-      if (btnPermAgy) {
-        btnPermAgy.className = pip.nativeScreenCaptureAccess === true ? 'btn-secondary' : 'btn-primary';
-      }
-      const allThreeReady = Boolean(perms?.accessibility && perms?.screenRecording && pip.nativeScreenCaptureAccess === true);
-      const permSummaryPill = $('perm-summary-pill');
-      if (permSummaryPill) {
-        if (allThreeReady) {
-          permSummaryPill.textContent = t('perm.summary.all_ready');
-          permSummaryPill.className = 'status-pill ok';
-        } else if (perms || typeof pip.nativeScreenCaptureAccess === 'boolean') {
-          permSummaryPill.textContent = t('perm.summary.needs_attention');
-          permSummaryPill.className = 'status-pill warn';
-        } else {
-          permSummaryPill.className = 'status-pill hidden';
-        }
-      }
-      if (!state.permsUserToggled) {
-        state.permsCollapsed = allThreeReady;
-      } else if (!allThreeReady) {
-        state.permsCollapsed = false;
-      }
-      renderPermissionsCollapse();
-    }
-
-    // Profile KPI (preserve packed surface counts once settings are loaded)
-    if (!toolsCtrl.isPackedProfile(state.settings?.toolProfile)) {
-      const enabledTools = d.policySummary?.enabledCount ?? '--';
-      const totalTools = d.policySummary?.totalCount ?? '--';
-      $('kpi-profile-sub').textContent = t('kpi.profile_sub', { enabled: enabledTools, total: totalTools });
-    }
-
-    // Perf KPI
-    const cs = d.captureStats || {};
-    const savedKb = Math.round((cs.bytesSaved || 0) / 1024);
-    $('kpi-perf').textContent = cs.avgLatencyMs ? `${cs.avgLatencyMs} ms` : t('kpi.perf_idle');
-    $('kpi-perf-sub').textContent = t('kpi.perf_sub', { kb: savedKb, hits: cs.coalescedHits || 0 });
-    if ($('kpi-perf-dot')) {
-      $('kpi-perf-dot').className = `status-dot ${cs.avgLatencyMs ? 'dot-ok' : 'dot-accent'}`;
-    }
-    toolsCtrl.renderPerfSparkline(cs);
-
-    // Telemetry toggle
-    if (typeof d.telemetryEnabled === 'boolean') {
-      $('toggle-telemetry').checked = d.telemetryEnabled;
-      $('telemetry-detail').textContent = d.telemetryEnabled ? t('ops.tele.on') : t('ops.tele.off');
-    }
-
-    // CDP status
-    const cdp = d.cdp || {};
-    const pill = $('cdp-pill');
-    if (!cdp.enabled) {
-      pill.textContent = t('ops.cdp.disabled');
-      pill.className = 'status-pill';
-      $('cdp-detail').textContent = t('ops.cdp.disabled_desc');
-    } else if (cdp.mounted) {
-      pill.textContent = t('ops.cdp.mounted', { port: cdp.cdpPort });
-      pill.className = 'status-pill ok';
-      $('cdp-detail').textContent = t('ops.cdp.mounted_desc', { port: cdp.cdpPort });
-    } else {
-      pill.textContent = t('ops.cdp.no_port');
-      pill.className = 'status-pill warn';
-      $('cdp-detail').textContent = cdp.lastError || t('ops.cdp.no_port_desc');
-    }
-
-    if (d.settingsPath) {
-      $('settings-path-hint').textContent = t('host.reset.path', { path: d.settingsPath });
-    }
-
-    const isFloating = Boolean(pip.supported && pip.visible);
-    if ($('btn-overview-pip-hide')) $('btn-overview-pip-hide').disabled = !isFloating;
-    if ($('btn-pip-hide')) $('btn-pip-hide').disabled = !isFloating;
-
-    const pipDetail = $('pip-status-detail');
-    if (pipDetail) {
-      if (!pip.supported) {
-        pipDetail.textContent = t('pip.status.unsupported');
-      } else if (pip.error) {
-        pipDetail.textContent = t('pip.status.error', { err: pip.error });
-      } else {
-        const cornerKey = `pip.corner.${pip.corner || 'top-left'}`;
-        pipDetail.textContent = t('pip.status.detail', {
-          state: pip.visible ? t('pip.status.visible') : t('pip.status.standby'),
-          corner: t(cornerKey),
-          autohide: pip.autoHideSec
-            ? t('pip.status.autohide_sec', { sec: pip.autoHideSec })
-            : t('pip.status.autohide_manual'),
-        });
-      }
-    }
-    const nativeDetail = $('native-stream-detail');
-    const screenRecBtn = $('btn-open-screen-rec');
-    if (nativeDetail) {
-      if (d.platform !== 'darwin') {
-        nativeDetail.textContent = t('stream.native_gpu.unsupported');
-        if (screenRecBtn) screenRecBtn.classList.add('hidden');
-      } else if (pip.nativeScreenCaptureAccess === true) {
-        nativeDetail.textContent = t('stream.native_gpu.ready');
-        if (screenRecBtn) screenRecBtn.classList.add('hidden');
-      } else if (pip.nativeScreenCaptureAccess === false) {
-        nativeDetail.textContent = t('stream.native_gpu.fallback');
-        if (screenRecBtn) screenRecBtn.classList.remove('hidden');
-      } else {
-        nativeDetail.textContent = t('stream.native_gpu.desc_checking');
-        if (screenRecBtn) screenRecBtn.classList.remove('hidden');
-      }
-    }
-    if (d.updateNotice && !state.updateInfo) {
-      state.updateInfo = d.updateNotice;
-    }
-    renderDoubleEscMonitorHint();
-    renderUpdateState();
-  }
-
-  function notifyHostUpdateNotice(info) {
-    if (!IS_EMBEDDED_HOST) return;
-    try {
-      window.parent?.postMessage(
-        {
-          type: 'agy-cu-update-notice',
-          notice: info
-            ? {
-                hasUpdate: Boolean(info.hasUpdate),
-                latestVersion: String(info.latestVersion || ''),
-                currentVersion: String(info.currentVersion || ''),
-              }
-            : null,
-        },
-        '*',
-      );
-    } catch {
-      // Ignore cross-frame messaging errors.
-    }
-  }
-
-  function renderUpdateState() {
-    const detailEl = $('update-detail');
-    const checkBtn = $('btn-check-update');
-    const applyBtn = $('btn-apply-update');
-    const navBadge = $('nav-update-pill');
-    if (!detailEl || !checkBtn || !applyBtn) return;
-
-    const info = state.updateInfo;
-    if (state.updateBusy) {
-      checkBtn.disabled = true;
-      applyBtn.disabled = true;
-      return;
-    }
-
-    checkBtn.disabled = false;
-    const checkLabel = $('btn-check-update-label');
-    if (checkLabel) checkLabel.textContent = t('ops.update.check');
-    else checkBtn.textContent = t('ops.update.check');
-    applyBtn.textContent = t('ops.update.apply');
-
-    if (state.updateNotice) {
-      detailEl.textContent = state.updateNotice;
-      applyBtn.classList.add('hidden');
-      navBadge?.classList.add('hidden');
-      return;
-    }
-
-    if (state.updateError) {
-      detailEl.textContent = t('ops.update.failed', { err: state.updateError });
-      applyBtn.classList.add('hidden');
-      navBadge?.classList.add('hidden');
-      return;
-    }
-
-    if (!info) {
-      detailEl.textContent = t('ops.update.idle');
-      applyBtn.classList.add('hidden');
-      navBadge?.classList.add('hidden');
-      return;
-    }
-
-    if (info.hasUpdate) {
-      if (navBadge) {
-        navBadge.textContent = t('ops.update.badge', { ver: info.latestVersion });
-        navBadge.classList.remove('hidden');
-      }
-      if (info.dirtyWorkingTree || info.dirty) {
-        detailEl.textContent = t('ops.update.available_dirty', {
-          latest: info.latestVersion,
-          cur: info.currentVersion,
-        });
-        applyBtn.classList.remove('hidden');
-        applyBtn.disabled = true;
-      } else {
-        const msgPart = info.commitMessage ? ` · ${info.commitMessage}` : '';
-        detailEl.textContent = t('ops.update.available', {
-          latest: info.latestVersion,
-          cur: info.currentVersion,
-          msg: msgPart,
-        });
-        applyBtn.classList.remove('hidden');
-        applyBtn.disabled = false;
-      }
-      return;
-    }
-
-    navBadge?.classList.add('hidden');
-    applyBtn.classList.add('hidden');
-    const shaPart = info.commitSha ? ` (${info.commitSha})` : '';
-    detailEl.textContent = t('ops.update.latest', {
-      cur: info.currentVersion,
-      sha: shaPart,
-    });
-  }
-
-  async function runUpdateCheck({ force = false, silent = false } = {}) {
-    if (state.updateBusy) return;
-    state.updateBusy = true;
-    state.updateError = '';
-    state.updateNotice = '';
-    const detailEl = $('update-detail');
-    if (detailEl && !silent) detailEl.textContent = t('ops.update.checking');
-    renderUpdateState();
-    try {
-      const res = await apiFetch('/api/update/check', {
-        method: 'POST',
-        body: JSON.stringify({ force: Boolean(force) }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
-      state.updateInfo = data;
-      notifyHostUpdateNotice(data);
-      if (!silent) {
-        if (data.hasUpdate) {
-          showToast(t('ops.update.badge', { ver: data.latestVersion }));
-        } else {
-          showToast(t('ops.update.latest', { cur: data.currentVersion, sha: '' }));
-        }
-      }
-    } catch (err) {
-      if (!silent) {
-        state.updateError = err.message || 'unknown';
-        showToast(t('ops.update.failed', { err: state.updateError }), { error: true });
-      }
-    } finally {
-      state.updateBusy = false;
-      renderUpdateState();
-    }
-  }
-
-  async function runApplyUpdate() {
-    if (state.updateBusy) return;
-    state.updateBusy = true;
-    state.updateError = '';
-    state.updateNotice = '';
-    const applyBtn = $('btn-apply-update');
-    const detailEl = $('update-detail');
-    if (applyBtn) applyBtn.textContent = t('ops.update.updating');
-    if (detailEl) detailEl.textContent = t('ops.update.updating');
-    renderUpdateState();
-    try {
-      const res = await apiFetch('/api/update/apply', {
-        method: 'POST',
-        body: JSON.stringify({ autoRefresh: true }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
-      if (data.alreadyLatest) {
-        state.updateInfo = { ...(state.updateInfo || {}), hasUpdate: false, currentVersion: data.newVersion };
-        notifyHostUpdateNotice(state.updateInfo);
-        showToast(t('ops.update.latest', { cur: data.newVersion, sha: '' }));
-        return;
-      }
-      const msg = data.hostReloadCapable
-        ? t('ops.update.applied_refresh', { ver: data.newVersion })
-        : t('ops.update.applied_manual', { ver: data.newVersion });
-      state.updateNotice = msg;
-      showToast(msg);
-      state.updateInfo = { ...(state.updateInfo || {}), hasUpdate: false, currentVersion: data.newVersion };
-      notifyHostUpdateNotice(state.updateInfo);
-      if ($('nav-version')) $('nav-version').textContent = `v${data.newVersion}`;
-      if ($('about-version')) $('about-version').textContent = `v${data.newVersion}`;
-      if (!data.hostReloadCapable) {
-        setTimeout(() => window.location.reload(), 1600);
-      }
-    } catch (err) {
-      state.updateError = err.message || 'update_failed';
-      showToast(t('ops.update.failed', { err: state.updateError }), { error: true });
-    } finally {
-      state.updateBusy = false;
-      renderUpdateState();
-    }
   }
 
   async function loadDiagnostics({ force = false } = {}) {
@@ -721,9 +351,9 @@
       const diagData = await diagRes.json().catch(() => ({}));
       if (diagRes.ok && diagData?.ok) {
         state.diagnostics = diagData;
-        renderDiagnostics();
+        diagnosticsCtrl.renderDiagnostics();
         driverCtrl.renderDriverCockpit();
-        driverCtrl.renderCursorWorkshop();
+        cursorCtrl.renderCursorWorkshop();
       }
     } catch {
       // Non-fatal: keep existing diagnostics snapshot.
@@ -751,7 +381,7 @@
       }
       if (diagRes.ok && diagData?.ok) {
         state.diagnostics = diagData;
-        renderDiagnostics();
+        diagnosticsCtrl.renderDiagnostics();
       }
     } catch (err) {
       showToast(t('toast.load_failed', { err: err.message }), { error: true });
@@ -776,7 +406,7 @@
         state.diagnostics.pip = data.pip;
       }
       renderSettingsControls();
-      renderDiagnostics();
+      diagnosticsCtrl.renderDiagnostics();
       flashSaved();
       if (toastMsg) showToast(toastMsg);
       if ('leftSidebarEntry' in patch || 'customDriverPath' in patch || 'toolProfile' in patch) {
@@ -784,7 +414,7 @@
         const diagData = await diagRes.json().catch(() => ({}));
         if (diagRes.ok && diagData?.ok) {
           state.diagnostics = diagData;
-          renderDiagnostics();
+          diagnosticsCtrl.renderDiagnostics();
         }
         if ('customDriverPath' in patch) {
           await driverCtrl.loadDriverStatus({ force: true, silent: true });
@@ -864,7 +494,9 @@
     });
 
     toolsCtrl.wireEvents();
+    cursorCtrl.wireEvents();
     driverCtrl.wireEvents();
+    diagnosticsCtrl.wireEvents();
 
     $('btn-open-aux')?.addEventListener('click', () => {
       if (IS_EMBEDDED_HOST) {
@@ -884,6 +516,8 @@
           method: 'POST',
           body: JSON.stringify({ conversationId: ev.data.conversationId }),
         }).catch(() => {});
+      } else if (ev.data.type === 'agy-cu-focus-update') {
+        diagnosticsCtrl.focusUpdateSection();
       }
     });
 
@@ -996,135 +630,6 @@
       });
     });
 
-    $('btn-open-repo')?.addEventListener('click', async () => {
-      try {
-        await apiFetch('/api/host/open-repo', { method: 'POST', body: '{}' });
-      } catch {
-        window.open('https://github.com/LuisTheAbysswalker/agy-computer-use', '_blank', 'noopener,noreferrer');
-      }
-    });
-    $('set-auto-check-updates')?.addEventListener('change', (ev) => {
-      savePatch({ autoCheckUpdates: ev.target.checked });
-    });
-    $('set-auto-install-updates')?.addEventListener('change', (ev) => {
-      savePatch({ autoInstallUpdates: ev.target.checked });
-    });
-    $('btn-check-update')?.addEventListener('click', () => {
-      void runUpdateCheck({ force: true, silent: false });
-    });
-
-    $('btn-apply-update')?.addEventListener('click', () => {
-      void runApplyUpdate();
-    });
-
-    $('nav-update-pill')?.addEventListener('click', () => {
-      switchTab('overview');
-      $('btn-apply-update')?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
-    });
-
-    $('btn-reload-plugin')?.addEventListener('click', async () => {
-      const btn = $('btn-reload-plugin');
-      if (!btn || btn.disabled) return;
-      btn.disabled = true;
-      btn.textContent = t('ops.reload.busy');
-      try {
-        const res = await apiFetch('/api/plugin/reload', {
-          method: 'POST',
-          body: JSON.stringify({ reloadHost: true }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
-        showToast(data.hostReloadCapable ? t('ops.reload.ok_refresh') : t('ops.reload.ok_manual'));
-        if (!data.hostReloadCapable) {
-          setTimeout(() => window.location.reload(), 1600);
-        } else {
-          setTimeout(() => {
-            btn.disabled = false;
-            btn.textContent = t('ops.reload.btn');
-          }, 4500);
-        }
-      } catch (err) {
-        btn.disabled = false;
-        btn.textContent = t('ops.reload.btn');
-        showToast(t('ops.reload.failed', { err: err.message || 'failed' }), { error: true });
-      }
-    });
-
-    async function openPermissionTarget(target, successToastKey) {
-      try {
-        const res = await apiFetch('/api/permissions/open', {
-          method: 'POST',
-          body: JSON.stringify({ target }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
-        showToast(t(successToastKey));
-      } catch (err) {
-        showToast(err.message, { error: true });
-      }
-    }
-
-    $('btn-open-screen-rec')?.addEventListener('click', () => {
-      void openPermissionTarget('antigravity_screen_recording', 'perm.toast.opened_agy');
-    });
-    $('btn-perm-acc')?.addEventListener('click', () => {
-      void openPermissionTarget('accessibility', 'perm.toast.opened_acc');
-    });
-    $('btn-perm-scr')?.addEventListener('click', () => {
-      void openPermissionTarget('screen_recording', 'perm.toast.opened_scr');
-    });
-    $('btn-perm-agy')?.addEventListener('click', () => {
-      void openPermissionTarget('antigravity_screen_recording', 'perm.toast.opened_agy');
-    });
-    $('btn-reveal-cua')?.addEventListener('click', () => {
-      void openPermissionTarget('reveal_cua_app', 'perm.toast.revealed');
-    });
-    $('btn-reveal-agy')?.addEventListener('click', () => {
-      void openPermissionTarget('reveal_antigravity_app', 'perm.toast.revealed');
-    });
-
-    $('btn-grant-perms')?.addEventListener('click', async () => {
-      try {
-        const res = await apiFetch('/api/permissions/grant', { method: 'POST', body: '{}' });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
-        showToast(t('toast.perms_launched'));
-      } catch (err) {
-        showToast(err.message, { error: true });
-      }
-    });
-
-    $('toggle-telemetry')?.addEventListener('change', async (ev) => {
-      const enabled = ev.target.checked;
-      try {
-        const res = await apiFetch('/api/telemetry', {
-          method: 'POST',
-          body: JSON.stringify({ enabled }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
-        flashSaved(enabled ? t('toast.tele_on') : t('toast.tele_off'));
-        await loadAll();
-      } catch (err) {
-        ev.target.checked = !enabled;
-        showToast(err.message, { error: true });
-      }
-    });
-
-    $('btn-copy-diag')?.addEventListener('click', async () => {
-      try {
-        const text = JSON.stringify({ diagnostics: state.diagnostics, settings: state.settings }, null, 2);
-        const copied = await SHARED.copyTextToClipboard(text);
-        if (copied) {
-          showToast(t('toast.diag_copied'));
-        } else {
-          showToast(t('toast.copy_failed'), { error: true });
-        }
-      } catch {
-        showToast(t('toast.copy_failed'), { error: true });
-      }
-    });
-
     async function triggerPipShow() {
       try {
         const res = await apiFetch('/api/pip/show', {
@@ -1145,7 +650,7 @@
         }
         if (data.pip && state.diagnostics) {
           state.diagnostics.pip = data.pip;
-          renderDiagnostics();
+          diagnosticsCtrl.renderDiagnostics();
         }
       } catch (err) {
         showToast(t('toast.pip_show_failed', { err: err.message }), { error: true });
@@ -1165,7 +670,7 @@
         showToast(t('toast.pip_hidden'));
         if (data.pip && state.diagnostics) {
           state.diagnostics.pip = data.pip;
-          renderDiagnostics();
+          diagnosticsCtrl.renderDiagnostics();
         }
       } catch (err) {
         showToast(t('toast.pip_hide_failed', { err: err.message }), { error: true });
@@ -1392,7 +897,7 @@
         if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
         state.settings = data.settings;
         renderSettingsControls();
-        renderDiagnostics();
+        diagnosticsCtrl.renderDiagnostics();
         void driverCtrl.loadDriverStatus({ force: true, silent: true });
         void loadDiagnostics({ force: true });
         showToast(t('toast.reset_done'));
@@ -1436,31 +941,14 @@
       if (state.resetArmed && $('btn-reset-all')) {
         $('btn-reset-all').textContent = t('host.reset.confirm');
       }
-      if (state.diagnostics) renderDiagnostics();
-      renderDoubleEscMonitorHint();
-      renderUpdateState();
+      if (state.diagnostics) diagnosticsCtrl.renderDiagnostics();
+      diagnosticsCtrl.renderDoubleEscMonitorHint();
+      diagnosticsCtrl.renderUpdateState();
       driverCtrl.renderDriverCockpit();
-      driverCtrl.renderCursorWorkshop();
+      cursorCtrl.renderCursorWorkshop();
       renderCollapsibleCards();
     } finally {
       renderingLang = false;
-    }
-  });
-
-  function focusUpdateSection() {
-    switchTab('overview');
-    const row = $('row-update-section');
-    if (row) {
-      row.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      row.classList.add('row-highlight');
-      setTimeout(() => row.classList.remove('row-highlight'), 1800);
-    }
-  }
-
-  window.addEventListener('message', (ev) => {
-    if (ev.source && ev.source !== window.parent && ev.source !== window) return;
-    if (ev.data && ev.data.type === 'agy-cu-focus-update') {
-      focusUpdateSection();
     }
   });
 
@@ -1488,7 +976,7 @@
   }
   loadAll().then(() => {
     if (state.settings?.autoCheckUpdates !== false) {
-      void runUpdateCheck({ force: false, silent: true });
+      void diagnosticsCtrl.runUpdateCheck({ force: false, silent: true });
     }
   });
 })();
