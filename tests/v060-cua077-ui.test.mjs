@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { listAllUiScripts, runPageScripts } from './helpers/ui-loader.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -373,15 +374,12 @@ function createSettingsHarness({ fetchHandler, lang = 'zh-CN' }) {
   sandbox.globalThis = sandbox;
 
   vm.createContext(sandbox);
-  vm.runInContext(readUi('shared.js'), sandbox);
-  vm.runInContext(readUi('tool-docs-zh.js'), sandbox);
-  vm.runInContext(readUi('i18n.js'), sandbox);
-  vm.runInContext(readUi('settings.js'), sandbox);
+  runPageScripts('settings.html', sandbox);
   return { sandbox, doc };
 }
 
 test('v0.6.0 UI invariants: zero ESM, 0.6.0 lockstep, 4-tab layout, viewer.html untouched, no fake extension install button', () => {
-  for (const file of ['shared.js', 'i18n.js', 'tool-docs-zh.js', 'settings.js', 'app.js', 'pip.js']) {
+  for (const file of listAllUiScripts()) {
     const src = readUi(file);
     assert.doesNotMatch(src, /^\s*(import|export)\s/m, `${file} must remain classic zero-build IIFE`);
     assert.doesNotMatch(src, /\/Users\/lu|Powertools/, `${file} must not leak personal paths or forbidden brand text`);

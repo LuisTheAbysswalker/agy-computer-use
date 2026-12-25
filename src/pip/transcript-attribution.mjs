@@ -10,6 +10,7 @@
 import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { parsePositiveInt } from '../shared/parse-utils.mjs';
 import { buildAppMatchTokens } from './app-match.mjs';
 
 const CONV_DIR_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{7,127}$/;
@@ -173,12 +174,6 @@ function extractMcpToolCalls(entry) {
     }
   }
   return calls;
-}
-
-function parsePositiveInt(val) {
-  if (val === null || val === undefined || val === '' || typeof val === 'boolean') return null;
-  const num = Number(val);
-  return Number.isInteger(num) && num > 0 ? num : null;
 }
 
 export function extractArgIdentifiers(toolArgs, toolName = '') {

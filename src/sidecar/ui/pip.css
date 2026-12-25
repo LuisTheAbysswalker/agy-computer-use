@@ -1,7 +1,6 @@
 /* Codex-inspired frameless Always-on-Top Floating PiP styles (`src/sidecar/ui/pip.css`) */
 
 * {
-  box-sizing: border-box;
   user-select: none;
   -webkit-user-select: none;
 }
@@ -109,10 +108,6 @@ html.native-stream body,
   border: 2px solid rgba(56, 189, 248, 0.22);
   border-top-color: #38bdf8;
   animation: spin 0.9s linear infinite;
-}
-
-@keyframes spin {
-  to { transform: rotate(360deg); }
 }
 
 /* Minimal resting status chip: whisper-quiet 18px breathing dot at rest,
@@ -338,11 +333,6 @@ html:not(.native-host) .pip-top-status:hover,
 
 .pip-dot.error {
   background: #f87171;
-}
-
-@keyframes pulse {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.45; transform: scale(0.85); }
 }
 
 .pip-label {
@@ -1438,37 +1428,7 @@ html:not(.native-host) .pip-gr-btn.pip-gr-deny:hover:not(:disabled),
 }
 
 .takeover-drag-preview {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  z-index: 15;
-  overflow: visible;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.1s ease;
-}
-
-.takeover-drag-preview.visible {
-  opacity: 1;
-}
-
-.takeover-drag-line {
-  stroke: rgba(56, 189, 248, 0.92);
-  stroke-width: 2;
-  stroke-linecap: round;
-  stroke-dasharray: 5 4;
-  filter: drop-shadow(0 0 4px rgba(56, 189, 248, 0.65));
-}
-
-.takeover-drag-dot {
-  fill: rgba(56, 189, 248, 0.95);
-  stroke: rgba(15, 23, 42, 0.9);
-  stroke-width: 1.25;
-}
-
-.takeover-drag-dot-end {
-  fill: #e0f2fe;
+  --takeover-drag-z: 15;
 }
 
 /* Compact PiP (168-224px): wrap coop capsules & action rows cleanly so no button clips */

@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
+import { runPageScripts } from './helpers/ui-loader.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, '..');
@@ -651,11 +652,7 @@ function createSection3AppHarness({
   };
 
   vm.createContext(sandbox);
-  vm.runInContext(readUi('shared.js'), sandbox);
-  vm.runInContext(readUi('coop-client.js'), sandbox);
-  vm.runInContext(readUi('i18n.js'), sandbox);
-  vm.runInContext(readUi('viewport.js'), sandbox);
-  vm.runInContext(readUi('app.js'), sandbox);
+  runPageScripts(mode === 'viewer' ? 'viewer.html' : 'index.html', sandbox);
 
   return {
     sandbox,

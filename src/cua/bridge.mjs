@@ -16,6 +16,7 @@ import {
   RPC_INIT_TIMEOUT_MS,
 } from '../shared/constants.mjs';
 import { NdjsonLineFramer } from '../shared/ndjson.mjs';
+import { normalizeOnOff, normalizeTriState } from '../shared/parse-utils.mjs';
 import { terminateChildProcess } from '../shared/process.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -156,18 +157,6 @@ export function validateCursorConfigPatch(patch) {
   }
 
   return commands;
-}
-
-function normalizeTriState(val) {
-  if (val === true || val === 'on' || val === 'true') return 'on';
-  if (val === false || val === 'off' || val === 'false') return 'off';
-  return 'default';
-}
-
-function normalizeOnOff(val, fallback = 'on') {
-  if (val === true || val === 'on' || val === 'true') return 'on';
-  if (val === false || val === 'off' || val === 'false') return 'off';
-  return fallback;
 }
 
 export function normalizeDriverConfig(rawConfig) {

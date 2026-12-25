@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { listAllUiScripts, runPageScripts } from './helpers/ui-loader.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -428,10 +429,7 @@ function createPipHarness({ fetchHandler, nativeMessages = [] } = {}) {
   sandbox.globalThis = sandbox;
 
   vm.createContext(sandbox);
-  vm.runInContext(readUi('shared.js'), sandbox);
-  vm.runInContext(readUi('coop-client.js'), sandbox);
-  vm.runInContext(readUi('i18n.js'), sandbox);
-  vm.runInContext(readUi('pip.js'), sandbox);
+  runPageScripts('pip.html', sandbox);
   return { sandbox, doc, timers, esInstances };
 }
 
@@ -602,11 +600,7 @@ function createAuxHarness({ mode = 'auxpane', fetchHandler } = {}) {
   sandbox.globalThis = sandbox;
 
   vm.createContext(sandbox);
-  vm.runInContext(readUi('shared.js'), sandbox);
-  vm.runInContext(readUi('coop-client.js'), sandbox);
-  vm.runInContext(readUi('i18n.js'), sandbox);
-  vm.runInContext(readUi('viewport.js'), sandbox);
-  vm.runInContext(readUi('app.js'), sandbox);
+  runPageScripts(mode === 'viewer' ? 'viewer.html' : 'index.html', sandbox);
   return { sandbox, doc, timers, esInstances };
 }
 
@@ -692,16 +686,12 @@ function createSettingsHarness({ fetchHandler } = {}) {
   sandbox.globalThis = sandbox;
 
   vm.createContext(sandbox);
-  vm.runInContext(readUi('shared.js'), sandbox);
-  vm.runInContext(readUi('coop-client.js'), sandbox);
-  vm.runInContext(readUi('tool-docs-zh.js'), sandbox);
-  vm.runInContext(readUi('i18n.js'), sandbox);
-  vm.runInContext(readUi('settings.js'), sandbox);
+  runPageScripts('settings.html', sandbox);
   return { sandbox, doc };
 }
 
 test('zero ES module syntax, v0.4.0 version lockstep, 4-tab settings invariant, and viewer.html admin isolation', () => {
-  const uiJsFiles = ['shared.js', 'coop-client.js', 'i18n.js', 'tool-docs-zh.js', 'pip.js', 'app.js', 'settings.js'];
+  const uiJsFiles = listAllUiScripts();
   for (const file of uiJsFiles) {
     const src = readUi(file);
     assert.doesNotMatch(src, /^\s*(import|export)\s/m, `${file} must be zero-build classic IIFE without ES module syntax`);

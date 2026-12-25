@@ -98,11 +98,11 @@ test('v0.4.0 Swift contract: GlobalCoopMonitor double-Esc <=400ms, opt-in delta 
 test('v0.4.0 Swift contract: preserves existing PiP, ScreenCaptureKit, recording, NSMenu, programmaticMoveDepth & SIGPIPE invariants', () => {
   assert.ok(SWIFT_SRC.includes('cfg.ignoreShadowsSingleWindow = true'));
   assert.ok(SWIFT_SRC.includes('cfg.ignoreShadowsDisplay = true'));
-  assert.ok(SWIFT_SRC.includes('private var programmaticMoveDepth: Int = 0'));
+  assert.match(SWIFT_SRC, /(?:private\s+)?var programmaticMoveDepth: Int = 0/);
   assert.ok(SWIFT_SRC.includes('signal(SIGPIPE, SIG_IGN)'));
   assert.ok(SWIFT_SRC.includes('try? FileHandle.standardOutput.write(contentsOf: Data(line.utf8))'));
   assert.ok(SWIFT_SRC.includes('final class PipMenuBridge'));
-  assert.ok(SWIFT_SRC.includes('private func encodeJsonLiteral'));
+  assert.match(SWIFT_SRC, /(?:private\s+)?func encodeJsonLiteral\b/);
   assert.ok(SWIFT_SRC.includes('NSApp.setActivationPolicy(.accessory)'));
 
   // Cleanup wired on all exit paths

@@ -307,10 +307,70 @@
     };
   }
 
+  function formatPauseReason(reason, translate) {
+    const tr = (key, fallback) => {
+      if (typeof translate === 'function') {
+        const res = translate(key, fallback);
+        if (res && res !== key) return res;
+      }
+      return fallback;
+    };
+    const raw = String(reason || '').trim().toLowerCase();
+    if (!raw || raw === 'manual' || raw === 'user') return tr('coop.paused_reason_manual', 'Paused manually');
+    if (raw === 'double_esc' || raw === 'doubleesc' || raw === 'esc') {
+      return tr('coop.paused_reason_double_esc', 'Paused via Double-Esc');
+    }
+    if (raw === 'mouse_override' || raw === 'human_mouse_override' || raw === 'humanmouseoverride' || raw === 'mouse') {
+      return tr('coop.paused_reason_mouse_override', 'Yielded to physical mouse');
+    }
+    if (raw === 'watchdog_takeover' || raw === 'watchdog') {
+      return tr('coop.paused_reason_watchdog_takeover', 'Paused via Watchdog Takeover');
+    }
+    return tr('coop.paused_reason_generic', 'Agent paused');
+  }
+
+  function formatGuardrailSummary(gr) {
+    if (!gr || typeof gr !== 'object') return '';
+    if (typeof gr.summary === 'string' && gr.summary.trim()) return gr.summary.trim();
+    if (typeof gr.description === 'string' && gr.description.trim()) return gr.description.trim();
+    const tool = String(gr.tool || gr.action || 'Action').trim();
+    const app = String(gr.app || gr.appName || '').trim();
+    return app ? `${tool} · ${app}` : tool;
+  }
+
+  function computeGuardrailRemainingSec(gr, now = Date.now()) {
+    if (!gr || typeof gr !== 'object') return 0;
+    let remainingMs = 0;
+    const expiresAt = Number(gr.expiresAt || gr.deadlineAt || 0);
+    if (expiresAt > 0) {
+      remainingMs = Math.max(0, expiresAt - now);
+    } else if (Number(gr.timeoutMs) > 0 && Number(gr.createdAt) > 0) {
+      remainingMs = Math.max(0, Number(gr.createdAt) + Number(gr.timeoutMs) - now);
+    } else if (Number(gr.remainingMs) > 0) {
+      remainingMs = Number(gr.remainingMs);
+    }
+    return Math.max(0, Math.ceil(remainingMs / 1000));
+  }
+
+  /**
+   * Shared `/api/takeover/input` transport helper.
+   */
+  async function postTakeoverInput(apiFetch, { pid, windowId, inputPayload } = {}) {
+    return postJson(apiFetch, '/api/takeover/input', {
+      pid,
+      windowId,
+      ...(inputPayload || {}),
+    });
+  }
+
   globalScope.AgyCuCoopClient = {
     parseSseData,
     normalizeGuardrailEvent,
     postJson,
+    formatPauseReason,
+    formatGuardrailSummary,
+    computeGuardrailRemainingSec,
+    postTakeoverInput,
     createCoopClient,
   };
 })(window);

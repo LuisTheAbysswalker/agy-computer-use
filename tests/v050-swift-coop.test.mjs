@@ -65,19 +65,23 @@ test('v0.5.0 Swift contract: setKeyInput fails closed unless visible & expanded,
   assert.ok(SWIFT_SRC.includes('func windowWillClose(_ notification: Notification)'));
   assert.ok(SWIFT_SRC.includes('panel.delegate = self'));
 
-  const setExpandedIdx = SWIFT_SRC.indexOf('private func setExpanded(_ want: Bool)');
+  const setExpandedIdx = SWIFT_SRC.indexOf('func setExpanded(_ want: Bool)');
+  assert.ok(setExpandedIdx > 0, 'setExpanded declaration must exist');
   const setExpandedBody = SWIFT_SRC.slice(setExpandedIdx, setExpandedIdx + 300);
   assert.ok(setExpandedBody.includes('if !want {\n            disableKeyInput()\n        }'), 'setExpanded(false) must unconditionally disable key input');
 
-  const hideIdx = SWIFT_SRC.indexOf('private func hidePanel(userInitiated: Bool)');
+  const hideIdx = SWIFT_SRC.indexOf('func hidePanel(userInitiated: Bool)');
+  assert.ok(hideIdx > 0, 'hidePanel declaration must exist');
   const hideBody = SWIFT_SRC.slice(hideIdx, hideIdx + 200);
   assert.ok(hideBody.includes('disableKeyInput()'), 'hidePanel must unconditionally disable key input');
 
-  const snapIdx = SWIFT_SRC.indexOf('private func snapToCorner(_ rawCorner: String)');
+  const snapIdx = SWIFT_SRC.indexOf('func snapToCorner(_ rawCorner: String)');
+  assert.ok(snapIdx > 0, 'snapToCorner declaration must exist');
   const snapBody = SWIFT_SRC.slice(snapIdx, snapIdx + 500);
   assert.ok(snapBody.includes('disableKeyInput()'), 'snapToCorner collapsing expanded panel must disable key input');
 
-  const resetIdx = SWIFT_SRC.indexOf('private func resetLayout()');
+  const resetIdx = SWIFT_SRC.indexOf('func resetLayout()');
+  assert.ok(resetIdx > 0, 'resetLayout declaration must exist');
   const resetBody = SWIFT_SRC.slice(resetIdx, resetIdx + 500);
   assert.ok(resetBody.includes('disableKeyInput()'), 'resetLayout collapsing expanded panel must disable key input');
 });

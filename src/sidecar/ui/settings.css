@@ -63,10 +63,6 @@
   --s-inset: inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
 
-* {
-  box-sizing: border-box;
-}
-
 html,
 body {
   margin: 0;
@@ -80,10 +76,6 @@ body {
   line-height: 1.55;
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
-}
-
-.hidden {
-  display: none !important;
 }
 
 .mono {

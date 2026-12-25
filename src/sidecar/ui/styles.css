@@ -50,10 +50,6 @@
   --cu-stage: #151924;
 }
 
-* {
-  box-sizing: border-box;
-}
-
 html,
 body {
   margin: 0;
@@ -67,10 +63,6 @@ body {
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
-}
-
-.hidden {
-  display: none !important;
 }
 
 /* Aux Pane Shell */
@@ -232,11 +224,6 @@ body {
     0 0 7px color-mix(in srgb, var(--cu-live) 72%, transparent);
   flex-shrink: 0;
   animation: pulse 2.2s ease-in-out infinite;
-}
-
-@keyframes pulse {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.45; transform: scale(0.85); }
 }
 
 .icon-btn {
@@ -524,10 +511,6 @@ button:focus-visible,
   border: 2px solid var(--cu-accent-soft);
   border-top-color: var(--cu-accent);
   animation: spin 0.95s linear infinite;
-}
-
-@keyframes spin {
-  to { transform: rotate(360deg); }
 }
 
 .stage-badge {
@@ -2527,40 +2510,6 @@ body:has(.guardrail-capsule.over-lightbox:not(.hidden)):has(.guided-step-capsule
 .glass-btn-handback.is-busy {
   opacity: 0.55;
   cursor: progress;
-}
-
-.takeover-drag-preview {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  z-index: 3;
-  overflow: visible;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.1s ease;
-}
-
-.takeover-drag-preview.visible {
-  opacity: 1;
-}
-
-.takeover-drag-line {
-  stroke: rgba(56, 189, 248, 0.92);
-  stroke-width: 2;
-  stroke-linecap: round;
-  stroke-dasharray: 5 4;
-  filter: drop-shadow(0 0 4px rgba(56, 189, 248, 0.65));
-}
-
-.takeover-drag-dot {
-  fill: rgba(56, 189, 248, 0.95);
-  stroke: rgba(15, 23, 42, 0.9);
-  stroke-width: 1.25;
-}
-
-.takeover-drag-dot-end {
-  fill: #e0f2fe;
 }
 
 /* v0.7.0 Phase 3: Mission Control, Timeline Replay/Macros, Guardrail Badges, X-Ray Dual-Mode & Recording Gallery */

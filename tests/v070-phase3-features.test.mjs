@@ -12,6 +12,7 @@ import { createSettingsStore } from '../src/shared/settings.mjs';
 import { classifyGuardrailAction, createCoopCoordinator } from '../src/sidecar/coop.mjs';
 import { applyMacroParams, createMacroStore } from '../src/sidecar/macros.mjs';
 import { createLivePaneServer } from '../src/sidecar/server.mjs';
+import { readAllSwiftSource } from './helpers/swift-fixture.mjs';
 
 function makeTempDir(prefix = 'agy-v070-p3-') {
   return mkdtempSync(join(tmpdir(), prefix));
@@ -959,10 +960,10 @@ test('Phase 3 UI static invariants: 4-Tab Settings preserved, Viewer HTML untouc
   }
 
   // Producer/consumer contract: Swift frameGrabbed MUST emit canonical "data" field consumed by manager.mjs
-  const pipSwift = readFileSync(join(root, 'src/pip/swift/05-PipController.swift'), 'utf8');
-  assert.ok(pipSwift.includes('"event": "frameGrabbed"'), '05-PipController.swift must emit frameGrabbed');
+  const pipSwift = readAllSwiftSource(root);
+  assert.ok(pipSwift.includes('"event": "frameGrabbed"'), 'Swift helper must emit frameGrabbed');
   assert.ok(
     pipSwift.includes('"data": jpeg.base64EncodedString()'),
-    '05-PipController.swift must emit canonical "data" key matching manager.mjs',
+    'Swift helper must emit canonical "data" key matching manager.mjs',
   );
 });

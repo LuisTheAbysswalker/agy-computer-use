@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
+import { runPageScripts } from './helpers/ui-loader.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, '..');
@@ -804,11 +805,7 @@ function createAppHarness({ mode = 'auxpane', fetchHandler }) {
   };
 
   vm.createContext(sandbox);
-  vm.runInContext(readUi('shared.js'), sandbox);
-  vm.runInContext(readUi('coop-client.js'), sandbox);
-  vm.runInContext(readUi('i18n.js'), sandbox);
-  vm.runInContext(readUi('viewport.js'), sandbox);
-  vm.runInContext(readUi('app.js'), sandbox);
+  runPageScripts(mode === 'viewer' ? 'viewer.html' : 'index.html', sandbox);
 
   return { sandbox, doc, timers, lbViewport, stageWrap };
 }
@@ -1350,10 +1347,7 @@ test('#6 Settings page renders 4th desktop+browser profile, computes effective t
   sandbox.addEventListener = () => {};
 
   vm.createContext(sandbox);
-  vm.runInContext(readUi('shared.js'), sandbox);
-  vm.runInContext(readUi('coop-client.js'), sandbox);
-  vm.runInContext(readUi('i18n.js'), sandbox);
-  vm.runInContext(readUi('settings.js'), sandbox);
+  runPageScripts('settings.html', sandbox);
   await flushMicrotasks();
   await flushMicrotasks();
 

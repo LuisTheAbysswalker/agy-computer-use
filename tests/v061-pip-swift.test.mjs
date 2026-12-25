@@ -736,7 +736,7 @@ test('P1-5 Swift contract: separates allowKeyInput vs interceptKeyEquivalents an
   assert.ok(!SWIFT_SRC.includes('NSApp.activate'), 'must NEVER steal activation');
 
   // setKeyInput & disableKeyInput separate allowKeyInput vs interceptKeyEquivalents without stealing firstResponder
-  const setKeyStart = SWIFT_SRC.indexOf('private func setKeyInput(');
+  const setKeyStart = SWIFT_SRC.indexOf('func setKeyInput(');
   const buildPanelStart = SWIFT_SRC.indexOf('private func buildPanel()', setKeyStart);
   assert.ok(setKeyStart > 0 && buildPanelStart > setKeyStart);
   const keyBlock = SWIFT_SRC.slice(setKeyStart, buildPanelStart);
@@ -747,7 +747,10 @@ test('P1-5 Swift contract: separates allowKeyInput vs interceptKeyEquivalents an
   assert.ok(keyBlock.includes('panel.interceptKeyEquivalents = false'));
 
   // Both stdin and WKScriptMessageHandler accept optional interceptShortcuts
-  const cmdBlock = SWIFT_SRC.slice(SWIFT_SRC.indexOf('private func handleCommand('), SWIFT_SRC.indexOf('func userContentController('));
+  const cmdStart = SWIFT_SRC.indexOf('private func handleCommand(');
+  const cmdEnd = SWIFT_SRC.indexOf('func setExpanded(', cmdStart);
+  assert.ok(cmdStart > 0 && cmdEnd > cmdStart);
+  const cmdBlock = SWIFT_SRC.slice(cmdStart, cmdEnd);
   const hostBlock = SWIFT_SRC.slice(SWIFT_SRC.indexOf('func userContentController('));
   assert.ok(cmdBlock.includes('strictBoolValue(msg["interceptShortcuts"])'));
   assert.ok(hostBlock.includes('strictBoolValue(body["interceptShortcuts"])'));

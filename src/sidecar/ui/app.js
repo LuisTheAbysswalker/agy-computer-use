@@ -1,7 +1,9 @@
 // Frontend controller for AGY Computer Use Aux Pane & Standalone HD Viewer (`src/sidecar/ui/app.js`).
 (function () {
+  'use strict';
   const { createViewportController } = window.AgyCuViewport || {};
   const SHARED = window.AgyCuShared;
+  const COOP_CLIENT = window.AgyCuCoopClient || {};
   const I18N = window.AgyCuI18n;
   const I18N_FALLBACKS = Object.freeze({
     'aux.rec_start': 'Record 60fps MP4',
@@ -109,28 +111,6 @@
   });
   const getIcon = (name) => ICONS[name] || FALLBACK_ICONS[name] || '';
 
-  function computeContainRect(viewportW, viewportH, sourceW, sourceH) {
-    if (typeof SHARED?.computeContainRect === 'function') {
-      return SHARED.computeContainRect(viewportW, viewportH, sourceW, sourceH);
-    }
-    const vw = Number(viewportW) || 0;
-    const vh = Number(viewportH) || 0;
-    const sw = Number(sourceW) || 0;
-    const sh = Number(sourceH) || 0;
-    if (vw <= 0 || vh <= 0) return { left: 0, top: 0, width: 0, height: 0, scale: 1 };
-    if (sw <= 0 || sh <= 0) return { left: 0, top: 0, width: vw, height: vh, scale: 1 };
-    const scale = Math.min(vw / sw, vh / sh);
-    const width = sw * scale;
-    const height = sh * scale;
-    return {
-      left: (vw - width) / 2,
-      top: (vh - height) / 2,
-      width,
-      height,
-      scale,
-    };
-  }
-
   const DEFAULT_COMPACT_DIM = 680;
   const DEFAULT_EXPANDED_DIM = 1600;
   const DEFAULT_STREAM_QUALITY = 82;
@@ -139,7 +119,6 @@
   const STATE_POLL_SSE_MS = 6500;
   const SSE_RECONNECT_BASE_MS = 1000;
   const SSE_RECONNECT_MAX_MS = 15000;
-  const SESSION_REVOKE_ARM_MS = 3500;
 
   const state = {
     windows: [],
@@ -471,7 +450,6 @@
   let frameAbort = null;
   let frameTimer = null;
   let pollTimer = null;
-  let toastTimer = null;
   let sseSource = null;
   let sseReconnectTimer = null;
   let paneResizeObserver = null;
@@ -480,19 +458,16 @@
   let stateHintTimer = null;
   let recDurationTimer = null;
   let guardrailTickTimer = null;
-  let annotationsExpiryTimer = null;
   let takeoverClickTimer = null;
   let takeoverWheelTimer = null;
   let pendingTakeoverWheel = null;
   let lbTakeoverDragTracker = null;
-  let activityFocusTimer = null;
   let lastSurfacedRecError = '';
-  let xrayPointerDown = null;
-  let lastXrayPointerOutcome = null;
-  const xrayFlashTimers = new Set();
-  const blobRevokeTimers = new Map();
   let captureSeq = 0;
   let unloaded = false;
+
+  const toastCtrl = SHARED.createToastController({ getEl: () => el.toast });
+  const showToast = (msg, opts) => toastCtrl.show(msg, opts);
 
   function getVirtualCursorSourceSize() {
     if (state.frameSize && state.frameSize.width > 16 && state.frameSize.height > 16) {
@@ -588,68 +563,6 @@
     }
   }
 
-  function showToast(msg, { isError = false, actionLabel = '', onAction = null, durationMs = null } = {}) {
-    if (!el.toast) return;
-    el.toast.classList.toggle('error', Boolean(isError));
-    if (actionLabel && typeof onAction === 'function') {
-      el.toast.classList.add('has-action');
-      el.toast.innerHTML = '';
-      const span = document.createElement('span');
-      span.className = 'toast-msg';
-      span.textContent = msg;
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'toast-action-btn';
-      btn.textContent = actionLabel;
-      btn.addEventListener('click', async (ev) => {
-        ev.stopPropagation();
-        if (btn.disabled) return;
-        btn.disabled = true;
-        try {
-          await onAction(btn);
-        } finally {
-          btn.disabled = false;
-        }
-      });
-      el.toast.append(span, btn);
-    } else {
-      el.toast.classList.remove('has-action');
-      el.toast.textContent = msg;
-    }
-    el.toast.classList.remove('hidden');
-    clearTimeout(toastTimer);
-    const timeoutMs =
-      Number.isFinite(Number(durationMs)) && Number(durationMs) > 0
-        ? Number(durationMs)
-        : actionLabel && typeof onAction === 'function'
-          ? 6500
-          : isError
-            ? 3200
-            : 2400;
-    toastTimer = setTimeout(() => {
-      toastTimer = null;
-      el.toast.classList.add('hidden');
-      el.toast.classList.remove('error', 'has-action');
-    }, timeoutMs);
-  }
-
-  async function copyTextToClipboard(text) {
-    if (!text || typeof navigator?.clipboard?.writeText !== 'function') return false;
-    try {
-      await navigator.clipboard.writeText(String(text));
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  function formatDurationMMSS(ms) {
-    const totalSec = Math.max(0, Math.floor(Number(ms || 0) / 1000));
-    const min = Math.floor(totalSec / 60);
-    const sec = totalSec % 60;
-    return `${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
-  }
-
   function applyRecordingState(rec) {
     if (!rec || typeof rec !== 'object') return;
     if (typeof rec.supported === 'boolean') {
@@ -690,7 +603,7 @@
       state.recording.startedAt > 0
         ? Math.max(0, Date.now() - state.recording.startedAt)
         : state.recording.durationMs;
-    el.recDurationBadge.textContent = formatDurationMMSS(elapsedMs);
+    el.recDurationBadge.textContent = SHARED.formatDurationMMSS(elapsedMs);
     el.recDurationBadge.classList.remove('hidden');
   }
 
@@ -738,23 +651,11 @@
   async function revealRecordingInFinder(outputPath) {
     if (IS_VIEWER || !outputPath) return;
     try {
-      const res = await apiFetch('/api/recording/reveal', {
-        method: 'POST',
-        body: JSON.stringify({ path: outputPath }),
-      });
-      let data = null;
-      try {
-        data = await res.json();
-      } catch {
-        data = null;
+      const result = await SHARED.revealRecordingFile(apiFetch, outputPath);
+      if (!result?.ok) {
+        throw new Error(result?.error || 'failed');
       }
-      if (!res.ok || !data || data.ok === false) {
-        throw new Error(data?.error || `HTTP ${res.status}`);
-      }
-      clearTimeout(toastTimer);
-      toastTimer = null;
-      el.toast?.classList.add('hidden');
-      el.toast?.classList.remove('error', 'has-action');
+      toastCtrl.hide();
     } catch (err) {
       showToast(t('aux.rec_fail', { err: err?.message || 'failed' }), { isError: true });
     }
@@ -767,51 +668,29 @@
       return;
     }
     const starting = !state.recording.active;
-    let startWin = null;
+    let payload = {};
     if (starting) {
-      startWin = getSelectedWindow() || (state.agentTarget?.pid ? state.agentTarget : null);
+      const startWin = getSelectedWindow() || (state.agentTarget?.pid ? state.agentTarget : null);
       if (!startWin?.pid) {
         showToast(t('aux.stage_no_window'), { isError: true });
         return;
       }
+      payload = { pid: startWin.pid };
+      if (startWin.windowId) payload.windowId = startWin.windowId;
+      if (startWin.appName) payload.appName = startWin.appName;
     }
     state.recordingBusy = true;
     syncRecordingUI();
     try {
+      const result = await SHARED.requestRecordingToggle(apiFetch, { starting, payload });
+      if (!result?.ok) {
+        throw new Error(result?.error || 'failed');
+      }
       if (starting) {
-        const payload = { pid: startWin.pid };
-        if (startWin.windowId) payload.windowId = startWin.windowId;
-        if (startWin.appName) payload.appName = startWin.appName;
-        const res = await apiFetch('/api/recording/start', {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        });
-        let data = null;
-        try {
-          data = await res.json();
-        } catch {
-          data = null;
-        }
-        if (!res.ok || !data || data.ok === false) {
-          throw new Error(data?.error || `HTTP ${res.status}`);
-        }
-        applyRecordingState(data.recording || { active: true, startedAt: Date.now() });
+        applyRecordingState(result.recording);
         lastSurfacedRecError = '';
       } else {
-        const res = await apiFetch('/api/recording/stop', {
-          method: 'POST',
-          body: '{}',
-        });
-        let data = null;
-        try {
-          data = await res.json();
-        } catch {
-          data = null;
-        }
-        if (!res.ok || !data || data.ok === false) {
-          throw new Error(data?.error || `HTTP ${res.status}`);
-        }
-        const rec = data.recording || { active: false };
+        const rec = result.recording || { active: false };
         applyRecordingState({ ...rec, active: false });
         const outputPath = rec.outputPath || state.recording.outputPath || '';
         if (outputPath) {
@@ -903,12 +782,8 @@
       copyBtn.className = 'action-btn';
       copyBtn.textContent = t('common.copy');
       copyBtn.addEventListener('click', async () => {
-        try {
-          await navigator.clipboard.writeText(cmd);
-          showToast(t('aux.toast.cmd_copied'));
-        } catch {
-          showToast(t('aux.toast.cmd_manual'));
-        }
+        const ok = await SHARED.copyTextToClipboard(cmd);
+        showToast(ok ? t('aux.toast.cmd_copied') : t('aux.toast.cmd_manual'));
       });
       box.append(code, copyBtn);
       el.statePanel.append(box);
@@ -1072,1510 +947,6 @@
     }
   }
 
-  function buildThumbnailUrl(thumbnailId) {
-    const qs = new URLSearchParams();
-    qs.set('id', String(thumbnailId));
-    if (TOKEN) qs.set('token', TOKEN);
-    return `/api/activity/thumbnail?${qs.toString()}`;
-  }
-
-  function syncExportButtonsUI() {
-    if (IS_VIEWER) return;
-    const busy = Boolean(state.exportBusy);
-    const replayBusy = Boolean(state.replayBusy);
-    const saveBusy = Boolean(state.saveMacroBusy);
-    const hasActivity = Array.isArray(state.recentActivity) && state.recentActivity.length > 0;
-    if (el.replayTimelineLabel) {
-      el.replayTimelineLabel.textContent = replayBusy ? t('aux.timeline.replaying') : t('aux.timeline.replay');
-    }
-    if (el.btnReplayTimeline) {
-      el.btnReplayTimeline.disabled = replayBusy || !hasActivity;
-      el.btnReplayTimeline.title = t('aux.timeline.replay');
-      el.btnReplayTimeline.setAttribute('aria-busy', replayBusy ? 'true' : 'false');
-    }
-    if (el.saveMacroLabel) el.saveMacroLabel.textContent = t('aux.timeline.save_macro');
-    if (el.btnSaveMacro) {
-      el.btnSaveMacro.disabled = saveBusy || !hasActivity;
-      el.btnSaveMacro.title = t('aux.timeline.save_macro');
-      el.btnSaveMacro.classList.toggle('active', Boolean(state.saveMacroOpen));
-    }
-    if (el.saveMacroBar) {
-      el.saveMacroBar.classList.toggle('hidden', !state.saveMacroOpen || !hasActivity);
-    }
-    if (el.btnSaveMacroConfirm) el.btnSaveMacroConfirm.disabled = saveBusy;
-    if (el.exportStepsLabel) el.exportStepsLabel.textContent = t('aux.timeline.export_steps');
-    if (el.exportScriptLabel) el.exportScriptLabel.textContent = t('aux.timeline.export_script');
-    if (el.btnExportSteps) {
-      el.btnExportSteps.disabled = busy;
-      el.btnExportSteps.title = t('aux.timeline.export_steps');
-      el.btnExportSteps.setAttribute('aria-busy', busy ? 'true' : 'false');
-    }
-    if (el.btnExportScript) {
-      el.btnExportScript.disabled = busy;
-      el.btnExportScript.title = t('aux.timeline.export_script');
-      el.btnExportScript.setAttribute('aria-busy', busy ? 'true' : 'false');
-    }
-  }
-
-  async function replayTimeline() {
-    if (IS_VIEWER || state.replayBusy) return;
-    state.replayBusy = true;
-    syncExportButtonsUI();
-    try {
-      const payload = {};
-      if (activeConversationId) payload.conversationId = activeConversationId;
-      if (state.selected?.pid) payload.pid = state.selected.pid;
-      if (state.selected?.windowId) payload.windowId = state.selected.windowId;
-      const res = await apiFetch('/api/timeline/replay', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (data?.blockedByGuardrail) {
-        showToast(t('aux.timeline.replay_blocked', { err: data.error || data.code || 'blocked' }), { isError: true });
-        return;
-      }
-      if (!res.ok || data?.ok === false) {
-        throw new Error(data?.error || `HTTP ${res.status}`);
-      }
-      showToast(
-        t('aux.timeline.replay_ok', {
-          count: Number(data.completedSteps || 0),
-          ms: Number(data.durationMs || 0),
-        }),
-      );
-      state.lastEtag = '';
-      if (!state.paused && (state.previewOpen || state.expanded)) scheduleNextFrame(40);
-    } catch (err) {
-      showToast(t('aux.timeline.replay_fail', { err: err?.message || 'failed' }), { isError: true });
-    } finally {
-      state.replayBusy = false;
-      syncExportButtonsUI();
-    }
-  }
-
-  function openSaveMacroBar() {
-    if (IS_VIEWER) return;
-    state.saveMacroOpen = !state.saveMacroOpen;
-    syncExportButtonsUI();
-    if (state.saveMacroOpen && el.saveMacroName) {
-      if (!el.saveMacroName.value.trim()) {
-        const win = getSelectedWindow();
-        el.saveMacroName.value = win?.appName ? `${win.appName} Macro` : '';
-      }
-      el.saveMacroName.focus?.();
-      el.saveMacroName.select?.();
-    }
-  }
-
-  function closeSaveMacroBar() {
-    state.saveMacroOpen = false;
-    syncExportButtonsUI();
-  }
-
-  async function confirmSaveMacro() {
-    if (IS_VIEWER || state.saveMacroBusy) return;
-    const name = String(el.saveMacroName?.value || '').trim();
-    if (!name) {
-      el.saveMacroName?.focus?.();
-      return;
-    }
-    state.saveMacroBusy = true;
-    syncExportButtonsUI();
-    try {
-      const res = await apiFetch('/api/macros/save', {
-        method: 'POST',
-        body: JSON.stringify({
-          name,
-          fromTimeline: true,
-          conversationId: activeConversationId || '',
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data?.ok === false) {
-        throw new Error(data?.error || `HTTP ${res.status}`);
-      }
-      if (Array.isArray(data.macros)) {
-        state.macros = data.macros;
-        state.macrosLoaded = true;
-      }
-      if (el.saveMacroName) el.saveMacroName.value = '';
-      state.saveMacroOpen = false;
-      state.macrosOpen = true;
-      state.lastMacrosSignature = '';
-      renderMacrosPanel();
-      showToast(
-        t('aux.macros.saved', {
-          name: data.macro?.name || name,
-          count: Array.isArray(data.macro?.steps) ? data.macro.steps.length : 0,
-        }),
-      );
-    } catch (err) {
-      showToast(t('aux.macros.run_fail', { err: err?.message || 'failed' }), { isError: true });
-    } finally {
-      state.saveMacroBusy = false;
-      syncExportButtonsUI();
-    }
-  }
-
-  async function loadMacros() {
-    if (IS_VIEWER || unloaded) return;
-    try {
-      const res = await apiFetch('/api/macros');
-      if (!res?.ok) return;
-      const data = await res.json().catch(() => null);
-      if (unloaded || !data || data.ok === false) return;
-      state.macros = Array.isArray(data.macros) ? data.macros : [];
-      state.macrosLoaded = true;
-      state.lastMacrosSignature = '';
-      renderMacrosPanel();
-    } catch {
-      // Non-fatal: keep existing macro list.
-    }
-  }
-
-  function disarmMacroDelete({ rerender = true } = {}) {
-    clearTimeout(state.macroDeleteTimer);
-    state.macroDeleteTimer = null;
-    if (!state.macroDeleteArmed) return;
-    state.macroDeleteArmed = '';
-    if (rerender) {
-      state.lastMacrosSignature = '';
-      renderMacrosPanel();
-    }
-  }
-
-  async function runSavedMacro(macro, paramValues = {}) {
-    if (IS_VIEWER || !macro?.id || state.macroBusyIds.has(macro.id)) return;
-    state.macroBusyIds.add(macro.id);
-    state.macroPromptId = '';
-    state.lastMacrosSignature = '';
-    renderMacrosPanel();
-    try {
-      const payload = {
-        id: macro.id,
-        paramValues,
-        conversationId: activeConversationId || '',
-      };
-      if (state.selected?.pid) payload.pid = state.selected.pid;
-      if (state.selected?.windowId) payload.windowId = state.selected.windowId;
-      const res = await apiFetch('/api/macros/run', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (data?.blockedByGuardrail) {
-        showToast(t('aux.timeline.replay_blocked', { err: data.error || data.code || 'blocked' }), { isError: true });
-        return;
-      }
-      if (!res.ok || data?.ok === false) {
-        throw new Error(data?.error || `HTTP ${res.status}`);
-      }
-      showToast(
-        t('aux.macros.run_ok', {
-          name: macro.name,
-          count: Number(data.completedSteps || 0),
-        }),
-      );
-      state.lastEtag = '';
-      if (!state.paused && (state.previewOpen || state.expanded)) scheduleNextFrame(40);
-      void loadMacros();
-    } catch (err) {
-      showToast(t('aux.macros.run_fail', { err: err?.message || 'failed' }), { isError: true });
-    } finally {
-      state.macroBusyIds.delete(macro.id);
-      state.lastMacrosSignature = '';
-      renderMacrosPanel();
-    }
-  }
-
-  async function handleMacroDeleteClick(macroId) {
-    if (IS_VIEWER || !macroId || state.macroBusyIds.has(macroId)) return;
-    if (state.macroDeleteArmed !== macroId) {
-      clearTimeout(state.macroDeleteTimer);
-      state.macroDeleteArmed = macroId;
-      state.lastMacrosSignature = '';
-      renderMacrosPanel();
-      state.macroDeleteTimer = setTimeout(() => {
-        state.macroDeleteTimer = null;
-        if (state.macroDeleteArmed === macroId) {
-          state.macroDeleteArmed = '';
-          state.lastMacrosSignature = '';
-          renderMacrosPanel();
-        }
-      }, 3500);
-      return;
-    }
-    disarmMacroDelete({ rerender: false });
-    state.macroBusyIds.add(macroId);
-    state.lastMacrosSignature = '';
-    renderMacrosPanel();
-    try {
-      const res = await apiFetch('/api/macros/delete', {
-        method: 'POST',
-        body: JSON.stringify({ id: macroId }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data?.ok === false) {
-        throw new Error(data?.error || `HTTP ${res.status}`);
-      }
-      state.macros = Array.isArray(data.macros)
-        ? data.macros
-        : state.macros.filter((m) => m.id !== macroId);
-      if (state.macroPromptId === macroId) state.macroPromptId = '';
-      showToast(t('aux.macros.deleted'));
-    } catch (err) {
-      showToast(t('aux.macros.run_fail', { err: err?.message || 'failed' }), { isError: true });
-    } finally {
-      state.macroBusyIds.delete(macroId);
-      state.lastMacrosSignature = '';
-      renderMacrosPanel();
-    }
-  }
-
-  function renderMacrosPanel() {
-    if (IS_VIEWER || !el.macrosPanel || !el.macrosList) return;
-    const list = Array.isArray(state.macros) ? state.macros : [];
-    if (el.macrosCountBadge) {
-      el.macrosCountBadge.textContent = String(list.length);
-      el.macrosCountBadge.classList.toggle('active', list.length > 0);
-    }
-    if (el.macrosChevron) {
-      el.macrosChevron.classList.toggle('open', state.macrosOpen);
-    }
-    if (el.macrosHead) {
-      el.macrosHead.setAttribute('aria-expanded', state.macrosOpen ? 'true' : 'false');
-    }
-    el.macrosList.classList.toggle('hidden', !state.macrosOpen);
-    if (!state.macrosOpen) return;
-
-    const langKey = I18N?.lang || 'zh-CN';
-    const busySig = [...state.macroBusyIds].sort().join(',');
-    const sig = `${langKey}|${state.macroDeleteArmed}|${state.macroPromptId}|${busySig}|${list
-      .map((m) => `${m.id}:${m.name}:${m.steps?.length || 0}:${m.runCount || 0}:${m.params?.length || 0}`)
-      .join('|')}`;
-    if (sig === state.lastMacrosSignature) return;
-    state.lastMacrosSignature = sig;
-
-    el.macrosList.innerHTML = '';
-    if (list.length === 0) {
-      const empty = document.createElement('div');
-      empty.className = 'sessions-list-empty';
-      empty.textContent = t('aux.macros.empty');
-      el.macrosList.append(empty);
-      return;
-    }
-
-    for (const macro of list) {
-      const isBusy = state.macroBusyIds.has(macro.id);
-      const isArmed = !isBusy && state.macroDeleteArmed === macro.id;
-      const params = Array.isArray(macro.params) ? macro.params : [];
-      const rowWrap = document.createElement('div');
-      rowWrap.className = 'macro-item';
-      rowWrap.setAttribute('role', 'listitem');
-
-      const row = document.createElement('div');
-      row.className = 'macro-row';
-
-      const info = document.createElement('div');
-      info.className = 'macro-info';
-      const top = document.createElement('div');
-      top.className = 'macro-top';
-      const nameEl = document.createElement('span');
-      nameEl.className = 'macro-name';
-      nameEl.textContent = macro.name;
-      top.append(nameEl);
-
-      const stepBadge = document.createElement('span');
-      stepBadge.className = 'window-row-badge badge-named';
-      stepBadge.textContent = t('aux.macros.steps_count', { count: Array.isArray(macro.steps) ? macro.steps.length : 0 });
-      top.append(stepBadge);
-
-      if (macro.app) {
-        const appBadge = document.createElement('span');
-        appBadge.className = 'window-row-badge badge-implicit';
-        appBadge.textContent = macro.app;
-        top.append(appBadge);
-      }
-      info.append(top);
-
-      const actions = document.createElement('div');
-      actions.className = 'macro-actions';
-
-      const runBtn = document.createElement('button');
-      runBtn.type = 'button';
-      runBtn.className = 'macro-run-btn';
-      runBtn.disabled = isBusy;
-      runBtn.textContent = isBusy ? t('aux.macros.running') : t('aux.macros.run');
-      runBtn.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        if (params.length > 0 && state.macroPromptId !== macro.id) {
-          state.macroPromptId = macro.id;
-          state.lastMacrosSignature = '';
-          renderMacrosPanel();
-          return;
-        }
-        if (params.length === 0) {
-          void runSavedMacro(macro, {});
-        }
-      });
-
-      const delBtn = document.createElement('button');
-      delBtn.type = 'button';
-      delBtn.className = `session-revoke-btn${isArmed ? ' armed' : ''}`;
-      delBtn.disabled = isBusy;
-      delBtn.textContent = isArmed ? t('aux.macros.delete_confirm') : t('aux.macros.delete');
-      delBtn.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        void handleMacroDeleteClick(macro.id);
-      });
-
-      actions.append(runBtn, delBtn);
-      row.append(info, actions);
-      rowWrap.append(row);
-
-      if (state.macroPromptId === macro.id && params.length > 0) {
-        const box = document.createElement('div');
-        box.className = 'macro-params-box';
-        const title = document.createElement('div');
-        title.className = 'macro-params-title';
-        title.textContent = t('aux.macros.params_title');
-        box.append(title);
-
-        const inputs = new Map();
-        for (const p of params) {
-          const field = document.createElement('div');
-          field.className = 'macro-param-field';
-          const lbl = document.createElement('label');
-          lbl.className = 'macro-param-label';
-          lbl.textContent = p.label || p.name;
-          const inp = document.createElement('input');
-          inp.type = 'text';
-          inp.className = 'agent-paused-note';
-          inp.placeholder = p.placeholder || `{{${p.name}}}`;
-          inp.value = p.defaultValue || '';
-          inputs.set(p.name, inp);
-          field.append(lbl, inp);
-          box.append(field);
-        }
-
-        const foot = document.createElement('div');
-        foot.className = 'macro-params-actions';
-        const confirmBtn = document.createElement('button');
-        confirmBtn.type = 'button';
-        confirmBtn.className = 'console-btn console-btn-sm console-btn-primary';
-        confirmBtn.textContent = t('aux.macros.params_run');
-        confirmBtn.addEventListener('click', (ev) => {
-          ev.stopPropagation();
-          const vals = {};
-          for (const [k, inp] of inputs.entries()) vals[k] = inp.value;
-          void runSavedMacro(macro, vals);
-        });
-        const cancelBtn = document.createElement('button');
-        cancelBtn.type = 'button';
-        cancelBtn.className = 'console-btn console-btn-sm';
-        cancelBtn.textContent = t('aux.macros.params_cancel');
-        cancelBtn.addEventListener('click', (ev) => {
-          ev.stopPropagation();
-          state.macroPromptId = '';
-          state.lastMacrosSignature = '';
-          renderMacrosPanel();
-        });
-        foot.append(confirmBtn, cancelBtn);
-        box.append(foot);
-        rowWrap.append(box);
-      }
-
-      el.macrosList.append(rowWrap);
-    }
-  }
-
-  function renderMissionControl() {
-    if (IS_VIEWER || !el.missionWrap) return;
-    const runs = Array.isArray(state.activeRuns) ? state.activeRuns.filter((r) => r && !r.dismissed) : [];
-    const needsAttention = Boolean(state.coop.pendingGuardrail || state.coop.watchdogAlert);
-    const show = runs.length > 0 || needsAttention;
-    el.missionWrap.classList.toggle('hidden', !show);
-    if (!show) {
-      state.missionOpen = false;
-      el.missionDropdown?.classList.add('hidden');
-      el.btnMissionControl?.setAttribute('aria-expanded', 'false');
-      return;
-    }
-    const count = Math.max(runs.length, needsAttention ? 1 : 0);
-    if (el.missionAlertDot) {
-      el.missionAlertDot.classList.toggle('hidden', !needsAttention);
-    }
-    if (el.missionPillLabel) {
-      el.missionPillLabel.textContent = t('aux.mission.btn', { count });
-    }
-    if (el.btnMissionControl) {
-      el.btnMissionControl.classList.toggle('has-alert', needsAttention);
-      el.btnMissionControl.setAttribute('aria-expanded', state.missionOpen ? 'true' : 'false');
-    }
-    if (el.missionDropdown) {
-      el.missionDropdown.classList.toggle('hidden', !state.missionOpen);
-    }
-    if (!state.missionOpen || !el.missionList) return;
-
-    const langKey = I18N?.lang || 'zh-CN';
-    const sig = `${langKey}|${needsAttention ? 1 : 0}|${runs
-      .map((r) => `${r.runKey}:${r.appName}:${r.pid}:${r.windowId}:${r.inflightCount}:${r.ended ? 1 : 0}`)
-      .join('|')}`;
-    if (sig === state.lastMissionSignature) return;
-    state.lastMissionSignature = sig;
-
-    el.missionList.innerHTML = '';
-    if (runs.length === 0) {
-      const empty = document.createElement('div');
-      empty.className = 'mission-empty';
-      empty.textContent = t('aux.mission.empty');
-      el.missionList.append(empty);
-      return;
-    }
-
-    for (const run of runs) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'mission-row';
-      btn.setAttribute('role', 'menuitem');
-
-      const isRunning = !run.ended && Number(run.inflightCount || 0) > 0;
-      const dot = document.createElement('span');
-      dot.className = `mission-row-dot${needsAttention ? ' alert' : isRunning ? ' running' : ''}`;
-
-      const name = document.createElement('span');
-      name.className = 'mission-row-name';
-      name.textContent = run.appName || run.session || run.runKey || 'Agent';
-
-      const status = document.createElement('span');
-      status.className = `mission-row-status${needsAttention ? ' alert' : isRunning ? ' running' : ''}`;
-      status.textContent = needsAttention
-        ? t('aux.mission.attention')
-        : isRunning
-          ? t('aux.mission.running')
-          : t('aux.mission.idle');
-
-      btn.append(dot, name, status);
-      btn.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        state.missionOpen = false;
-        renderMissionControl();
-        if (run.pid && run.windowId) {
-          selectWindowForInlinePreview({ pid: run.pid, windowId: run.windowId });
-        }
-      });
-      el.missionList.append(btn);
-    }
-  }
-
-  function buildRecordingStreamUrl(filePath) {
-    const qs = new URLSearchParams();
-    qs.set('path', String(filePath || ''));
-    if (TOKEN) qs.set('token', TOKEN);
-    return `/api/recordings/stream?${qs.toString()}`;
-  }
-
-  function formatFileSizeKb(bytes) {
-    const b = Number(bytes || 0);
-    if (b >= 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} MB`;
-    return `${Math.max(1, Math.round(b / 1024))} KB`;
-  }
-
-  function disarmRecordingDelete() {
-    clearTimeout(state.recordingDeleteTimer);
-    state.recordingDeleteTimer = null;
-    state.recordingDeleteArmed = '';
-    if (el.btnGalleryDelete) {
-      el.btnGalleryDelete.classList.remove('armed');
-      el.btnGalleryDelete.textContent = t('aux.gallery.delete');
-    }
-  }
-
-  function selectRecording(rec) {
-    if (IS_VIEWER) return;
-    disarmRecordingDelete();
-    if (!rec || !rec.path) {
-      state.selectedRecordingPath = '';
-      if (el.galleryPlayerWrap) el.galleryPlayerWrap.classList.add('hidden');
-      if (el.galleryVideo) {
-        el.galleryVideo.pause?.();
-        el.galleryVideo.removeAttribute('src');
-        el.galleryVideo.load?.();
-      }
-      return;
-    }
-    state.selectedRecordingPath = rec.path;
-    if (el.galleryPlayerWrap) el.galleryPlayerWrap.classList.remove('hidden');
-    if (el.galleryActiveName) {
-      const codecTag = rec.codec === 'hevc' ? t('aux.gallery.codec_hevc') : t('aux.gallery.codec_h264');
-      el.galleryActiveName.textContent = `${rec.appName || rec.filename} · ${codecTag} · ${formatFileSizeKb(rec.sizeBytes)}`;
-    }
-    if (el.btnGalleryReveal) {
-      el.btnGalleryReveal.classList.toggle('hidden', BOOT.platform !== 'darwin');
-    }
-    if (el.galleryVideo) {
-      const nextSrc = buildRecordingStreamUrl(rec.path);
-      if (el.galleryVideo.getAttribute('src') !== nextSrc) {
-        el.galleryVideo.setAttribute('src', nextSrc);
-        el.galleryVideo.load?.();
-      }
-    }
-    if (el.galleryBookmarks) {
-      el.galleryBookmarks.innerHTML = '';
-      const bms = Array.isArray(rec.bookmarks) ? rec.bookmarks : [];
-      if (bms.length === 0) {
-        const empty = document.createElement('div');
-        empty.className = 'gallery-bookmarks-empty';
-        empty.textContent = t('aux.gallery.no_bookmarks');
-        el.galleryBookmarks.append(empty);
-      } else {
-        for (const bm of bms) {
-          const chip = document.createElement('button');
-          chip.type = 'button';
-          chip.className = `gallery-bookmark-chip${bm.isError ? ' is-error' : ''}`;
-          const timeStr = formatDurationMMSS(bm.tMs || 0);
-          chip.textContent = `${timeStr} · ${bm.tool || 'action'}`;
-          chip.addEventListener('click', () => {
-            if (!el.galleryVideo) return;
-            try {
-              el.galleryVideo.currentTime = Math.max(0, Number(bm.tMs || 0) / 1000);
-              const playRes = el.galleryVideo.play?.();
-              if (playRes && typeof playRes.catch === 'function') playRes.catch(() => {});
-            } catch {
-              // Ignore seek errors before metadata loads.
-            }
-          });
-          el.galleryBookmarks.append(chip);
-        }
-      }
-    }
-    renderRecordingGalleryList();
-  }
-
-  function renderRecordingGalleryList() {
-    if (IS_VIEWER || !el.galleryList) return;
-    el.galleryList.innerHTML = '';
-    const list = Array.isArray(state.recordings) ? state.recordings : [];
-    if (list.length === 0) {
-      const empty = document.createElement('div');
-      empty.className = 'sessions-list-empty';
-      empty.textContent = t('aux.gallery.empty');
-      el.galleryList.append(empty);
-      if (el.galleryPlayerWrap) el.galleryPlayerWrap.classList.add('hidden');
-      return;
-    }
-    const langKey = I18N?.lang || 'zh-CN';
-    for (const rec of list) {
-      const row = document.createElement('button');
-      row.type = 'button';
-      row.className = `gallery-row${rec.path === state.selectedRecordingPath ? ' selected' : ''}`;
-      row.setAttribute('role', 'listitem');
-
-      const left = document.createElement('div');
-      left.className = 'gallery-row-left';
-      const title = document.createElement('span');
-      title.className = 'gallery-row-title';
-      title.textContent = rec.appName ? `${rec.appName} — ${rec.filename}` : rec.filename;
-      const meta = document.createElement('span');
-      meta.className = 'gallery-row-meta';
-      const durPart = rec.durationMs > 0 ? `${formatDurationMMSS(rec.durationMs)} · ` : '';
-      const bmPart = Array.isArray(rec.bookmarks) && rec.bookmarks.length > 0 ? ` · ${rec.bookmarks.length} 🔖` : '';
-      meta.textContent = `${durPart}${formatFileSizeKb(rec.sizeBytes)} · ${SHARED.formatRelativeTime(rec.mtimeMs, langKey)}${bmPart}`;
-      left.append(title, meta);
-
-      const badge = document.createElement('span');
-      badge.className = 'window-row-badge badge-named';
-      badge.textContent = rec.codec === 'hevc' ? t('aux.gallery.codec_hevc') : t('aux.gallery.codec_h264');
-
-      row.append(left, badge);
-      row.addEventListener('click', () => selectRecording(rec));
-      el.galleryList.append(row);
-    }
-  }
-
-  async function loadRecordings() {
-    if (IS_VIEWER || unloaded) return;
-    state.recordingsLoading = true;
-    try {
-      const res = await apiFetch('/api/recordings');
-      const data = await res.json().catch(() => ({}));
-      if (unloaded || !res.ok || data?.ok === false) return;
-      state.recordings = Array.isArray(data.recordings) ? data.recordings : [];
-      const current = state.recordings.find((r) => r.path === state.selectedRecordingPath) || state.recordings[0] || null;
-      selectRecording(current);
-      renderRecordingGalleryList();
-    } catch {
-      renderRecordingGalleryList();
-    } finally {
-      state.recordingsLoading = false;
-    }
-  }
-
-  function openRecordingGallery() {
-    if (IS_VIEWER || !el.galleryModal) return;
-    state.galleryOpen = true;
-    el.galleryModal.classList.remove('hidden');
-    void loadRecordings();
-  }
-
-  function closeRecordingGallery() {
-    if (IS_VIEWER || !el.galleryModal) return;
-    state.galleryOpen = false;
-    disarmRecordingDelete();
-    if (el.galleryVideo) {
-      el.galleryVideo.pause?.();
-      el.galleryVideo.removeAttribute('src');
-      el.galleryVideo.load?.();
-    }
-    el.galleryModal.classList.add('hidden');
-  }
-
-  async function handleGalleryDeleteClick() {
-    if (IS_VIEWER || !state.selectedRecordingPath) return;
-    const targetPath = state.selectedRecordingPath;
-    if (state.recordingDeleteArmed !== targetPath) {
-      clearTimeout(state.recordingDeleteTimer);
-      state.recordingDeleteArmed = targetPath;
-      if (el.btnGalleryDelete) {
-        el.btnGalleryDelete.classList.add('armed');
-        el.btnGalleryDelete.textContent = t('aux.gallery.delete_confirm');
-      }
-      state.recordingDeleteTimer = setTimeout(() => {
-        disarmRecordingDelete();
-      }, 3500);
-      return;
-    }
-    disarmRecordingDelete();
-    try {
-      const res = await apiFetch('/api/recordings/delete', {
-        method: 'POST',
-        body: JSON.stringify({ path: targetPath }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data?.ok === false) {
-        throw new Error(data?.error || `HTTP ${res.status}`);
-      }
-      showToast(t('aux.gallery.deleted'));
-      state.selectedRecordingPath = '';
-      await loadRecordings();
-    } catch (err) {
-      showToast(t('aux.rec_fail', { err: err?.message || 'failed' }), { isError: true });
-    }
-  }
-
-  async function exportActivity(format) {
-    if (IS_VIEWER || state.exportBusy) return;
-    const fmt = format === 'cua_script' || format === 'run_script' ? format : 'run_steps';
-    state.exportBusy = true;
-    syncExportButtonsUI();
-    try {
-      const qs = new URLSearchParams();
-      qs.set('format', fmt);
-      if (activeConversationId) qs.set('conversationId', activeConversationId);
-      const res = await apiFetch(`/api/activity/export?${qs.toString()}`);
-      let data = null;
-      try {
-        data = await res.json();
-      } catch {
-        data = null;
-      }
-      if (!res.ok || !data || data.ok === false) {
-        throw new Error(data?.error || `HTTP ${res.status}`);
-      }
-      const stepCount = Number(data.stepCount || 0);
-      const content = typeof data.content === 'string' ? data.content : '';
-      if (stepCount <= 0 || !content) {
-        showToast(t('aux.timeline.export_empty'));
-        return;
-      }
-      const copied = await copyTextToClipboard(content);
-      if (copied) {
-        showToast(t('aux.timeline.export_copied', { count: stepCount }));
-        return;
-      }
-      if (typeof Blob === 'function' && typeof URL?.createObjectURL === 'function') {
-        const mime = fmt === 'run_steps' ? 'application/json' : 'text/javascript';
-        const fallbackName = fmt === 'run_steps' ? 'agy-steps.json' : 'agy-cua-script.js';
-        const filename = data.filename || fallbackName;
-        triggerBlobDownload(new Blob([content], { type: mime }), filename);
-        const dlMsg =
-          I18N?.lang === 'zh-CN'
-            ? `已下载脱敏脚本 ${filename}（${stepCount} 步）`
-            : `Downloaded ${filename} (${stepCount} steps)`;
-        showToast(dlMsg);
-        return;
-      }
-      showToast(t('aux.timeline.export_fail', { err: t('toast.copy_failed') }), { isError: true });
-    } catch (err) {
-      showToast(t('aux.timeline.export_fail', { err: err?.message || 'failed' }), { isError: true });
-    } finally {
-      state.exportBusy = false;
-      syncExportButtonsUI();
-    }
-  }
-
-  function focusActivityRow(activityId) {
-    if (!activityId || !el.activityList) return;
-    state.focusedActivityId = String(activityId);
-    const rows = el.activityList.querySelectorAll('.activity-row');
-    let matched = null;
-    for (const row of rows) {
-      const isMatch = row.dataset.activityId === state.focusedActivityId;
-      row.classList.toggle('focused', isMatch);
-      if (isMatch) matched = row;
-    }
-    matched?.scrollIntoView?.({ block: 'nearest' });
-    clearTimeout(activityFocusTimer);
-    activityFocusTimer = setTimeout(() => {
-      activityFocusTimer = null;
-      state.focusedActivityId = '';
-      el.activityList?.querySelectorAll('.activity-row.focused').forEach((r) => r.classList.remove('focused'));
-    }, 2400);
-  }
-
-  function renderFilmstripPreview() {
-    if (!el.filmstripPreview) return;
-    const previewId = state.previewFilmstripId;
-    if (!state.activityOpen || !previewId) {
-      el.filmstripPreview.classList.add('hidden');
-      el.filmstripPreview.innerHTML = '';
-      return;
-    }
-    const item = (state.recentActivity || []).find((x) => x.thumbnailId === previewId);
-    if (!item) {
-      state.previewFilmstripId = '';
-      el.filmstripPreview.classList.add('hidden');
-      el.filmstripPreview.innerHTML = '';
-      return;
-    }
-    const langKey = I18N?.lang || 'zh-CN';
-    el.filmstripPreview.classList.remove('hidden');
-    el.filmstripPreview.innerHTML = '';
-
-    const img = document.createElement('img');
-    img.className = 'filmstrip-preview-img';
-    img.src = buildThumbnailUrl(item.thumbnailId);
-    img.alt = item.tool || 'Snapshot';
-
-    const info = document.createElement('div');
-    info.className = 'filmstrip-preview-info';
-    const title = document.createElement('div');
-    title.className = 'filmstrip-preview-title';
-    title.textContent = I18N
-      ? I18N.formatActionLabel(item.tool, item.app, item.ended)
-      : `${item.tool || ''}${item.app ? ` · ${item.app}` : ''}`;
-    const meta = document.createElement('div');
-    meta.className = 'filmstrip-preview-meta';
-    const dur = item.durationMs !== null && item.durationMs !== undefined ? `${item.durationMs}ms · ` : '';
-    meta.textContent = `${dur}${SHARED.formatRelativeTime(item.ts, langKey)}`;
-    info.append(title, meta);
-
-    const closeBtn = document.createElement('button');
-    closeBtn.type = 'button';
-    closeBtn.className = 'filmstrip-preview-close';
-    closeBtn.setAttribute('aria-label', t('common.close'));
-    closeBtn.innerHTML = ICONS.close || '✕';
-    closeBtn.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      state.previewFilmstripId = '';
-      state.lastFilmstripSignature = '';
-      renderActivityFilmstrip();
-    });
-
-    el.filmstripPreview.append(img, info, closeBtn);
-  }
-
-  function renderActivityFilmstrip() {
-    if (IS_VIEWER || !el.activityFilmstrip) return;
-    const items = (state.recentActivity || []).filter((x) => Boolean(x?.thumbnailId)).slice(0, 16);
-    const show = state.activityOpen && items.length > 0;
-    el.activityFilmstrip.classList.toggle('hidden', !show);
-    if (!show) {
-      if (state.previewFilmstripId) {
-        state.previewFilmstripId = '';
-      }
-      if (items.length === 0) {
-        el.activityFilmstrip.innerHTML = '';
-        state.lastFilmstripSignature = '';
-      }
-      renderFilmstripPreview();
-      return;
-    }
-    const langKey = I18N?.lang || 'zh-CN';
-    const sig = `${langKey}|${state.previewFilmstripId}|${items.map((x) => `${x.id}:${x.thumbnailId}`).join('|')}`;
-    if (sig === state.lastFilmstripSignature) {
-      return;
-    }
-    state.lastFilmstripSignature = sig;
-
-    el.activityFilmstrip.innerHTML = '';
-    el.activityFilmstrip.setAttribute('aria-label', t('aux.timeline.filmstrip_title'));
-    for (const item of items) {
-      const tile = document.createElement('button');
-      tile.type = 'button';
-      tile.className = `filmstrip-item${state.previewFilmstripId === item.thumbnailId ? ' active' : ''}`;
-      tile.setAttribute('role', 'listitem');
-      tile.dataset.thumbnailId = String(item.thumbnailId);
-      tile.dataset.activityId = String(item.id || '');
-      const labelText = item.app ? `${item.tool} · ${item.app}` : String(item.tool || '');
-      tile.title = labelText;
-
-      const img = document.createElement('img');
-      img.className = 'filmstrip-thumb';
-      img.setAttribute('loading', 'lazy');
-      img.src = buildThumbnailUrl(item.thumbnailId);
-      img.alt = labelText;
-
-      const lbl = document.createElement('span');
-      lbl.className = 'filmstrip-label';
-      lbl.textContent = item.tool || '';
-
-      tile.append(img, lbl);
-      tile.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        focusActivityRow(item.id);
-        state.previewFilmstripId = state.previewFilmstripId === item.thumbnailId ? '' : item.thumbnailId;
-        state.lastFilmstripSignature = '';
-        renderActivityFilmstrip();
-        if (item.pid && item.windowId) {
-          selectWindowForInlinePreview({ pid: item.pid, windowId: item.windowId });
-        }
-      });
-      el.activityFilmstrip.append(tile);
-    }
-    renderFilmstripPreview();
-  }
-
-  function buildActivityBadges(badgesEl, item) {
-    badgesEl.innerHTML = '';
-    if (item.isError) {
-      const b = document.createElement('span');
-      b.className = 'activity-badge badge-err';
-      const base = t('aux.timeline.badge_err');
-      b.textContent = item.errorCode ? `${base} ${item.errorCode}` : base;
-      badgesEl.append(b);
-    }
-    if (item.foreground || item.tool === 'bring_to_front') {
-      const b = document.createElement('span');
-      b.className = 'activity-badge badge-fg';
-      b.textContent = t('aux.timeline.badge_fg');
-      badgesEl.append(b);
-    }
-    if (item.tool === 'clipboard_read' || item.tool === 'clipboard_write') {
-      const b = document.createElement('span');
-      b.className = 'activity-badge badge-clip';
-      b.textContent = t('aux.timeline.badge_clip');
-      badgesEl.append(b);
-    }
-    if (item.tool === 'kill_app') {
-      const b = document.createElement('span');
-      b.className = 'activity-badge badge-kill';
-      b.textContent = t('aux.timeline.badge_kill');
-      badgesEl.append(b);
-    }
-    if (item.guardrailAudit && typeof item.guardrailAudit === 'object') {
-      const b = document.createElement('span');
-      const allowed = item.guardrailAudit.decision === 'allow';
-      b.className = `activity-badge ${allowed ? 'badge-guard-allow' : 'badge-guard-deny'}`;
-      b.textContent = allowed ? t('aux.timeline.badge_guard_allow') : t('aux.timeline.badge_guard_deny');
-      if (item.guardrailAudit.reason) b.title = item.guardrailAudit.reason;
-      badgesEl.append(b);
-    }
-  }
-
-  function updateActivityRowInPlace(row, item, langKey) {
-    const canJump = Boolean(item.pid && item.windowId);
-    row.classList.toggle('clickable', canJump);
-    row.classList.toggle('is-error', Boolean(item.isError));
-    row.classList.toggle('focused', Boolean(state.focusedActivityId && String(item.id || '') === state.focusedActivityId));
-    row._activityTarget = canJump ? { pid: item.pid, windowId: item.windowId } : null;
-
-    const dot = row.querySelector('.activity-dot');
-    if (dot) {
-      dot.className = `activity-dot${item.isError ? ' error' : item.phase === 'start' ? ' running' : item.ended ? ' done' : ''}`;
-    }
-    const lbl = row.querySelector('.activity-label');
-    if (lbl) {
-      lbl.textContent = I18N
-        ? I18N.formatActionLabel(item.tool, item.app, item.ended)
-        : `${item.tool}${item.app ? ` · ${item.app}` : ''}`;
-    }
-    const badgesEl = row.querySelector('.activity-badges');
-    if (badgesEl) {
-      const badgeSig = `${langKey}|${item.isError ? 1 : 0}|${item.errorCode || ''}|${item.foreground ? 1 : 0}|${item.tool || ''}|${item.guardrailAudit?.decision || ''}`;
-      if (badgesEl.dataset.badgeSig !== badgeSig) {
-        badgesEl.dataset.badgeSig = badgeSig;
-        buildActivityBadges(badgesEl, item);
-      }
-    }
-    const meta = row.querySelector('.activity-meta');
-    if (meta) {
-      meta.dataset.ts = String(item.ts || Date.now());
-      const hasDur = item.durationMs !== null && item.durationMs !== undefined;
-      if (hasDur) meta.dataset.dur = String(item.durationMs);
-      else delete meta.dataset.dur;
-      const dur = hasDur ? `${item.durationMs}ms · ` : '';
-      meta.textContent = `${dur}${SHARED.formatRelativeTime(item.ts, langKey)}`;
-    }
-  }
-
-  function createActivityRow(item, langKey) {
-    const row = document.createElement('div');
-    row.className = 'activity-row';
-    row.setAttribute('role', 'listitem');
-    row.dataset.activityId = String(item.id || '');
-
-    const left = document.createElement('div');
-    left.className = 'activity-row-main';
-
-    const dot = document.createElement('span');
-    dot.className = 'activity-dot';
-
-    const lbl = document.createElement('span');
-    lbl.className = 'activity-label';
-
-    const badgesEl = document.createElement('span');
-    badgesEl.className = 'activity-badges';
-
-    left.append(dot, lbl, badgesEl);
-
-    const meta = document.createElement('span');
-    meta.className = 'activity-meta';
-
-    row.append(left, meta);
-    row.addEventListener('click', () => {
-      if (row._activityTarget) {
-        selectWindowForInlinePreview(row._activityTarget);
-      }
-    });
-
-    updateActivityRowInPlace(row, item, langKey);
-    return row;
-  }
-
-  function renderActivityTimeline() {
-    if (!el.activityPanel || !el.activityList) return;
-    const items = state.recentActivity || [];
-    el.activityPanel.classList.toggle('hidden', items.length === 0);
-    if (el.activityCountBadge) {
-      el.activityCountBadge.textContent = String(items.length);
-    }
-    if (el.activityChevron) {
-      el.activityChevron.classList.toggle('open', state.activityOpen);
-    }
-    if (el.activityHead) {
-      el.activityHead.setAttribute('aria-expanded', state.activityOpen ? 'true' : 'false');
-    }
-    syncExportButtonsUI();
-    el.activityList.classList.toggle('hidden', !state.activityOpen);
-    renderActivityFilmstrip();
-    if (items.length === 0) {
-      el.activityList.innerHTML = '';
-      state.lastActivitySignature = '';
-      return;
-    }
-    if (!state.activityOpen) return;
-
-    const langKey = I18N?.lang || 'zh-CN';
-    const existingRows = [...el.activityList.querySelectorAll('.activity-row')];
-    const existingIds = existingRows.map((r) => r.dataset.activityId || '');
-    const nextIds = items.map((x, idx) => String(x.id ?? `row-${idx}`));
-
-    // Fast path: exact same row order -> update every row strictly in-place so DOM nodes & clicks never clobber!
-    const sameOrder =
-      existingRows.length === items.length && existingIds.every((id, idx) => id === nextIds[idx]);
-    if (sameOrder) {
-      for (let i = 0; i < items.length; i += 1) {
-        updateActivityRowInPlace(existingRows[i], items[i], langKey);
-      }
-      return;
-    }
-
-    // Reconcile by ID so existing rows preserve their DOM identity across SSE/polling insertions.
-    const rowById = new Map();
-    for (const row of existingRows) {
-      if (row.dataset.activityId) rowById.set(row.dataset.activityId, row);
-    }
-    const nextIdSet = new Set(nextIds);
-    for (const row of existingRows) {
-      if (!nextIdSet.has(row.dataset.activityId || '')) {
-        row.remove();
-      }
-    }
-
-    const orderedNodes = items.map((item, idx) => {
-      const id = nextIds[idx];
-      const existing = rowById.get(id);
-      if (existing) {
-        updateActivityRowInPlace(existing, item, langKey);
-        return existing;
-      }
-      const created = createActivityRow({ ...item, id }, langKey);
-      return created;
-    });
-
-    if (typeof el.activityList.insertBefore === 'function') {
-      for (let i = 0; i < orderedNodes.length; i += 1) {
-        const node = orderedNodes[i];
-        const currentAtIdx = el.activityList.children[i] || null;
-        if (currentAtIdx !== node) {
-          el.activityList.insertBefore(node, currentAtIdx);
-        }
-      }
-    } else {
-      // Fallback for minimal fake DOMs without insertBefore: rebuild child array reusing existing row instances.
-      el.activityList.children.length = 0;
-      for (const node of orderedNodes) {
-        el.activityList.append(node);
-      }
-    }
-    state.lastActivitySignature = `${langKey}|${nextIds.join('|')}`;
-  }
-
-  function isImplicitSession(sessionObj) {
-    if (!sessionObj || typeof sessionObj !== 'object') return true;
-    if (sessionObj.implicit === true) return true;
-    const raw = typeof sessionObj.session === 'string' ? sessionObj.session.trim() : '';
-    if (!raw || raw === '(implicit)' || raw === 'implicit') return true;
-    return false;
-  }
-
-  function extractSessionDisplayIds(sessionObj) {
-    if (!sessionObj || typeof sessionObj !== 'object') return [];
-    const list = Array.isArray(sessionObj.displayIds)
-      ? sessionObj.displayIds
-      : Array.isArray(sessionObj.display_ids)
-        ? sessionObj.display_ids
-        : sessionObj.displayId !== undefined && sessionObj.displayId !== null
-          ? [sessionObj.displayId]
-          : [];
-    const seen = new Set();
-    const out = [];
-    for (const raw of list) {
-      const id = Number(raw);
-      if (Number.isInteger(id) && id > 0 && !seen.has(id)) {
-        seen.add(id);
-        out.push(id);
-      }
-    }
-    return out;
-  }
-
-  function disarmSessionRevoke({ rerender = true } = {}) {
-    clearTimeout(state.sessionRevokeTimer);
-    state.sessionRevokeTimer = null;
-    if (!state.sessionRevokeArmed) return;
-    state.sessionRevokeArmed = '';
-    if (rerender) renderSessionsPanel();
-  }
-
-  async function handleSessionRevokeClick(sessionId) {
-    if (IS_VIEWER || !sessionId || state.sessionRevokeBusy.has(sessionId)) return;
-
-    if (state.sessionRevokeArmed !== sessionId) {
-      clearTimeout(state.sessionRevokeTimer);
-      state.sessionRevokeArmed = sessionId;
-      state.lastSessionsSignature = '';
-      renderSessionsPanel();
-      state.sessionRevokeTimer = setTimeout(() => {
-        state.sessionRevokeTimer = null;
-        if (state.sessionRevokeArmed === sessionId) {
-          state.sessionRevokeArmed = '';
-          state.lastSessionsSignature = '';
-          renderSessionsPanel();
-        }
-      }, SESSION_REVOKE_ARM_MS);
-      return;
-    }
-
-    clearTimeout(state.sessionRevokeTimer);
-    state.sessionRevokeTimer = null;
-    state.sessionRevokeArmed = '';
-    state.sessionRevokeBusy.add(sessionId);
-    state.lastSessionsSignature = '';
-    renderSessionsPanel();
-
-    try {
-      const res = await apiFetch('/api/session/revoke', {
-        method: 'POST',
-        body: JSON.stringify({ session: sessionId }),
-      });
-      let data = null;
-      try {
-        data = await res.json();
-      } catch {
-        data = null;
-      }
-      if (!res.ok || !data || data.ok === false) {
-        throw new Error(data?.error || `HTTP ${res.status}`);
-      }
-      showToast(t('aux.sessions.revoke_ok', { session: data.revokedSession || sessionId }));
-      await pollState({ force: true });
-    } catch (err) {
-      showToast(t('aux.sessions.revoke_fail', { err: err?.message || 'failed' }), { isError: true });
-    } finally {
-      state.sessionRevokeBusy.delete(sessionId);
-      state.lastSessionsSignature = '';
-      renderSessionsPanel();
-    }
-  }
-
-  function renderSessionsPanel() {
-    if (IS_VIEWER || !el.sessionsPanel || !el.sessionsList) return;
-    const items = Array.isArray(state.sessions) ? state.sessions : [];
-
-    if (
-      state.sessionRevokeArmed &&
-      !items.some((s) => !isImplicitSession(s) && String(s.session || '').trim() === state.sessionRevokeArmed)
-    ) {
-      disarmSessionRevoke({ rerender: false });
-    }
-
-    if (el.sessionsCountBadge) {
-      el.sessionsCountBadge.textContent = String(items.length);
-      el.sessionsCountBadge.classList.toggle('active', items.length > 0);
-    }
-    if (el.sessionsChevron) {
-      el.sessionsChevron.classList.toggle('open', state.sessionsOpen);
-    }
-    if (el.sessionsHead) {
-      el.sessionsHead.setAttribute('aria-expanded', state.sessionsOpen ? 'true' : 'false');
-    }
-    el.sessionsList.classList.toggle('hidden', !state.sessionsOpen);
-    if (!state.sessionsOpen) return;
-
-    const langKey = I18N?.lang || 'zh-CN';
-    const busySig = [...state.sessionRevokeBusy].sort().join(',');
-    const itemSig = items
-      .map((s) => {
-        const implicit = isImplicitSession(s) ? 1 : 0;
-        const name = implicit ? '' : String(s.session || '').trim();
-        const disp = extractSessionDisplayIds(s).join('.');
-        const owner = String(s.ownerShortId || s.owner_short_id || '');
-        return `${name}:${implicit}:${owner}:${disp}:${s.clientKind || ''}:${s.recordingActive ? 1 : 0}`;
-      })
-      .join('|');
-    const sig = `${langKey}|${state.sessionsLoaded ? 1 : 0}|${state.sessionsError}|${state.sessionRevokeArmed}|${busySig}|${itemSig}`;
-    if (sig === state.lastSessionsSignature) {
-      // Update ticking idleSeconds and active dot in-place without destroying revoke button DOM nodes.
-      const rows = el.sessionsList.querySelectorAll('.session-row');
-      for (let i = 0; i < rows.length && i < items.length; i += 1) {
-        const s = items[i];
-        const idleSec = Math.max(0, Math.round(Number(s.idleSeconds ?? 0)));
-        const dotEl = rows[i].querySelector('.session-dot');
-        if (dotEl) dotEl.classList.toggle('active', idleSec < 15);
-        const metaEl = rows[i].querySelector('.session-meta');
-        if (metaEl) {
-          const ownerShortId = String(s.ownerShortId || s.owner_short_id || '').trim();
-          const metaParts = [
-            String(s.clientKind || 'mcp'),
-            ownerShortId ? `#${ownerShortId}` : '',
-            t('aux.sessions.idle', { sec: idleSec }),
-          ].filter(Boolean);
-          metaEl.textContent = metaParts.join(' · ');
-        }
-      }
-      return;
-    }
-    state.lastSessionsSignature = sig;
-
-    el.sessionsList.innerHTML = '';
-
-    if (!state.sessionsLoaded && !state.sessionsError) {
-      const loading = document.createElement('div');
-      loading.className = 'sessions-list-empty';
-      loading.textContent = t('aux.sessions.loading');
-      el.sessionsList.append(loading);
-      return;
-    }
-
-    if (state.sessionsError) {
-      const errNode = document.createElement('div');
-      errNode.className = 'sessions-list-error';
-      errNode.textContent = t('aux.sessions.load_error', { err: state.sessionsError });
-      el.sessionsList.append(errNode);
-      return;
-    }
-
-    if (items.length === 0) {
-      const empty = document.createElement('div');
-      empty.className = 'sessions-list-empty';
-      empty.textContent = t('aux.sessions.empty');
-      el.sessionsList.append(empty);
-      return;
-    }
-
-    for (const s of items) {
-      const implicit = isImplicitSession(s);
-      const sessionId = implicit ? '' : String(s.session || '').trim();
-      const displayIds = extractSessionDisplayIds(s);
-      const ownerShortId = String(s.ownerShortId || s.owner_short_id || '').trim();
-      const idleSec = Math.max(0, Math.round(Number(s.idleSeconds ?? 0)));
-
-      const row = document.createElement('div');
-      row.className = `session-row${implicit ? ' is-implicit' : ' is-named'}`;
-      row.setAttribute('role', 'listitem');
-
-      const left = document.createElement('div');
-      left.className = 'session-row-left';
-
-      const dot = document.createElement('span');
-      dot.className = `session-dot${idleSec < 15 ? ' active' : ''}`;
-
-      const info = document.createElement('div');
-      info.className = 'session-info';
-
-      const top = document.createElement('div');
-      top.className = 'session-top';
-
-      const nameEl = document.createElement('span');
-      nameEl.className = `session-name${implicit ? ' implicit' : ''}`;
-      nameEl.textContent = implicit ? t('aux.sessions.implicit_name') : sessionId;
-      top.append(nameEl);
-
-      const typeBadge = document.createElement('span');
-      typeBadge.className = `window-row-badge ${implicit ? 'badge-implicit' : 'badge-named'}`;
-      typeBadge.textContent = implicit ? t('aux.sessions.implicit_tag') : t('aux.sessions.named_tag');
-      top.append(typeBadge);
-
-      if (displayIds.length > 0) {
-        const vdispBadge = document.createElement('span');
-        vdispBadge.className = 'window-row-badge badge-vdisp';
-        vdispBadge.textContent = t('aux.sessions.vdisp_owner', { ids: displayIds.join(', ') });
-        top.append(vdispBadge);
-      }
-
-      if (s.recordingActive) {
-        const recBadge = document.createElement('span');
-        recBadge.className = 'window-row-badge badge-rec';
-        recBadge.textContent = t('aux.sessions.recording');
-        top.append(recBadge);
-      }
-
-      info.append(top);
-
-      const metaParts = [
-        String(s.clientKind || 'mcp'),
-        ownerShortId ? `#${ownerShortId}` : '',
-        t('aux.sessions.idle', { sec: idleSec }),
-      ].filter(Boolean);
-      const metaEl = document.createElement('div');
-      metaEl.className = 'session-meta';
-      metaEl.textContent = metaParts.join(' · ');
-      info.append(metaEl);
-
-      if (implicit) {
-        const hintEl = document.createElement('div');
-        hintEl.className = 'session-hint';
-        hintEl.textContent = t('aux.sessions.implicit_hint');
-        info.append(hintEl);
-      }
-
-      left.append(dot, info);
-
-      const revokeBtn = document.createElement('button');
-      revokeBtn.type = 'button';
-      revokeBtn.className = 'session-revoke-btn';
-      if (implicit) {
-        revokeBtn.disabled = true;
-        revokeBtn.classList.add('is-disabled');
-        revokeBtn.setAttribute('aria-disabled', 'true');
-        revokeBtn.title = t('aux.sessions.implicit_hint');
-        revokeBtn.textContent = t('aux.sessions.revoke');
-      } else {
-        const isBusy = state.sessionRevokeBusy.has(sessionId);
-        const isArmed = !isBusy && state.sessionRevokeArmed === sessionId;
-        revokeBtn.disabled = isBusy;
-        revokeBtn.classList.toggle('is-busy', isBusy);
-        revokeBtn.classList.toggle('armed', isArmed);
-        revokeBtn.setAttribute('aria-disabled', isBusy ? 'true' : 'false');
-        revokeBtn.dataset.session = sessionId;
-        revokeBtn.textContent = isBusy
-          ? t('aux.sessions.revoking')
-          : isArmed
-            ? t('aux.sessions.revoke_confirm')
-            : t('aux.sessions.revoke');
-        revokeBtn.addEventListener('click', (ev) => {
-          ev.stopPropagation();
-          void handleSessionRevokeClick(sessionId);
-        });
-      }
-
-      row.append(left, revokeBtn);
-      el.sessionsList.append(row);
-    }
-  }
-
-  function renderWindowList() {
-    if (!el.windowList) return;
-    const query = state.windowFilter.trim().toLowerCase();
-    const showFilter = state.windows.length > 4 || query.length > 0;
-    if (el.windowFilter) {
-      el.windowFilter.classList.toggle('hidden', !showFilter);
-    }
-
-    const filtered = query
-      ? state.windows.filter(
-          (w) =>
-            String(w.appName || '').toLowerCase().includes(query) ||
-            String(w.title || '').toLowerCase().includes(query),
-        )
-      : state.windows;
-
-    if (el.windowCountBadge) {
-      el.windowCountBadge.textContent =
-        query && filtered.length !== state.windows.length
-          ? `${filtered.length}/${state.windows.length}`
-          : String(state.windows.length);
-    }
-
-    const activeKey =
-      state.agentActive && state.agentTarget ? `${state.agentTarget.pid}:${state.agentTarget.windowId || ''}` : '';
-    const selectedKey =
-      state.previewOpen && state.selected ? `${state.selected.pid}:${state.selected.windowId}` : '';
-    const hasVdisp = state.displays.length > 0;
-    const langKey = I18N?.lang || 'zh-CN';
-    const sig = `${langKey}|${query}|${hasVdisp ? 1 : 0}|${activeKey}|${selectedKey}|${computeWindowOptionsSignature(filtered)}`;
-    if (sig === state.lastListSignature) return;
-    state.lastListSignature = sig;
-
-    el.windowList.innerHTML = '';
-    if (filtered.length === 0) {
-      const empty = document.createElement('div');
-      empty.className = 'window-list-empty';
-      empty.textContent = query ? t('aux.windows.empty_filter') : t('aux.windows.empty');
-      el.windowList.append(empty);
-      return;
-    }
-
-    for (const w of filtered) {
-      const isAgent = Boolean(
-        state.agentActive &&
-          state.agentTarget &&
-          w.pid === state.agentTarget.pid &&
-          (!state.agentTarget.windowId || w.windowId === state.agentTarget.windowId),
-      );
-      const isSelected = Boolean(
-        state.previewOpen &&
-          state.selected &&
-          w.pid === state.selected.pid &&
-          w.windowId === state.selected.windowId,
-      );
-
-      const row = document.createElement('div');
-      row.className = `window-row${isSelected ? ' selected' : ''}${isAgent ? ' agent-active' : ''}`;
-      row.setAttribute('role', 'listitem');
-      row.tabIndex = 0;
-
-      const dot = document.createElement('span');
-      dot.className = 'window-row-dot';
-
-      const info = document.createElement('div');
-      info.className = 'window-row-info';
-
-      const top = document.createElement('div');
-      top.className = 'window-row-top';
-      const appEl = document.createElement('span');
-      appEl.className = 'window-row-app';
-      appEl.textContent = w.appName;
-      top.append(appEl);
-
-      if (isAgent) {
-        const badge = document.createElement('span');
-        badge.className = 'window-row-badge badge-agent';
-        badge.textContent = t('aux.windows.agent_tag');
-        top.append(badge);
-      } else if (w.inVirtualDisplay) {
-        const badge = document.createElement('span');
-        badge.className = 'window-row-badge badge-vdisp';
-        badge.textContent = t('aux.vdisp_tag', { id: w.displayId });
-        top.append(badge);
-      }
-
-      info.append(top);
-      if (w.title && w.title !== w.appName) {
-        const sub = document.createElement('span');
-        sub.className = 'window-row-sub';
-        sub.textContent = w.title;
-        info.append(sub);
-      }
-
-      const dims = document.createElement('span');
-      dims.className = 'window-row-dims';
-      dims.textContent = `${w.bounds.width}×${w.bounds.height}`;
-
-      const actions = document.createElement('div');
-      actions.className = 'window-row-actions';
-
-      // Quick Move to/from Virtual Display when applicable
-      if (w.inVirtualDisplay) {
-        const toMainBtn = document.createElement('button');
-        toMainBtn.type = 'button';
-        toMainBtn.className = 'window-row-act';
-        toMainBtn.title = t('aux.windows.to_main_title');
-        toMainBtn.setAttribute('aria-label', t('aux.windows.to_main_title'));
-        toMainBtn.innerHTML = ICONS.toMain;
-        toMainBtn.addEventListener('click', (ev) => {
-          ev.stopPropagation();
-          void moveWindowToMainDisplay(w);
-        });
-        actions.append(toMainBtn);
-      } else if (hasVdisp && !w.isHostApp) {
-        const toVdispBtn = document.createElement('button');
-        toVdispBtn.type = 'button';
-        toVdispBtn.className = 'window-row-act';
-        toVdispBtn.title = t('aux.windows.to_vdisp_title');
-        toVdispBtn.setAttribute('aria-label', t('aux.windows.to_vdisp_title'));
-        toVdispBtn.innerHTML = ICONS.toDisplay;
-        toVdispBtn.addEventListener('click', (ev) => {
-          ev.stopPropagation();
-          void moveWindowToVirtualDisplay(w);
-        });
-        actions.append(toVdispBtn);
-      }
-
-      const focusBtn = document.createElement('button');
-      focusBtn.type = 'button';
-      focusBtn.className = 'window-row-act';
-      focusBtn.title = t('aux.windows.focus_title');
-      focusBtn.setAttribute('aria-label', t('aux.windows.focus_title'));
-      focusBtn.innerHTML = ICONS.focus;
-      focusBtn.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        void focusWindow(w);
-      });
-      actions.append(focusBtn);
-
-      const pipBtn = document.createElement('button');
-      pipBtn.type = 'button';
-      pipBtn.className = 'window-row-pip';
-      pipBtn.textContent = state.pipSupported ? 'PiP' : t('aux.popout_btn_short');
-      pipBtn.title = state.pipSupported ? t('aux.windows.pip_title') : t('aux.windows.popout_title');
-      pipBtn.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        if (state.pipSupported) {
-          void openWindowInPip(w);
-        } else {
-          void triggerPopout({ pid: w.pid, windowId: w.windowId });
-        }
-      });
-      actions.append(pipBtn);
-
-      row.addEventListener('click', () => selectWindowForInlinePreview(w));
-      row.addEventListener('keydown', (ev) => {
-        if (ev.target !== row) return;
-        if (ev.key === 'Enter' || ev.key === ' ') {
-          ev.preventDefault();
-          selectWindowForInlinePreview(w);
-        }
-      });
-
-      row.append(dot, info, dims, actions);
-      el.windowList.append(row);
-    }
-  }
-
   function syncControlsUI() {
     const win = getSelectedWindow();
     const hasDisplay = state.displays.length > 0;
@@ -2693,578 +1064,11 @@
     renderMissionControl();
   }
 
-  function escapePromptValue(str) {
-    return String(str || '')
-      .replace(/\\/g, '\\\\')
-      .replace(/"/g, '\\"')
-      .replace(/[\r\n\t]+/g, ' ')
-      .trim();
-  }
-
-  function getXraySourceSize() {
-    if (state.frameSize && state.frameSize.width > 16 && state.frameSize.height > 16) {
-      return state.frameSize;
-    }
-    if (state.xray.windowBounds && state.xray.windowBounds.width > 16 && state.xray.windowBounds.height > 16) {
-      return { width: state.xray.windowBounds.width, height: state.xray.windowBounds.height };
-    }
-    return getVirtualCursorSourceSize();
-  }
-
-  function clearXrayFlashTimers() {
-    for (const tid of xrayFlashTimers) {
-      clearTimeout(tid);
-    }
-    xrayFlashTimers.clear();
-  }
-
-  function syncXrayUI() {
-    if (IS_VIEWER) return;
-    const enabled = Boolean(state.xray.enabled && state.expanded);
-    const loading = Boolean(state.xray.loading);
-    if (el.lbXrayIcon) el.lbXrayIcon.innerHTML = getIcon('xray');
-    if (el.lbXrayRefreshIcon) el.lbXrayRefreshIcon.innerHTML = getIcon('refresh');
-    if (el.lbXrayLabel) el.lbXrayLabel.textContent = t('aux.xray.toggle');
-    if (el.lbXrayToggle) {
-      el.lbXrayToggle.classList.toggle('active', enabled);
-      el.lbXrayToggle.setAttribute('aria-pressed', enabled ? 'true' : 'false');
-      el.lbXrayToggle.title = t('aux.xray.toggle');
-    }
-    if (el.lbXrayModeWrap) {
-      el.lbXrayModeWrap.classList.toggle('hidden', !enabled);
-      el.lbXrayModeWrap.querySelectorAll('[data-xray-mode]').forEach((btn) => {
-        const isActive = btn.dataset.xrayMode === state.xray.mode;
-        btn.classList.toggle('active', isActive);
-        btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
-      });
-    }
-    if (el.lbXrayRefresh) {
-      el.lbXrayRefresh.classList.toggle('hidden', !enabled);
-      el.lbXrayRefresh.disabled = loading;
-      el.lbXrayRefresh.title = t('aux.xray.refresh');
-      el.lbXrayRefresh.setAttribute('aria-label', t('aux.xray.refresh'));
-    }
-    if (el.lbXrayLayer) {
-      el.lbXrayLayer.classList.toggle('hidden', !enabled);
-      el.lbXrayLayer.setAttribute('aria-hidden', enabled ? 'false' : 'true');
-    }
-  }
-
-  function clearXrayOverlay({ disable = true } = {}) {
-    state.xray.reqSeq += 1;
-    xrayPointerDown = null;
-    lastXrayPointerOutcome = null;
-    clearXrayFlashTimers();
-    if (disable) {
-      state.xray.enabled = false;
-    }
-    state.xray.loading = false;
-    state.xray.visionUnavailable = false;
-    state.xray.error = '';
-    state.xray.elements = [];
-    state.xray.windowBounds = null;
-    state.xray.targetKey = '';
-    state.xray.selectedBox = null;
-    if (el.lbXrayLayer) {
-      el.lbXrayLayer.innerHTML = '';
-      el.lbXrayLayer.classList.add('hidden');
-      el.lbXrayLayer.setAttribute('aria-hidden', 'true');
-    }
-    syncXrayUI();
-  }
-
-  function repositionXrayOverlay() {
-    if (IS_VIEWER || !state.xray.enabled || !state.expanded || !el.lbXrayLayer || !el.lbViewport) return;
-    const rect = el.lbViewport.getBoundingClientRect?.();
-    if (!rect || !Number.isFinite(rect.width) || !Number.isFinite(rect.height) || rect.width < 4 || rect.height < 4) {
-      return;
-    }
-    const src = getXraySourceSize();
-    const contain = computeContainRect(rect.width, rect.height, src?.width || 0, src?.height || 0);
-    const tf =
-      typeof viewport.getTransform === 'function'
-        ? viewport.getTransform()
-        : { zoom: 1, panX: 0, panY: 0 };
-    const zoomRaw = Number(tf?.zoom);
-    const zoom = Number.isFinite(zoomRaw) && zoomRaw > 0 ? zoomRaw : 1;
-    const panX = Number.isFinite(Number(tf?.panX)) ? Number(tf.panX) : 0;
-    const panY = Number.isFinite(Number(tf?.panY)) ? Number(tf.panY) : 0;
-
-    const drawW = contain.width * zoom;
-    const drawH = contain.height * zoom;
-    const originX = (rect.width - drawW) / 2 + panX;
-    const originY = (rect.height - drawH) / 2 + panY;
-
-    const boxes = el.lbXrayLayer.querySelectorAll('.xray-box');
-    for (const box of boxes) {
-      const item = box._xrayItem;
-      if (!item) continue;
-      const rx = Math.max(0, Math.min(1, Number(item.rx) || 0));
-      const ry = Math.max(0, Math.min(1, Number(item.ry) || 0));
-      const rw = Math.max(0, Math.min(1 - rx, Number(item.rw) || 0));
-      const rh = Math.max(0, Math.min(1 - ry, Number(item.rh) || 0));
-      const left = Math.round((originX + rx * drawW) * 10) / 10;
-      const top = Math.round((originY + ry * drawH) * 10) / 10;
-      const width = Math.max(4, Math.round(rw * drawW * 10) / 10);
-      const height = Math.max(4, Math.round(rh * drawH * 10) / 10);
-      box.style.left = `${left}px`;
-      box.style.top = `${top}px`;
-      box.style.width = `${width}px`;
-      box.style.height = `${height}px`;
-      box._xrayRect = { left, top, width, height };
-    }
-    positionXrayQuickBar();
-  }
-
-  function positionXrayQuickBar() {
-    if (!el.lbXrayLayer) return;
-    const bar = el.lbXrayLayer.querySelector('.xray-quick-bar');
-    const sel = state.xray.selectedBox;
-    if (!bar || !sel?.box?._xrayRect) return;
-    const vRect = el.lbViewport?.getBoundingClientRect?.() || { width: 420, height: 320 };
-    const bRect = sel.box._xrayRect;
-    const left = Math.max(8, Math.min(Math.max(8, vRect.width - 230), bRect.left));
-    const top = bRect.top + bRect.height + 6 <= vRect.height - 34 ? bRect.top + bRect.height + 6 : Math.max(8, bRect.top - 34);
-    bar.style.left = `${Math.round(left)}px`;
-    bar.style.top = `${Math.round(top)}px`;
-  }
-
-  async function xrayDirectClickItem(item, label) {
-    if (IS_VIEWER || !item || !state.selected?.pid || !state.selected?.windowId) return;
-    const nx = Math.max(0, Math.min(1, Number(item.rx || 0) + Number(item.rw || 0) / 2));
-    const ny = Math.max(0, Math.min(1, Number(item.ry || 0) + Number(item.rh || 0) / 2));
-    try {
-      const res = await apiFetch('/api/takeover/input', {
-        method: 'POST',
-        body: JSON.stringify({
-          pid: state.selected.pid,
-          windowId: state.selected.windowId,
-          action: 'click',
-          nx,
-          ny,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data?.ok === false) throw new Error(data?.error || `HTTP ${res.status}`);
-      showToast(t('aux.xray.click_ok', { label }));
-      state.lastEtag = '';
-      scheduleNextFrame(40);
-    } catch (err) {
-      showToast(t('aux.xray.click_fail', { err: err?.message || 'failed' }), { isError: true });
-    }
-  }
-
-  async function xrayAnnotateItem(item, label) {
-    if (IS_VIEWER || !item || !state.selected?.pid || !state.selected?.windowId) return;
-    const wb = state.xray.windowBounds || getSelectedWindow()?.bounds || null;
-    const ann = {
-      type: 'box',
-      label: String(label || item.role || 'Target').slice(0, 60),
-      color: '#38bdf8',
-    };
-    if (wb && Number(wb.width) > 0 && Number(wb.height) > 0) {
-      ann.coordSpace = 'screen';
-      ann.x = Math.round(Number(wb.x || 0) + Number(item.rx || 0) * Number(wb.width));
-      ann.y = Math.round(Number(wb.y || 0) + Number(item.ry || 0) * Number(wb.height));
-      ann.width = Math.max(12, Math.round(Number(item.rw || 0) * Number(wb.width)));
-      ann.height = Math.max(12, Math.round(Number(item.rh || 0) * Number(wb.height)));
-    } else {
-      const src = getXraySourceSize() || { width: 1000, height: 700 };
-      ann.x = Math.round(Number(item.rx || 0) * Number(src.width));
-      ann.y = Math.round(Number(item.ry || 0) * Number(src.height));
-      ann.width = Math.max(12, Math.round(Number(item.rw || 0) * Number(src.width)));
-      ann.height = Math.max(12, Math.round(Number(item.rh || 0) * Number(src.height)));
-    }
-    try {
-      const res = await apiFetch('/api/annotate', {
-        method: 'POST',
-        body: JSON.stringify({
-          action: 'show',
-          pid: state.selected.pid,
-          windowId: state.selected.windowId,
-          durationMs: 8000,
-          annotations: [ann],
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data?.ok === false) throw new Error(data?.error || `HTTP ${res.status}`);
-      if (data?.coop) applyCoopState(data.coop);
-      showToast(t('aux.xray.annotate_ok', { label }));
-    } catch (err) {
-      showToast(t('aux.xray.click_fail', { err: err?.message || 'failed' }), { isError: true });
-    }
-  }
-
-  function showXrayQuickBar(box, item, promptText, label) {
-    if (IS_VIEWER || !el.lbXrayLayer || !box) return;
-    el.lbXrayLayer.querySelector('.xray-quick-bar')?.remove?.();
-    state.xray.selectedBox = { box, item, promptText, label };
-
-    const bar = document.createElement('div');
-    bar.className = 'xray-quick-bar';
-    const stopAll = (ev) => ev.stopPropagation();
-    bar.addEventListener('pointerdown', stopAll);
-    bar.addEventListener('pointerup', stopAll);
-    bar.addEventListener('click', stopAll);
-
-    const copyBtn = document.createElement('button');
-    copyBtn.type = 'button';
-    copyBtn.className = 'xray-quick-btn';
-    copyBtn.textContent = t('aux.xray.action_copy');
-    copyBtn.addEventListener('click', () => void copyXrayPromptForBox(box, promptText, label));
-
-    const clickBtn = document.createElement('button');
-    clickBtn.type = 'button';
-    clickBtn.className = 'xray-quick-btn xray-quick-accent';
-    clickBtn.textContent = t('aux.xray.action_click');
-    clickBtn.addEventListener('click', () => void xrayDirectClickItem(item, label));
-
-    const annBtn = document.createElement('button');
-    annBtn.type = 'button';
-    annBtn.className = 'xray-quick-btn';
-    annBtn.textContent = t('aux.xray.action_annotate');
-    annBtn.addEventListener('click', () => void xrayAnnotateItem(item, label));
-
-    bar.append(copyBtn, clickBtn, annBtn);
-    el.lbXrayLayer.append(bar);
-    positionXrayQuickBar();
-  }
-
-  async function copyXrayPromptForBox(box, promptText, label) {
-    if (!box || !promptText) return;
-    const copied = await copyTextToClipboard(promptText);
-    if (!copied) {
-      showToast(t('toast.copy_failed'), { isError: true });
-      return;
-    }
-    box.classList.add('copied');
-    const tid = setTimeout(() => {
-      xrayFlashTimers.delete(tid);
-      box.classList.remove('copied');
-    }, 700);
-    xrayFlashTimers.add(tid);
-    showToast(t('aux.xray.copied', { label }));
-  }
-
-  function renderXrayBoxes() {
-    if (IS_VIEWER || !el.lbXrayLayer) return;
-    clearXrayFlashTimers();
-    state.xray.selectedBox = null;
-    el.lbXrayLayer.innerHTML = '';
-    syncXrayUI();
-    if (!state.xray.enabled || !state.expanded) return;
-
-    const statusBadge = document.createElement('div');
-    statusBadge.className = 'xray-status';
-
-    if (state.xray.loading) {
-      statusBadge.textContent = t('aux.xray.loading');
-      el.lbXrayLayer.append(statusBadge);
-      return;
-    }
-
-    if (state.xray.visionUnavailable) {
-      statusBadge.textContent = t('aux.xray.vision_unavailable');
-      el.lbXrayLayer.append(statusBadge);
-      return;
-    }
-
-    if (state.xray.error) {
-      statusBadge.classList.add('error');
-      statusBadge.textContent = t('aux.xray.error', { err: state.xray.error });
-      el.lbXrayLayer.append(statusBadge);
-      return;
-    }
-
-    const rawElements = Array.isArray(state.xray.elements) ? state.xray.elements : [];
-    const valid = rawElements.filter(
-      (item) =>
-        item &&
-        typeof item === 'object' &&
-        Number.isFinite(Number(item.rx)) &&
-        Number.isFinite(Number(item.ry)) &&
-        Number.isFinite(Number(item.rw)) &&
-        Number.isFinite(Number(item.rh)) &&
-        Number(item.rw) > 0 &&
-        Number(item.rh) > 0,
-    );
-    const nonRoot = valid.filter((item) => item.role !== 'AXWindow');
-    const filtered = nonRoot.length > 0 ? nonRoot : valid;
-
-    if (filtered.length === 0) {
-      statusBadge.textContent = t('aux.xray.empty');
-      el.lbXrayLayer.append(statusBadge);
-      return;
-    }
-
-    // Sort largest area first so smallest interactive controls are appended last with highest z-index on top.
-    const sorted = [...filtered].sort((a, b) => Number(b.rw) * Number(b.rh) - Number(a.rw) * Number(a.rh));
-
-    const tooltip = document.createElement('div');
-    tooltip.className = 'xray-tooltip hidden';
-    tooltip.setAttribute('role', 'tooltip');
-
-    const pid = Number(state.selected?.pid || 0);
-    const wid = Number(state.selected?.windowId || 0);
-
-    const showTooltipForBox = (box, text) => {
-      tooltip.textContent = text;
-      tooltip.classList.remove('hidden');
-      const vRect = el.lbViewport?.getBoundingClientRect?.() || { width: 400, height: 300 };
-      const bRect = box._xrayRect || { left: 12, top: 36, width: 20, height: 20 };
-      const tipLeft = Math.max(8, Math.min(Math.max(8, vRect.width - 180), bRect.left));
-      const tipTop = bRect.top > 30 ? bRect.top - 26 : bRect.top + bRect.height + 6;
-      tooltip.style.left = `${Math.round(tipLeft)}px`;
-      tooltip.style.top = `${Math.round(Math.max(6, Math.min(Math.max(6, vRect.height - 28), tipTop)))}px`;
-    };
-    const hideTooltip = () => {
-      tooltip.classList.add('hidden');
-    };
-
-    sorted.forEach((item, idx) => {
-      const role = String(item.role || 'AXElement');
-      const rawName = String(item.name || item.label || item.title || item.description || '').trim();
-      const rawIdx = item.index ?? item.element_index;
-      const elemIdx =
-        rawIdx !== null && rawIdx !== undefined && rawIdx !== '' && Number.isInteger(Number(rawIdx)) && Number(rawIdx) >= 0
-          ? Number(rawIdx)
-          : null;
-      let cx =
-        item.cx !== null && item.cx !== undefined && item.cx !== '' && Number.isFinite(Number(item.cx))
-          ? Math.round(Number(item.cx))
-          : null;
-      let cy =
-        item.cy !== null && item.cy !== undefined && item.cy !== '' && Number.isFinite(Number(item.cy))
-          ? Math.round(Number(item.cy))
-          : null;
-      if (cx === null || cy === null) {
-        const ix = Number(item.x);
-        const iy = Number(item.y);
-        const iw = Number(item.w ?? item.width);
-        const ih = Number(item.h ?? item.height);
-        if (Number.isFinite(ix) && Number.isFinite(iy) && Number.isFinite(iw) && Number.isFinite(ih) && iw > 0 && ih > 0) {
-          cx = Math.round(ix + iw / 2);
-          cy = Math.round(iy + ih / 2);
-        } else {
-          const wb = state.xray.windowBounds || getSelectedWindow()?.bounds || null;
-          if (wb && Number(wb.width) > 0 && Number(wb.height) > 0) {
-            cx = Math.round(Number(wb.x || 0) + (Number(item.rx) + Number(item.rw) / 2) * Number(wb.width));
-            cy = Math.round(Number(wb.y || 0) + (Number(item.ry) + Number(item.rh) / 2) * Number(wb.height));
-          }
-        }
-      }
-
-      const safeRole = escapePromptValue(role);
-      let label;
-      let promptText;
-      if (rawName) {
-        const safeName = escapePromptValue(rawName);
-        label = `${role} · ${rawName}`;
-        promptText = `Click ${role} "${safeName}" (pid=${pid}, window_id=${wid}, role="${safeRole}", name="${safeName}")`;
-      } else {
-        label =
-          elemIdx !== null
-            ? `${role} #${elemIdx}`
-            : cx !== null && cy !== null
-              ? `${role} (${cx}, ${cy})`
-              : role;
-        const headParts = [`Click ${role}`];
-        if (elemIdx !== null) headParts.push(`[index=${elemIdx}]`);
-        if (cx !== null && cy !== null) headParts.push(`at (${cx}, ${cy})`);
-        const metaParts = [`pid=${pid}`, `window_id=${wid}`, `role="${safeRole}"`];
-        if (elemIdx !== null) metaParts.push(`element_index=${elemIdx}`);
-        if (cx !== null && cy !== null) metaParts.push(`x=${cx}`, `y=${cy}`);
-        promptText = `${headParts.join(' ')} (${metaParts.join(', ')})`;
-      }
-
-      const box = document.createElement('button');
-      box.type = 'button';
-      box.className = 'xray-box';
-      box.style.zIndex = String(10 + idx);
-      box.dataset.role = role;
-      box.dataset.name = rawName;
-      box.setAttribute('aria-label', label);
-      box._xrayItem = item;
-
-      box.addEventListener('pointerdown', (ev) => {
-        if (ev.button !== undefined && ev.button !== 0) return;
-        lastXrayPointerOutcome = null;
-        const px = Number(ev.clientX);
-        const py = Number(ev.clientY);
-        if (Number.isFinite(px) && Number.isFinite(py)) {
-          xrayPointerDown = {
-            box,
-            promptText,
-            label,
-            x: px,
-            y: py,
-            moved: false,
-            pointerId: ev.pointerId,
-          };
-        } else {
-          xrayPointerDown = null;
-        }
-      });
-      box.addEventListener('dblclick', (ev) => {
-        ev.stopPropagation();
-      });
-      box.addEventListener('mouseenter', () => showTooltipForBox(box, label));
-      box.addEventListener('focus', () => showTooltipForBox(box, label));
-      box.addEventListener('mouseleave', hideTooltip);
-      box.addEventListener('blur', hideTooltip);
-      box.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        const isKeyboardActivation = ev.detail === 0;
-        if (!isKeyboardActivation && lastXrayPointerOutcome) {
-          const recent = lastXrayPointerOutcome;
-          if (recent.box === box && Date.now() - recent.at < 250) {
-            lastXrayPointerOutcome = null;
-            return;
-          }
-          lastXrayPointerOutcome = null;
-        }
-        const down = xrayPointerDown;
-        xrayPointerDown = null;
-        if (!isKeyboardActivation && down) {
-          if (down.moved) return;
-          const cxEv = Number(ev.clientX);
-          const cyEv = Number(ev.clientY);
-          if (Number.isFinite(cxEv) && Number.isFinite(cyEv) && Math.hypot(cxEv - down.x, cyEv - down.y) >= 5) {
-            return;
-          }
-        }
-        void copyXrayPromptForBox(box, promptText, label);
-        showXrayQuickBar(box, item, promptText, label);
-      });
-
-      el.lbXrayLayer.append(box);
-    });
-
-    statusBadge.textContent = `${t('aux.xray.hint')} (${sorted.length})`;
-    el.lbXrayLayer.append(statusBadge, tooltip);
-    repositionXrayOverlay();
-  }
-
-  async function fetchXrayElements({ force = false } = {}) {
-    if (IS_VIEWER || !state.xray.enabled || !state.expanded) return;
-    if (!state.selected?.pid || !state.selected?.windowId) {
-      state.xray.loading = false;
-      state.xray.elements = [];
-      state.xray.error = '';
-      renderXrayBoxes();
-      return;
-    }
-    const { pid, windowId } = state.selected;
-    const seq = ++state.xray.reqSeq;
-    state.xray.targetKey = `${pid}:${windowId}`;
-    state.xray.loading = true;
-    state.xray.visionUnavailable = false;
-    state.xray.error = '';
-    renderXrayBoxes();
-
-    try {
-      const endpoint =
-        state.xray.mode === 'vision'
-          ? `/api/window/visual-regions?pid=${encodeURIComponent(pid)}&window_id=${encodeURIComponent(windowId)}&force=${force ? '1' : '0'}`
-          : `/api/window/elements?pid=${encodeURIComponent(pid)}&window_id=${encodeURIComponent(windowId)}&force=${force ? '1' : '0'}`;
-      const res = await apiFetch(endpoint);
-      let data = null;
-      try {
-        data = await res.json();
-      } catch {
-        data = null;
-      }
-      if (seq !== state.xray.reqSeq || !state.xray.enabled || !state.expanded) return;
-      if (state.xray.mode === 'vision' && res.ok && data && data.available === false) {
-        state.xray.loading = false;
-        state.xray.visionUnavailable = true;
-        state.xray.error = '';
-        state.xray.windowBounds = data.windowBounds || null;
-        state.xray.elements = [];
-        renderXrayBoxes();
-        return;
-      }
-      if (!res.ok || !data || data.ok === false) {
-        throw new Error(data?.error || `HTTP ${res.status}`);
-      }
-      state.xray.loading = false;
-      state.xray.visionUnavailable = false;
-      state.xray.error = '';
-      state.xray.windowBounds = data.windowBounds || null;
-      state.xray.elements =
-        state.xray.mode === 'vision'
-          ? Array.isArray(data.regions)
-            ? data.regions
-            : Array.isArray(data.elements)
-              ? data.elements
-              : []
-          : Array.isArray(data.elements)
-            ? data.elements
-            : [];
-      renderXrayBoxes();
-    } catch (err) {
-      if (seq !== state.xray.reqSeq || !state.xray.enabled || !state.expanded) return;
-      const errMsg = err?.message || 'failed';
-      state.xray.loading = false;
-      state.xray.error = errMsg;
-      state.xray.elements = [];
-      renderXrayBoxes();
-      showToast(t('aux.xray.error', { err: errMsg }), { isError: true });
-    }
-  }
-
-  function toggleXray() {
-    if (IS_VIEWER || !state.expanded) return;
-    if (state.xray.enabled) {
-      clearXrayOverlay({ disable: true });
-      return;
-    }
-    if (state.takeover) {
-      setTakeoverMode(false, { silent: true, restoreXray: false });
-    }
-    state.xray.enabled = true;
-    syncXrayUI();
-    void fetchXrayElements({ force: false });
-  }
-
-  function formatPauseReason(reason) {
-    const raw = String(reason || '').trim().toLowerCase();
-    if (!raw || raw === 'manual' || raw === 'user') return t('coop.paused_reason_manual');
-    if (raw === 'double_esc' || raw === 'doubleesc' || raw === 'esc') {
-      return t('coop.paused_reason_double_esc');
-    }
-    if (raw === 'mouse_override' || raw === 'human_mouse_override' || raw === 'humanmouseoverride' || raw === 'mouse') {
-      return t('coop.paused_reason_mouse_override');
-    }
-    if (raw === 'watchdog_takeover' || raw === 'watchdog') {
-      return t('coop.paused_reason_watchdog_takeover');
-    }
-    return t('coop.paused_reason_generic');
-  }
-
-  function formatGuardrailSummary(gr) {
-    if (!gr || typeof gr !== 'object') return '';
-    if (typeof gr.summary === 'string' && gr.summary.trim()) return gr.summary.trim();
-    if (typeof gr.description === 'string' && gr.description.trim()) return gr.description.trim();
-    const tool = String(gr.tool || gr.action || 'Action').trim();
-    const app = String(gr.app || gr.appName || '').trim();
-    return app ? `${tool} · ${app}` : tool;
-  }
-
   function updateGuardrailCountdown() {
     if (IS_VIEWER) return;
     const gr = state.coop.pendingGuardrail;
     if (!gr || !el.grTimer) return;
-    let remainingMs = 0;
-    const expiresAt = Number(gr.expiresAt || gr.deadlineAt || 0);
-    if (expiresAt > 0) {
-      remainingMs = Math.max(0, expiresAt - Date.now());
-    } else if (Number(gr.timeoutMs || 0) > 0 && Number(gr.createdAt || 0) > 0) {
-      remainingMs = Math.max(0, Number(gr.createdAt) + Number(gr.timeoutMs) - Date.now());
-    } else if (Number.isFinite(Number(gr.remainingMs))) {
-      remainingMs = Math.max(0, Number(gr.remainingMs));
-    }
-    const sec = Math.max(0, Math.ceil(remainingMs / 1000));
+    const sec = COOP_CLIENT.computeGuardrailRemainingSec ? COOP_CLIENT.computeGuardrailRemainingSec(gr) : 0;
     el.grTimer.textContent = t('coop.guardrail.countdown', { sec });
   }
 
@@ -3325,7 +1129,7 @@
       el.guardrailCapsule.classList.toggle('over-lightbox', active && state.expanded);
     }
     if (active) {
-      if (el.grSummary) el.grSummary.textContent = formatGuardrailSummary(gr);
+      if (el.grSummary) el.grSummary.textContent = COOP_CLIENT.formatGuardrailSummary ? COOP_CLIENT.formatGuardrailSummary(gr) : '';
       updateGuardrailCountdown();
       if (!guardrailTickTimer && !unloaded) {
         guardrailTickTimer = setInterval(updateGuardrailCountdown, 500);
@@ -3368,7 +1172,9 @@
       el.agentPausedBar.classList.toggle('over-lightbox', paused && state.expanded);
     }
     if (el.agentPausedReason) {
-      el.agentPausedReason.textContent = formatPauseReason(state.coop.reason);
+      el.agentPausedReason.textContent = COOP_CLIENT.formatPauseReason
+        ? COOP_CLIENT.formatPauseReason(state.coop.reason, (key) => t(key))
+        : t('coop.paused_reason_generic');
     }
     for (const btn of [el.btnAgentResume, el.btnAgentAbort]) {
       if (!btn) continue;
@@ -3530,8 +1336,7 @@
     }
   }
 
-  const COOP_CLIENT = window.AgyCuCoopClient;
-  const coopCtrl = COOP_CLIENT?.createCoopClient({
+  const coopCtrl = COOP_CLIENT.createCoopClient?.({
     apiFetch,
     state,
     isReadOnly: () => IS_VIEWER,
@@ -3742,18 +1547,14 @@
     state.takeoverBusy = true;
     syncTakeoverUI();
     try {
-      const res = await apiFetch('/api/takeover/input', {
-        method: 'POST',
-        body: JSON.stringify({
-          pid: state.selected.pid,
-          windowId: state.selected.windowId,
-          ...inputPayload,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data?.ok === false) {
-        throw new Error(data?.error || `HTTP ${res.status}`);
+      if (typeof COOP_CLIENT.postTakeoverInput !== 'function') {
+        throw new Error('Takeover client unavailable');
       }
+      const data = await COOP_CLIENT.postTakeoverInput(apiFetch, {
+        pid: state.selected.pid,
+        windowId: state.selected.windowId,
+        inputPayload,
+      });
       if (data?.coop) {
         applyCoopState(data.coop);
       } else if (data?.takeoverSummary) {
@@ -3776,272 +1577,122 @@
     }
   }
 
-  function normalizeAnnotationItemCoord(val, axisStart, axisSpan, coordSpace, isScreenExplicit) {
-    const n = Number(val);
-    if (!Number.isFinite(n) || !Number.isFinite(axisSpan) || axisSpan <= 0) return null;
-    let rel = n;
-    if (isScreenExplicit || coordSpace === 'screen') {
-      rel = n - axisStart;
-    } else if (coordSpace !== 'window' && axisStart > 0 && n >= axisStart && n <= axisStart + axisSpan && n > axisSpan) {
-      rel = n - axisStart;
-    }
-    return Math.max(0, Math.min(1, rel / axisSpan));
-  }
+  const NOOP = () => {};
+  const makeStub = (names) => Object.fromEntries(names.map((n) => [n, NOOP]));
 
-  function mapAnnotationPoint(item, viewportEl, transform) {
-    const rect = viewportEl?.getBoundingClientRect?.();
-    if (!rect || rect.width < 4 || rect.height < 4) return null;
-    const src = getVirtualCursorSourceSize();
-    const contain = computeContainRect(rect.width, rect.height, src?.width || 0, src?.height || 0);
-    if (contain.width < 2 || contain.height < 2) return null;
+  const xrayCtrl =
+    typeof window.AgyCuAppXray?.createXrayController === 'function'
+      ? window.AgyCuAppXray.createXrayController({
+          state,
+          el,
+          isViewer: IS_VIEWER,
+          apiFetch,
+          viewport,
+          shared: SHARED,
+          coopClient: COOP_CLIENT,
+          t,
+          getIcon,
+          showToast,
+          getSelectedWindow,
+          getVirtualCursorSourceSize,
+          setTakeoverMode,
+          applyCoopState,
+          scheduleNextFrame,
+        })
+      : makeStub(['syncXrayUI', 'clearXrayOverlay', 'repositionXrayOverlay', 'renderXrayBoxes', 'fetchXrayElements', 'toggleXray', 'wireEvents', 'destroy']);
 
-    const zoom = Number(transform?.zoom) > 0 ? Number(transform.zoom) : 1;
-    const panX = Number.isFinite(Number(transform?.panX)) ? Number(transform.panX) : 0;
-    const panY = Number.isFinite(Number(transform?.panY)) ? Number(transform.panY) : 0;
+  const annotationsCtrl =
+    typeof window.AgyCuAppAnnotations?.createAnnotationsController === 'function'
+      ? window.AgyCuAppAnnotations.createAnnotationsController({
+          state,
+          el,
+          isViewer: IS_VIEWER,
+          isUnloaded: () => unloaded,
+          apiFetch,
+          viewport,
+          shared: SHARED,
+          t,
+          getIcon,
+          showToast,
+          getSelectedWindow,
+          getVirtualCursorSourceSize,
+        })
+      : makeStub(['syncAnnotationsButtons', 'repositionAnnotationsOverlay', 'applyAnnotationsState', 'clearAnnotationsRemote', 'wireEvents', 'destroy']);
 
-    const win = getSelectedWindow();
-    const bounds = win?.bounds || state.activeTargetBounds || src || null;
-    const bx = Number(bounds?.x || 0);
-    const by = Number(bounds?.y || 0);
-    const bw = Number(bounds?.width || src?.width || 0);
-    const bh = Number(bounds?.height || src?.height || 0);
-    const coordSpace = typeof item.coordSpace === 'string' ? item.coordSpace.toLowerCase() : '';
-    const isScreen = item.global === true || coordSpace === 'screen';
+  const activityCtrl =
+    !IS_VIEWER && typeof window.AgyCuAppActivity?.createActivityController === 'function'
+      ? window.AgyCuAppActivity.createActivityController({
+          state,
+          el,
+          isViewer: IS_VIEWER,
+          isUnloaded: () => unloaded,
+          token: TOKEN,
+          apiFetch,
+          shared: SHARED,
+          i18n: I18N,
+          icons: ICONS,
+          getConversationId: () => activeConversationId,
+          t,
+          showToast,
+          computeWindowOptionsSignature,
+          selectWindowForInlinePreview,
+          focusWindow,
+          moveWindowToVirtualDisplay,
+          moveWindowToMainDisplay,
+          openWindowInPip,
+          triggerPopout,
+          pollState,
+        })
+      : makeStub(['syncExportButtonsUI', 'renderMissionControl', 'exportActivity', 'focusActivityRow', 'renderFilmstripPreview', 'renderActivityFilmstrip', 'renderActivityTimeline', 'loadFullActivityTimeline', 'handleSseActivity', 'disarmSessionRevoke', 'renderSessionsPanel', 'renderWindowList', 'wireEvents', 'destroy']);
 
-    const hasNormNum = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
-    const nx =
-      hasNormNum(item.rx) && Number(item.rx) >= 0 && Number(item.rx) <= 1
-        ? Number(item.rx)
-        : normalizeAnnotationItemCoord(item.x, bx, bw, coordSpace, isScreen);
-    const ny =
-      hasNormNum(item.ry) && Number(item.ry) >= 0 && Number(item.ry) <= 1
-        ? Number(item.ry)
-        : normalizeAnnotationItemCoord(item.y, by, bh, coordSpace, isScreen);
-    if (nx === null || ny === null) return null;
+  const macrosCtrl =
+    !IS_VIEWER && typeof window.AgyCuAppMacros?.createMacrosController === 'function'
+      ? window.AgyCuAppMacros.createMacrosController({
+          state,
+          el,
+          isViewer: IS_VIEWER,
+          isUnloaded: () => unloaded,
+          apiFetch,
+          getConversationId: () => activeConversationId,
+          getLang: () => I18N?.lang || 'zh-CN',
+          t,
+          showToast,
+          getSelectedWindow,
+          syncExportButtonsUI: () => activityCtrl.syncExportButtonsUI(),
+          scheduleNextFrame,
+        })
+      : makeStub(['replayTimeline', 'openSaveMacroBar', 'closeSaveMacroBar', 'confirmSaveMacro', 'loadMacros', 'disarmMacroDelete', 'runSavedMacro', 'handleMacroDeleteClick', 'renderMacrosPanel', 'wireEvents', 'destroy']);
 
-    const toPx = (u, v) => {
-      const rawX = contain.left + u * contain.width;
-      const rawY = contain.top + v * contain.height;
-      return {
-        x: Math.round((rect.width / 2 + (rawX - rect.width / 2) * zoom + panX) * 10) / 10,
-        y: Math.round((rect.height / 2 + (rawY - rect.height / 2) * zoom + panY) * 10) / 10,
-      };
-    };
+  const recordingsCtrl =
+    !IS_VIEWER && typeof window.AgyCuAppRecordings?.createRecordingsController === 'function'
+      ? window.AgyCuAppRecordings.createRecordingsController({
+          state,
+          el,
+          isViewer: IS_VIEWER,
+          isUnloaded: () => unloaded,
+          platform: BOOT.platform,
+          token: TOKEN,
+          apiFetch,
+          shared: SHARED,
+          getLang: () => I18N?.lang || 'zh-CN',
+          t,
+          showToast,
+          revealRecordingInFinder,
+        })
+      : makeStub(['buildRecordingStreamUrl', 'formatFileSizeKb', 'disarmRecordingDelete', 'selectRecording', 'renderRecordingGalleryList', 'loadRecordings', 'openRecordingGallery', 'closeRecordingGallery', 'handleGalleryDeleteClick', 'wireEvents', 'destroy']);
 
-    const p0 = toPx(nx, ny);
-    let p1 = null;
-    if (hasNormNum(item.rw) && hasNormNum(item.rh)) {
-      p1 = toPx(Math.min(1, nx + Number(item.rw)), Math.min(1, ny + Number(item.rh)));
-    } else if (hasNormNum(item.width) && hasNormNum(item.height) && bw > 0 && bh > 0) {
-      p1 = toPx(Math.min(1, nx + Number(item.width) / bw), Math.min(1, ny + Number(item.height) / bh));
-    }
-
-    let toPt = null;
-    if (hasNormNum(item.toRx) && hasNormNum(item.toRy)) {
-      toPt = toPx(Number(item.toRx), Number(item.toRy));
-    } else if (hasNormNum(item.toX) && hasNormNum(item.toY)) {
-      const tnx = normalizeAnnotationItemCoord(item.toX, bx, bw, coordSpace, isScreen);
-      const tny = normalizeAnnotationItemCoord(item.toY, by, bh, coordSpace, isScreen);
-      if (tnx !== null && tny !== null) toPt = toPx(tnx, tny);
-    }
-
-    return {
-      x: p0.x,
-      y: p0.y,
-      width: p1 ? Math.max(8, p1.x - p0.x) : 0,
-      height: p1 ? Math.max(8, p1.y - p0.y) : 0,
-      toX: toPt ? toPt.x : null,
-      toY: toPt ? toPt.y : null,
-    };
-  }
-
-  function renderAnnotationsIntoLayer(layerEl, viewportEl, transform) {
-    if (!layerEl || !viewportEl) return;
-    const items = Array.isArray(state.annotations.items) ? state.annotations.items : [];
-    layerEl.innerHTML = '';
-    if (items.length === 0) {
-      layerEl.classList.add('hidden');
-      return;
-    }
-    layerEl.classList.remove('hidden');
-
-    let svgEl = null;
-    const ensureSvg = () => {
-      if (svgEl) return svgEl;
-      svgEl =
-        typeof document.createElementNS === 'function'
-          ? document.createElementNS('http://www.w3.org/2000/svg', 'svg')
-          : document.createElement('svg');
-      svgEl.setAttribute?.('class', 'ann-svg');
-      if (svgEl.classList?.add) svgEl.classList.add('ann-svg');
-      layerEl.append(svgEl);
-      return svgEl;
-    };
-
-    for (const item of items.slice(0, 12)) {
-      const pt = mapAnnotationPoint(item, viewportEl, transform);
-      if (!pt) continue;
-      const color = typeof item.color === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(item.color.trim())
-        ? item.color.trim()
-        : '#38bdf8';
-      const type = String(item.type || 'box').toLowerCase();
-
-      if (type === 'box') {
-        const box = document.createElement('div');
-        box.className = 'ann-box';
-        box.style.left = `${pt.x}px`;
-        box.style.top = `${pt.y}px`;
-        box.style.width = `${Math.max(16, pt.width || 48)}px`;
-        box.style.height = `${Math.max(16, pt.height || 32)}px`;
-        box.style.setProperty?.('--ann-color', color);
-        layerEl.append(box);
-      } else if (type === 'dot') {
-        const dot = document.createElement('div');
-        dot.className = 'ann-dot';
-        dot.style.left = `${pt.x}px`;
-        dot.style.top = `${pt.y}px`;
-        dot.style.setProperty?.('--ann-color', color);
-        layerEl.append(dot);
-      } else if (type === 'arrow' && pt.toX !== null && pt.toY !== null) {
-        const svg = ensureSvg();
-        const line =
-          typeof document.createElementNS === 'function'
-            ? document.createElementNS('http://www.w3.org/2000/svg', 'line')
-            : document.createElement('line');
-        line.setAttribute?.('x1', String(pt.x));
-        line.setAttribute?.('y1', String(pt.y));
-        line.setAttribute?.('x2', String(pt.toX));
-        line.setAttribute?.('y2', String(pt.toY));
-        line.setAttribute?.('stroke', color);
-        line.setAttribute?.('stroke-width', '2.5');
-        line.setAttribute?.('stroke-linecap', 'round');
-        svg.append(line);
-      }
-
-      const labelText = [
-        Number.isInteger(Number(item.step)) && Number(item.step) > 0 ? `${item.step}.` : '',
-        typeof item.label === 'string' ? item.label.trim() : '',
-      ]
-        .filter(Boolean)
-        .join(' ');
-      if (labelText || type === 'label') {
-        const bubble = document.createElement('div');
-        bubble.className = 'ann-bubble';
-        bubble.textContent = labelText || String(item.text || '');
-        bubble.style.left = `${Math.max(6, pt.x)}px`;
-        bubble.style.top = `${Math.max(6, pt.y - 26)}px`;
-        bubble.style.setProperty?.('--ann-color', color);
-        layerEl.append(bubble);
-      }
-    }
-  }
-
-  function syncAnnotationsButtons() {
-    if (IS_VIEWER) return;
-    const count = Array.isArray(state.annotations.items) ? state.annotations.items.length : 0;
-    const hasAnn = count > 0;
-    if (el.lbClearAnnIcon && !el.lbClearAnnIcon.innerHTML) {
-      el.lbClearAnnIcon.innerHTML = getIcon('clearAnnotations');
-    }
-    if (el.lbClearAnnotations) {
-      el.lbClearAnnotations.classList.toggle('hidden', !hasAnn);
-      el.lbClearAnnotations.disabled = state.annotationsBusy;
-      el.lbClearAnnotations.classList.toggle('is-busy', state.annotationsBusy);
-    }
-    if (el.lbClearAnnLabel) {
-      el.lbClearAnnLabel.textContent = t('coop.annotations.clear');
-    }
-    if (el.btnClearAnnotations) {
-      el.btnClearAnnotations.classList.toggle('hidden', !hasAnn);
-      el.btnClearAnnotations.disabled = state.annotationsBusy;
-      el.btnClearAnnotations.classList.toggle('is-busy', state.annotationsBusy);
-      el.btnClearAnnotations.textContent = t('coop.annotations.clear');
-    }
-  }
-
-  function repositionAnnotationsOverlay() {
-    if (IS_VIEWER) return;
-    const annMatchesSelected =
-      !state.annotations.pid ||
-      !state.selected?.pid ||
-      (Number(state.annotations.pid) === Number(state.selected.pid) &&
-        (!state.annotations.windowId ||
-          !state.selected.windowId ||
-          Number(state.annotations.windowId) === Number(state.selected.windowId)));
-    if (annMatchesSelected && state.expanded && el.lbAnnotationsLayer && el.lbViewport) {
-      const tf = typeof viewport.getTransform === 'function' ? viewport.getTransform() : { zoom: 1, panX: 0, panY: 0 };
-      renderAnnotationsIntoLayer(el.lbAnnotationsLayer, el.lbViewport, tf);
-    } else if (el.lbAnnotationsLayer) {
-      el.lbAnnotationsLayer.innerHTML = '';
-      el.lbAnnotationsLayer.classList.add('hidden');
-    }
-    if (annMatchesSelected && !state.expanded && state.previewOpen && el.stageAnnotationsLayer && el.stageWrap) {
-      renderAnnotationsIntoLayer(el.stageAnnotationsLayer, el.stageWrap, { zoom: 1, panX: 0, panY: 0 });
-    } else if (el.stageAnnotationsLayer) {
-      el.stageAnnotationsLayer.innerHTML = '';
-      el.stageAnnotationsLayer.classList.add('hidden');
-    }
-  }
-
-  function applyAnnotationsState(raw) {
-    if (IS_VIEWER) return;
-    clearTimeout(annotationsExpiryTimer);
-    annotationsExpiryTimer = null;
-    if (!raw || raw.action === 'clear' || raw.cleared === true) {
-      state.annotations = { items: [], pid: null, windowId: null, expiresAt: 0 };
-      syncAnnotationsButtons();
-      repositionAnnotationsOverlay();
-      return;
-    }
-    const items = Array.isArray(raw)
-      ? raw
-      : Array.isArray(raw.annotations)
-        ? raw.annotations
-        : Array.isArray(raw.items)
-          ? raw.items
-          : [];
-    const expiresAt = Number(raw.expiresAt || 0);
-    state.annotations = {
-      items: items.slice(0, 12),
-      pid: Number(raw.pid || 0) || null,
-      windowId: Number(raw.windowId || 0) || null,
-      expiresAt,
-    };
-    if (state.annotations.items.length > 0 && expiresAt > Date.now() && !unloaded) {
-      const ttl = Math.max(200, Math.min(65_000, expiresAt - Date.now() + 80));
-      annotationsExpiryTimer = setTimeout(() => {
-        annotationsExpiryTimer = null;
-        state.annotations = { items: [], pid: null, windowId: null, expiresAt: 0 };
-        syncAnnotationsButtons();
-        repositionAnnotationsOverlay();
-      }, ttl);
-    }
-    syncAnnotationsButtons();
-    repositionAnnotationsOverlay();
-  }
-
-  async function clearAnnotationsRemote() {
-    if (IS_VIEWER || state.annotationsBusy) return;
-    state.annotationsBusy = true;
-    syncAnnotationsButtons();
-    try {
-      const res = await apiFetch('/api/annotate', {
-        method: 'POST',
-        body: JSON.stringify({ action: 'clear' }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data?.ok === false) {
-        throw new Error(data?.error || `HTTP ${res.status}`);
-      }
-      applyAnnotationsState(null);
-      showToast(t('coop.annotations.cleared'));
-    } catch (err) {
-      showToast(t('coop.annotations.clear_fail', { err: err?.message || 'failed' }), { isError: true });
-    } finally {
-      state.annotationsBusy = false;
-      syncAnnotationsButtons();
-    }
-  }
+  const { syncXrayUI, clearXrayOverlay, repositionXrayOverlay, renderXrayBoxes, fetchXrayElements } = xrayCtrl;
+  const { syncAnnotationsButtons, repositionAnnotationsOverlay, applyAnnotationsState } = annotationsCtrl;
+  const {
+    renderMissionControl,
+    renderActivityTimeline,
+    loadFullActivityTimeline,
+    handleSseActivity,
+    renderSessionsPanel,
+    renderWindowList,
+  } = activityCtrl;
+  const { loadMacros, renderMacrosPanel } = macrosCtrl;
+  const { loadRecordings, closeRecordingGallery, renderRecordingGalleryList } = recordingsCtrl;
 
   function openLightbox() {
     if (IS_VIEWER || !el.lightbox) return;
@@ -4160,70 +1811,7 @@
     el.sseDot.title = t('aux.sse_live');
   }
 
-  function parseSseData(ev) {
-    if (!ev || ev.data === undefined || ev.data === null || ev.data === '') return null;
-    if (typeof ev.data === 'object') return ev.data;
-    try {
-      return JSON.parse(String(ev.data));
-    } catch {
-      return null;
-    }
-  }
-
-  async function loadFullActivityTimeline() {
-    if (IS_VIEWER || unloaded || !state.activityOpen) return;
-    const reqConv = activeConversationId;
-    try {
-      const qs = new URLSearchParams({ limit: '40' });
-      if (reqConv) qs.set('conversationId', reqConv);
-      const res = await apiFetch(`/api/activity?${qs.toString()}`);
-      if (!res?.ok || typeof res.json !== 'function') return;
-      const data = await res.json().catch(() => null);
-      if (unloaded || !state.activityOpen || activeConversationId !== reqConv) return;
-      if (data?.ok !== false && Array.isArray(data?.items)) {
-        state.recentActivity = data.items.slice(0, 40);
-        state.activityFullLoaded = true;
-        renderActivityTimeline();
-      }
-    } catch {
-      // Graceful fallback: keep existing state.recentActivity.
-    }
-  }
-
-  function handleSseActivity(payload) {
-    if (!payload || typeof payload !== 'object') return;
-    if (payload.cleared === true) {
-      state.recentActivity = [];
-      state.activityFullLoaded = false;
-      state.previewFilmstripId = '';
-      renderActivityTimeline();
-      return;
-    }
-    if (Array.isArray(payload.recentActivity)) {
-      state.recentActivity = payload.recentActivity;
-      renderActivityTimeline();
-      return;
-    }
-    if (Array.isArray(payload.items)) {
-      state.recentActivity = payload.items;
-      renderActivityTimeline();
-      return;
-    }
-    const entry = payload.entry || payload.activity || (payload.tool || payload.id ? payload : null);
-    if (!entry) return;
-    const list = Array.isArray(state.recentActivity) ? [...state.recentActivity] : [];
-    const entryId = entry.id !== undefined && entry.id !== null ? String(entry.id) : '';
-    const existingIdx = entryId ? list.findIndex((x) => String(x?.id || '') === entryId) : -1;
-    if (existingIdx >= 0) {
-      list[existingIdx] = { ...list[existingIdx], ...entry };
-    } else {
-      list.unshift(entry);
-      const maxItems = state.activityOpen ? 40 : 16;
-      if (list.length > maxItems) list.length = maxItems;
-    }
-    state.recentActivity = list;
-    renderActivityTimeline();
-  }
+  const parseSseData = (ev) => (COOP_CLIENT.parseSseData ? COOP_CLIENT.parseSseData(ev) : null);
 
   function handleSsePip(payload) {
     if (
@@ -4874,21 +2462,6 @@
     }
   }
 
-  function triggerBlobDownload(blob, filename) {
-    const blobUrl = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = blobUrl;
-    a.download = filename;
-    document.body.append(a);
-    a.click();
-    a.remove();
-    const tid = setTimeout(() => {
-      blobRevokeTimers.delete(tid);
-      URL.revokeObjectURL(blobUrl);
-    }, 5_000);
-    blobRevokeTimers.set(tid, blobUrl);
-  }
-
   async function copySnapshotToClipboard() {
     if (state.snapshotBusy) return;
     if (!state.selected && !viewport.hasFrame) {
@@ -4897,43 +2470,17 @@
     }
     state.snapshotBusy = true;
     try {
-      // On macOS Admin Aux Pane (non-paused), copy lossless PNG natively via Sidecar clipboard bridge.
-      if (!IS_VIEWER && BOOT.platform === 'darwin' && !state.paused && state.selected) {
-        try {
-          const res = await apiFetch('/api/snapshot/copy', {
-            method: 'POST',
-            body: JSON.stringify({
-              pid: state.selected.pid,
-              windowId: state.selected.windowId,
-              dim: state.expandedDim,
-            }),
-          });
-          const data = await res.json().catch(() => ({}));
-          if (res.ok && data?.ok) {
-            showToast(t('aux.toast.copy_snap_ok'));
-            return;
-          }
-        } catch {
-          // Fall back to browser ClipboardItem API below.
-        }
-      }
-
-      let pngBlob = null;
-      if (state.paused && viewport.hasFrame) {
-        pngBlob = await viewport.exportPngBlob();
-      } else if (state.selected) {
-        const { pid, windowId } = state.selected;
-        try {
-          const res = await apiFetch(
-            `/api/frame?pid=${pid}&window_id=${windowId}&dim=${state.expandedDim}&format=png&nocache=1`,
-          );
-          if (res.ok) pngBlob = await res.blob();
-        } catch {
-          // Fall back to current viewport frame if available.
-        }
-      }
-      if (!pngBlob) pngBlob = await viewport.exportPngBlob();
-      const ok = await SHARED.copyPngBlobToBrowserClipboard(pngBlob);
+      const outcome = await SHARED.copyWindowSnapshot({
+        apiFetch,
+        platform: BOOT.platform,
+        isViewer: IS_VIEWER,
+        paused: state.paused,
+        selected: state.selected,
+        dim: state.expandedDim,
+        hasFrame: viewport.hasFrame,
+        exportFallbackPngBlob: () => viewport.exportPngBlob(),
+      });
+      const ok = outcome === 'ok';
       showToast(ok ? t('aux.toast.copy_snap_ok') : t('aux.toast.copy_snap_fail'), { isError: !ok });
     } catch {
       showToast(t('aux.toast.copy_snap_fail'), { isError: true });
@@ -4958,7 +2505,7 @@
       if (state.paused && viewport.hasFrame) {
         const frozenBlob = await viewport.exportPngBlob();
         if (frozenBlob) {
-          triggerBlobDownload(frozenBlob, filename);
+          SHARED.triggerBlobDownload(frozenBlob, filename);
           showToast(t('aux.toast.snap_paused'));
           return;
         }
@@ -4972,7 +2519,7 @@
           );
           if (res.ok) {
             const blob = await res.blob();
-            triggerBlobDownload(blob, filename);
+            SHARED.triggerBlobDownload(blob, filename);
             showToast(t('aux.toast.snap_hd'));
             return;
           }
@@ -4986,7 +2533,7 @@
         showToast(t('aux.toast.snap_none'));
         return;
       }
-      triggerBlobDownload(fallbackBlob, filename);
+      SHARED.triggerBlobDownload(fallbackBlob, filename);
       showToast(t('aux.toast.snap_ok'));
     } finally {
       state.snapshotBusy = false;
@@ -5049,108 +2596,6 @@
         ev.stopPropagation();
         void toggleRecording();
       });
-      el.btnOpenGallery?.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        openRecordingGallery();
-      });
-      el.btnGalleryClose?.addEventListener('click', closeRecordingGallery);
-      el.galleryModal?.addEventListener('click', (ev) => {
-        if (ev.target === el.galleryModal) closeRecordingGallery();
-      });
-      el.btnGalleryReveal?.addEventListener('click', () => {
-        if (state.selectedRecordingPath) void revealRecordingInFinder(state.selectedRecordingPath);
-      });
-      el.btnGalleryDelete?.addEventListener('click', () => void handleGalleryDeleteClick());
-
-      el.btnMissionControl?.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        state.missionOpen = !state.missionOpen;
-        state.lastMissionSignature = '';
-        renderMissionControl();
-      });
-      document.addEventListener('click', (ev) => {
-        if (state.missionOpen && el.missionWrap && !el.missionWrap.contains?.(ev.target)) {
-          state.missionOpen = false;
-          renderMissionControl();
-        }
-      });
-
-      el.btnReplayTimeline?.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        void replayTimeline();
-      });
-      el.btnSaveMacro?.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        openSaveMacroBar();
-      });
-      el.btnSaveMacroConfirm?.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        void confirmSaveMacro();
-      });
-      el.btnSaveMacroCancel?.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        closeSaveMacroBar();
-      });
-      el.saveMacroName?.addEventListener('keydown', (ev) => {
-        if (ev.key === 'Enter') {
-          ev.preventDefault();
-          void confirmSaveMacro();
-        } else if (ev.key === 'Escape') {
-          ev.preventDefault();
-          closeSaveMacroBar();
-        }
-      });
-
-      const toggleMacros = () => {
-        state.macrosOpen = !state.macrosOpen;
-        if (!state.macrosOpen) {
-          disarmMacroDelete({ rerender: false });
-          state.macroPromptId = '';
-        } else if (!state.macrosLoaded) {
-          void loadMacros();
-        }
-        state.lastMacrosSignature = '';
-        renderMacrosPanel();
-      };
-      el.macrosHead?.addEventListener('click', (ev) => {
-        if (ev.target.closest('button')) return;
-        toggleMacros();
-      });
-      el.macrosHead?.addEventListener('keydown', (ev) => {
-        if (ev.key === 'Enter' || ev.key === ' ') {
-          ev.preventDefault();
-          toggleMacros();
-        }
-      });
-
-      el.btnExportSteps?.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        void exportActivity('run_steps');
-      });
-      el.btnExportScript?.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        void exportActivity('cua_script');
-      });
-      el.lbXrayToggle?.addEventListener('click', () => {
-        toggleXray();
-      });
-      el.lbXrayModeWrap?.querySelectorAll('[data-xray-mode]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const nextMode = btn.dataset.xrayMode === 'vision' ? 'vision' : 'ax';
-          if (state.xray.mode === nextMode) return;
-          state.xray.mode = nextMode;
-          state.xray.selectedBox = null;
-          syncXrayUI();
-          if (state.xray.enabled && state.expanded) {
-            void fetchXrayElements({ force: false });
-          }
-        });
-      });
-      el.lbXrayRefresh?.addEventListener('click', () => {
-        if (state.xray.enabled && state.expanded) {
-          void fetchXrayElements({ force: true });
-        }
-      });
 
       // v0.4.0 & v0.5.0 Admin-only Guardrail, Guided Step, Watchdog, Agent Pause/Resume, Hand-Back & Direct Takeover
       el.btnGrOnce?.addEventListener('click', () => void resolveGuardrailDecision('allow_once'));
@@ -5210,9 +2655,6 @@
           el.agentPausedNote?.blur?.();
         }
       });
-
-      el.btnClearAnnotations?.addEventListener('click', () => void clearAnnotationsRemote());
-      el.lbClearAnnotations?.addEventListener('click', () => void clearAnnotationsRemote());
 
       el.lbTakeoverToggle?.addEventListener('click', () => {
         setTakeoverMode(!state.takeover);
@@ -5344,70 +2786,11 @@
       syncControlsUI();
     });
 
-    const toggleActivity = () => {
-      state.activityOpen = !state.activityOpen;
-      state.lastActivitySignature = '';
-      renderActivityTimeline();
-      if (state.activityOpen && !IS_VIEWER) {
-        void loadFullActivityTimeline();
-      } else if (!state.activityOpen) {
-        state.activityFullLoaded = false;
-      }
-    };
-    el.activityHead?.addEventListener('click', (ev) => {
-      if (ev.target.closest('button')) return;
-      toggleActivity();
-    });
-    el.activityHead?.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Enter' || ev.key === ' ') {
-        ev.preventDefault();
-        toggleActivity();
-      }
-    });
-    el.btnActivityClear?.addEventListener('click', async (ev) => {
-      ev.stopPropagation();
-      try {
-        const res = await apiFetch('/api/activity/clear', { method: 'POST', body: '{}' });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        state.recentActivity = [];
-        state.activityOpen = false;
-        state.activityFullLoaded = false;
-        state.previewFilmstripId = '';
-        state.lastFilmstripSignature = '';
-        state.lastActivitySignature = '';
-        renderActivityTimeline();
-        showToast(t('aux.toast.activity_cleared'));
-      } catch (err) {
-        showToast(err?.message || 'failed', { isError: true });
-      }
-    });
-
-    if (!IS_VIEWER) {
-      const toggleSessions = () => {
-        state.sessionsOpen = !state.sessionsOpen;
-        if (!state.sessionsOpen) disarmSessionRevoke({ rerender: false });
-        state.lastSessionsSignature = '';
-        renderSessionsPanel();
-      };
-      el.sessionsHead?.addEventListener('click', (ev) => {
-        if (ev.target.closest('button')) return;
-        toggleSessions();
-      });
-      el.sessionsHead?.addEventListener('keydown', (ev) => {
-        if (ev.key === 'Enter' || ev.key === ' ') {
-          ev.preventDefault();
-          toggleSessions();
-        }
-      });
-    }
-
-    const debouncedFilter = SHARED.debounce((val) => {
-      state.windowFilter = val;
-      renderWindowList();
-    }, 60);
-    el.windowFilter?.addEventListener('input', (ev) => {
-      debouncedFilter(ev.target.value || '');
-    });
+    xrayCtrl.wireEvents();
+    annotationsCtrl.wireEvents();
+    activityCtrl.wireEvents();
+    macrosCtrl.wireEvents();
+    recordingsCtrl.wireEvents();
 
     el.btnAutoFollow?.addEventListener('click', () => {
       state.autoFollow = !state.autoFollow;
@@ -5611,49 +2994,6 @@
       lbZoomReset: el.lbZoomReset,
     });
 
-    if (!IS_VIEWER && el.lbViewport) {
-      el.lbViewport.addEventListener('pointermove', (ev) => {
-        if (!xrayPointerDown) return;
-        if (xrayPointerDown.pointerId !== undefined && ev.pointerId !== undefined && ev.pointerId !== xrayPointerDown.pointerId) {
-          return;
-        }
-        const px = Number(ev.clientX);
-        const py = Number(ev.clientY);
-        if (Number.isFinite(px) && Number.isFinite(py) && Math.hypot(px - xrayPointerDown.x, py - xrayPointerDown.y) >= 5) {
-          xrayPointerDown.moved = true;
-        }
-      });
-      el.lbViewport.addEventListener('pointerup', (ev) => {
-        const down = xrayPointerDown;
-        if (!down) return;
-        if (down.pointerId !== undefined && ev.pointerId !== undefined && ev.pointerId !== down.pointerId) {
-          return;
-        }
-        xrayPointerDown = null;
-        const px = Number(ev.clientX);
-        const py = Number(ev.clientY);
-        const dist = Number.isFinite(px) && Number.isFinite(py) ? Math.hypot(px - down.x, py - down.y) : 0;
-        if (down.moved || dist >= 5) {
-          lastXrayPointerOutcome = { box: down.box, kind: 'dragged', at: Date.now() };
-          return;
-        }
-        // Fire copy directly on lbViewport pointerup so Chromium 136+ pointer capture at zoom > 1 still copies!
-        lastXrayPointerOutcome = { box: down.box, kind: 'copied', at: Date.now() };
-        void copyXrayPromptForBox(down.box, down.promptText, down.label);
-        if (down.box?._xrayItem) {
-          showXrayQuickBar(down.box, down.box._xrayItem, down.promptText, down.label);
-        }
-      });
-      el.lbViewport.addEventListener('pointercancel', (ev) => {
-        if (!xrayPointerDown) return;
-        if (xrayPointerDown.pointerId !== undefined && ev.pointerId !== undefined && ev.pointerId !== xrayPointerDown.pointerId) {
-          return;
-        }
-        xrayPointerDown = null;
-        lastXrayPointerOutcome = null;
-      });
-    }
-
     window.addEventListener('message', (ev) => {
       if (!ev.data || typeof ev.data !== 'object') return;
       if (ev.data.type === 'agy-cu-host-double-esc' && !IS_VIEWER) {
@@ -5840,8 +3180,6 @@
       stopRecDurationTimer();
       clearInterval(guardrailTickTimer);
       guardrailTickTimer = null;
-      clearTimeout(annotationsExpiryTimer);
-      annotationsExpiryTimer = null;
       clearTimeout(takeoverClickTimer);
       takeoverClickTimer = null;
       clearTimeout(takeoverWheelTimer);
@@ -5849,28 +3187,17 @@
       pendingTakeoverWheel = null;
       lbTakeoverDragTracker?.destroy?.();
       lbTakeoverDragTracker = null;
-      clearXrayOverlay({ disable: true });
+      xrayCtrl.destroy();
+      annotationsCtrl.destroy();
+      activityCtrl.destroy();
+      macrosCtrl.destroy();
+      recordingsCtrl.destroy();
       clearTimeout(pollTimer);
       pollTimer = null;
       clearTimeout(stateHintTimer);
       stateHintTimer = null;
-      clearTimeout(toastTimer);
-      toastTimer = null;
-      clearTimeout(activityFocusTimer);
-      activityFocusTimer = null;
-      for (const [tid, blobUrl] of blobRevokeTimers.entries()) {
-        clearTimeout(tid);
-        try {
-          URL.revokeObjectURL(blobUrl);
-        } catch {
-          // Ignore revoke errors during unload.
-        }
-      }
-      blobRevokeTimers.clear();
+      toastCtrl.hide();
       clearTimeout(state.revokeTimer);
-      clearTimeout(state.sessionRevokeTimer);
-      clearTimeout(state.macroDeleteTimer);
-      clearTimeout(state.recordingDeleteTimer);
       stageCursorOverlay?.destroy();
       lbCursorOverlay?.destroy();
       viewport.destroy();

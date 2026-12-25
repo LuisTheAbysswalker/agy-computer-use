@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { listAllUiScripts, runPageScripts } from './helpers/ui-loader.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -479,10 +480,7 @@ function createPipHarness({ fetchHandler, nativeMessages = [] } = {}) {
   sandbox.globalThis = sandbox;
 
   vm.createContext(sandbox);
-  vm.runInContext(readUi('shared.js'), sandbox);
-  vm.runInContext(readUi('coop-client.js'), sandbox);
-  vm.runInContext(readUi('i18n.js'), sandbox);
-  vm.runInContext(readUi('pip.js'), sandbox);
+  runPageScripts('pip.html', sandbox);
   return { sandbox, doc, timers, esInstances };
 }
 
@@ -704,11 +702,7 @@ function createAuxHarness({ mode = 'auxpane', fetchHandler } = {}) {
   sandbox.globalThis = sandbox;
 
   vm.createContext(sandbox);
-  vm.runInContext(readUi('shared.js'), sandbox);
-  vm.runInContext(readUi('coop-client.js'), sandbox);
-  vm.runInContext(readUi('i18n.js'), sandbox);
-  vm.runInContext(readUi('viewport.js'), sandbox);
-  vm.runInContext(readUi('app.js'), sandbox);
+  runPageScripts(mode === 'viewer' ? 'viewer.html' : 'index.html', sandbox);
   return { sandbox, doc, timers, esInstances, lbBar, resizeObservers };
 }
 
@@ -845,16 +839,12 @@ function createSettingsHarness({ fetchHandler, lang = 'en' }) {
   sandbox.globalThis = sandbox;
 
   vm.createContext(sandbox);
-  vm.runInContext(readUi('shared.js'), sandbox);
-  vm.runInContext(readUi('coop-client.js'), sandbox);
-  vm.runInContext(readUi('tool-docs-zh.js'), sandbox);
-  vm.runInContext(readUi('i18n.js'), sandbox);
-  vm.runInContext(readUi('settings.js'), sandbox);
+  runPageScripts('settings.html', sandbox);
   return { sandbox, doc, doubleEscInfo };
 }
 
 test('v0.6.1 UI static invariants: JS syntax valid, zero ESM, zero redundant ternary, i18n 100% parity & schema % sync', () => {
-  const uiScripts = ['shared.js', 'coop-client.js', 'i18n.js', 'tool-docs-zh.js', 'viewport.js', 'pip.js', 'app.js', 'settings.js'];
+  const uiScripts = listAllUiScripts();
   for (const file of uiScripts) {
     const src = readUi(file);
     assert.doesNotThrow(() => new vm.Script(src, { filename: file }), `${file} must parse cleanly as classic JS`);

@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
+import { runPageScripts } from './helpers/ui-loader.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, '..');
@@ -503,9 +504,7 @@ function createSettingsHarness({ fetchHandler, lang = 'zh-CN' }) {
   sandbox.removeEventListener = () => {};
 
   vm.createContext(sandbox);
-  vm.runInContext(readUi('shared.js'), sandbox);
-  vm.runInContext(readUi('i18n.js'), sandbox);
-  vm.runInContext(readUi('settings.js'), sandbox);
+  runPageScripts('settings.html', sandbox);
 
   return { sandbox, doc, clipboardWrites, winListeners };
 }

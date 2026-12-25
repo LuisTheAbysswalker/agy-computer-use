@@ -3,6 +3,8 @@
 (function () {
   const BOOT = window.__AGY_CU_BOOT__ || {};
   const SHARED = window.AgyCuShared || window.AGY_CU_SHARED;
+  const COOP_CLIENT = window.AgyCuCoopClient;
+  const PIP_NATIVE = window.AgyCuPipNative;
   const I18N = window.AgyCuI18n;
   const t = (key, vars) => (I18N ? I18N.t(key, vars) : key);
   const tf = (key, fallback, vars) => {
@@ -42,11 +44,6 @@
   const apiFetch = SHARED.createApiFetch(TOKEN);
   const hudMeter = SHARED.createHudMeter();
   const ICONS = SHARED.ICONS;
-  const NATIVE_HOST = window.webkit?.messageHandlers?.pipHost || null;
-  if (NATIVE_HOST) {
-    document.documentElement?.classList?.add('native-host');
-    document.getElementById('pip-shell')?.classList?.add('native-host');
-  }
 
   const state = {
     selected:
@@ -203,7 +200,6 @@
   let frameAbort = null;
   let frameTimer = null;
   let rafId = 0;
-  let toastTimer = null;
   let recTickTimer = null;
   let guardrailTickTimer = null;
   let takeoverClickTimer = null;
@@ -220,61 +216,119 @@
   let actionPeekTimer = null;
   let lastPeekActionLabel = '';
   let panelHidden = false;
-  let lastNativeKeyInputEnabled = null;
-  let lastNativeKeyInputIntercept = null;
   let takeoverDragTracker = null;
 
-  function hideMiniToast() {
-    clearTimeout(toastTimer);
-    toastTimer = null;
-    if (!el.toast) return;
-    el.toastActionBtn = null;
-    el.toast.classList.add('hidden');
-    el.toast.classList.remove('error', 'has-action');
-    scheduleHitRegionsSync();
+  const nativeBridge = PIP_NATIVE.createPipNativeBridge({
+    state,
+    el,
+    shared: SHARED,
+    tf,
+    isPanelHidden: () => panelHidden,
+    setPanelHidden: (next) => {
+      panelHidden = Boolean(next);
+    },
+    callbacks: {
+      clampPan,
+      scheduleRender,
+      sendTakeoverInput,
+      selectTargetWindow,
+      moveSelectedWindow,
+      applyGhostMode,
+      toggleRecording,
+      openSettingsPage,
+      resetZoom,
+      applyAgentCursorEvent,
+      hideAgentCursor,
+      syncExpandedUi,
+      syncPinnedUi,
+      applyNativeStreamMode,
+      applyPausedState,
+      onPanelHidden: handlePanelHidden,
+      onPanelShown: handlePanelShown,
+      onPanelRefresh: handlePanelRefresh,
+    },
+  });
+
+  const {
+    postNative,
+    updateControlTooltipsLayout,
+    setHoveredInteractive,
+    scheduleHitRegionsSync,
+    isLocalInputFocused,
+    syncNativeKeyInput,
+    disableNativeKeyInput,
+    openWindowSwitcherMenu,
+    openContextMenu,
+  } = nativeBridge;
+
+  async function postApi(url, payload = {}, { requireOk = false } = {}) {
+    try {
+      const res = await apiFetch(url, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      let data = null;
+      try {
+        data = await res.json();
+      } catch {
+        data = null;
+      }
+      const failed = requireOk ? !res.ok || !data?.ok : !res.ok || (data && data.ok === false);
+      if (failed) {
+        return { ok: false, error: data?.error || `HTTP ${res.status}`, data };
+      }
+      return { ok: true, data };
+    } catch (err) {
+      return { ok: false, error: err?.message || 'network_error', data: null };
+    }
   }
 
-  function showMiniToast(msg, { isError = false, actionLabel = '', onAction = null, durationMs = 0 } = {}) {
-    if (!el.toast) return;
-    clearTimeout(toastTimer);
-    const hadAction = Boolean(el.toastActionBtn);
-    el.toastActionBtn = null;
-    el.toast.classList.toggle('error', Boolean(isError));
-    const hasInteractiveAction =
-      Boolean(actionLabel) &&
-      typeof onAction === 'function' &&
-      typeof document.createElement === 'function' &&
-      typeof el.toast.appendChild === 'function';
-    if (hasInteractiveAction) {
-      el.toast.textContent = '';
-      el.toast.innerHTML = '';
-      const textNode = document.createElement('span');
-      textNode.className = 'pip-toast-text';
-      textNode.textContent = String(msg || '');
-      const actionBtn = document.createElement('button');
-      actionBtn.type = 'button';
-      actionBtn.className = 'pip-toast-action';
-      actionBtn.textContent = String(actionLabel);
-      actionBtn.addEventListener?.('click', (ev) => {
-        ev?.stopPropagation?.();
-        void onAction();
-      });
-      el.toast.appendChild(textNode);
-      el.toast.appendChild(actionBtn);
-      el.toastActionBtn = actionBtn;
-      el.toast.classList.add('has-action');
-    } else {
-      el.toast.classList.remove('has-action');
-      el.toast.textContent = String(msg || '');
-    }
-    el.toast.classList.remove('hidden');
-    if (hasInteractiveAction || hadAction) {
+  const toastCtrl = SHARED.createToastController({
+    getEl: () => {
+      const node = el.toast;
+      if (node && typeof node.append !== 'function' && typeof node.appendChild === 'function') {
+        node.append = (...items) => {
+          for (const item of items) node.appendChild(item);
+        };
+      }
+      return node;
+    },
+    defaultMs: 1800,
+    errorMs: 2600,
+    actionMs: 5500,
+    errorClass: 'error',
+    actionClass: 'has-action',
+    msgClass: 'pip-toast-text',
+    btnClass: 'pip-toast-action',
+    onShow: (node, { hasAction }) => {
+      let btn = null;
+      if (hasAction && node) {
+        if (typeof node.querySelector === 'function') {
+          btn = node.querySelector('.pip-toast-action');
+        } else if (Array.isArray(node.children)) {
+          for (let i = node.children.length - 1; i >= 0; i -= 1) {
+            if (node.children[i]?.className === 'pip-toast-action') {
+              btn = node.children[i];
+              break;
+            }
+          }
+        }
+      }
+      el.toastActionBtn = btn;
       scheduleHitRegionsSync();
-    }
-    const timeoutMs = durationMs > 0 ? durationMs : hasInteractiveAction ? 5500 : isError ? 2600 : 1800;
-    toastTimer = setTimeout(() => {
-      hideMiniToast();
-    }, timeoutMs);
+    },
+    onHide: () => {
+      el.toastActionBtn = null;
+      if (!unloaded) scheduleHitRegionsSync();
+    },
+  });
+
+  function hideMiniToast() {
+    toastCtrl.hide();
+  }
+
+  function showMiniToast(msg, opts = {}) {
+    toastCtrl.show(String(msg || ''), opts);
   }
 
   function clearActionPeek() {
@@ -375,235 +429,12 @@
     virtualCursor?.apply(payload);
   }
 
-  let lastReportedCursor = '';
-  function reportNativeCursor(kind) {
-    if (!NATIVE_HOST || kind === lastReportedCursor) return;
-    lastReportedCursor = kind;
-    NATIVE_HOST.postMessage({ action: 'setCursor', kind });
-  }
-
-  let lastHitRegionsSig = '';
-  let hitRegionTimer = null;
-  let hoveredInteractiveEl = null;
-
-  function getControlButtons() {
-    const btnNodes =
-      typeof document.querySelectorAll === 'function'
-        ? Array.from(document.querySelectorAll('.pip-hover-controls .pip-btn'))
-        : [];
-    return btnNodes.length
-      ? btnNodes
-      : [
-          el.btnPin,
-          el.btnSnap,
-          el.btnFocus,
-          el.btnExpand,
-          el.btnTakeover,
-          el.btnPause,
-          el.btnAgentPause,
-          el.btnRecord,
-          el.btnStop,
-          el.btnClose,
-        ].filter(Boolean);
-  }
-
-  function estimateTipWidth(text) {
-    const s = String(text || '');
-    if (!s) return 0;
-    let w = 18;
-    for (let i = 0; i < s.length; i += 1) {
-      const code = s.charCodeAt(i);
-      if (code > 0x2e7f) w += 10.5;
-      else if (code >= 65 && code <= 90) w += 6.8;
-      else w += 5.8;
-    }
-    return Math.ceil(w);
-  }
-
-  function updateControlTooltipsLayout() {
-    const shellRect = el.shell?.getBoundingClientRect?.();
-    const shellW =
-      (shellRect && shellRect.width >= 40 ? shellRect.width : 0) ||
-      el.shell?.clientWidth ||
-      window.innerWidth ||
-      0;
-    if (shellW < 40) return;
-
-    const pad = 6;
-    const maxTipW = Math.max(24, shellW - pad * 2);
-    const items = [];
-    for (const btn of getControlButtons()) {
-      if (!btn || btn.classList?.contains('hidden')) continue;
-      if (typeof btn.getBoundingClientRect !== 'function') continue;
-      const rect = btn.getBoundingClientRect();
-      if (!rect || rect.width < 2 || rect.height < 2) continue;
-      items.push({ btn, rect });
-    }
-    if (!items.length) return;
-
-    const shellLeft = shellRect && Number.isFinite(shellRect.left) ? shellRect.left : 0;
-    for (let i = 0; i < items.length; i += 1) {
-      const { btn, rect } = items[i];
-      const tip = btn.dataset?.tip || '';
-      const tipW = Math.min(estimateTipWidth(tip), maxTipW);
-      const relLeft = rect.left - shellLeft;
-      const relRight = relLeft + rect.width;
-      const relCenter = relLeft + rect.width / 2;
-
-      let align = 'center';
-      let shift = 0;
-      if (i === 0) {
-        align = 'left';
-        const tipLeft = relLeft;
-        const tipRight = relLeft + tipW;
-        if (tipRight > shellW - pad) shift = shellW - pad - tipRight;
-        if (tipLeft + shift < pad) shift = pad - tipLeft;
-      } else if (i === items.length - 1) {
-        align = 'right';
-        const tipRight = relRight;
-        const tipLeft = relRight - tipW;
-        if (tipLeft < pad) shift = pad - tipLeft;
-        if (tipRight + shift > shellW - pad) shift = shellW - pad - tipRight;
-      } else {
-        align = 'center';
-        const tipLeft = relCenter - tipW / 2;
-        const tipRight = relCenter + tipW / 2;
-        if (tipLeft < pad) {
-          shift = pad - tipLeft;
-          if (tipRight + shift > shellW - pad) shift = shellW - pad - tipRight;
-        } else if (tipRight > shellW - pad) {
-          shift = shellW - pad - tipRight;
-          if (tipLeft + shift < pad) shift = pad - tipLeft;
-        }
-      }
-
-      if (btn.dataset) btn.dataset.tipAlign = align;
-      btn.setAttribute?.('data-tip-align', align);
-      btn.style?.setProperty?.('--tip-shift', `${Math.round(shift * 10) / 10}px`);
-    }
-  }
-
-  function setHoveredInteractive(nextEl) {
-    if (hoveredInteractiveEl === nextEl) return;
-    if (hoveredInteractiveEl) {
-      hoveredInteractiveEl.classList?.remove('is-hover');
-    }
-    hoveredInteractiveEl = nextEl || null;
-    if (hoveredInteractiveEl) {
-      if (hoveredInteractiveEl.classList?.contains('pip-btn') || hoveredInteractiveEl.dataset?.tip !== undefined) {
-        updateControlTooltipsLayout();
-      }
-      hoveredInteractiveEl.classList?.add('is-hover');
-    }
-  }
-
-  function collectRect(node, pad = 0) {
-    if (!node || node.classList?.contains('hidden')) return null;
-    if (typeof node.getBoundingClientRect !== 'function') return null;
-    const r = node.getBoundingClientRect();
-    if (!r || r.width < 2 || r.height < 2) return null;
-    return {
-      x: Math.round((r.left - pad) * 10) / 10,
-      y: Math.round((r.top - pad) * 10) / 10,
-      w: Math.round((r.width + pad * 2) * 10) / 10,
-      h: Math.round((r.height + pad * 2) * 10) / 10,
-    };
-  }
-
-  function syncHitRegions(force = false) {
-    if (!panelHidden) updateControlTooltipsLayout();
-    if (!NATIVE_HOST || panelHidden) return;
-    const pointer = [];
-    const visibleButtons = getControlButtons();
-    for (const btn of visibleButtons) {
-      const r = collectRect(btn, 1);
-      if (r) pointer.push(r);
-    }
-    const zoomRect = collectRect(el.zoomBadge, 2);
-    if (zoomRect) pointer.push(zoomRect);
-    const unlockRect = collectRect(el.btnUnlockGpu, 2);
-    if (unlockRect) pointer.push(unlockRect);
-    const topStatusRect = collectRect(el.topStatus, 2);
-    if (topStatusRect) pointer.push(topStatusRect);
-    const recBadgeRect = collectRect(el.recBadge, 2);
-    if (recBadgeRect) pointer.push(recBadgeRect);
-    const toastActionRect = collectRect(el.toastActionBtn, 2);
-    if (toastActionRect) pointer.push(toastActionRect);
-    const expandedCoopInputs = state.expanded ? [el.pausedNote, el.handbackNote] : [];
-    for (const coopBtn of [
-      el.btnGrOnce,
-      el.btnGrSession,
-      el.btnGrDeny,
-      el.btnGuidedNext,
-      el.btnGuidedSkip,
-      el.btnGuidedCancel,
-      el.btnWdTakeover,
-      el.btnWdPause,
-      el.btnWdDismiss,
-      el.btnPausedResume,
-      el.btnPausedAbort,
-      el.btnHandback,
-      ...expandedCoopInputs,
-    ]) {
-      const cr = collectRect(coopBtn, 2);
-      if (cr) pointer.push(cr);
-    }
-
-    const resize = [];
-    const gripRect = collectRect(el.resizeGrip, 2);
-    if (gripRect) resize.push(gripRect);
-
-    const payload = { action: 'setHitRegions', pointer, resize };
-    const sig = JSON.stringify(payload);
-    if (!force && sig === lastHitRegionsSig) return;
-    lastHitRegionsSig = sig;
-    NATIVE_HOST.postMessage(payload);
-  }
-
-  function scheduleHitRegionsSync({ delayed = false } = {}) {
-    if (panelHidden) return;
-    if (!NATIVE_HOST) {
-      updateControlTooltipsLayout();
-      return;
-    }
-    syncHitRegions(false);
-    if (delayed) {
-      clearTimeout(hitRegionTimer);
-      hitRegionTimer = setTimeout(() => syncHitRegions(false), 180);
-    }
-  }
-
-  function isEditableElement(node) {
-    if (!node || typeof node !== 'object') return false;
-    if (node.isContentEditable) return true;
-    const tag = String(node.tagName || '').toUpperCase();
-    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
-  }
-
-  function isLocalInputFocused(overrideActive) {
-    const active = overrideActive !== undefined ? overrideActive : document.activeElement;
-    return isEditableElement(active);
-  }
-
-  function syncNativeKeyInput({ force = false, disable = false, inputFocused } = {}) {
-    if (!NATIVE_HOST) return;
-    const localInput = typeof inputFocused === 'boolean' ? inputFocused : isLocalInputFocused();
-    const wantEnabled = Boolean(!panelHidden && !disable && state.expanded && (state.takeover || localInput));
-    const wantIntercept = Boolean(wantEnabled && state.takeover && !localInput);
-    if (
-      !force &&
-      wantEnabled === lastNativeKeyInputEnabled &&
-      wantIntercept === lastNativeKeyInputIntercept
-    ) {
-      return;
-    }
-    lastNativeKeyInputEnabled = wantEnabled;
-    lastNativeKeyInputIntercept = wantIntercept;
-    NATIVE_HOST.postMessage({
-      action: 'setKeyInput',
-      enabled: wantEnabled,
-      interceptShortcuts: wantIntercept,
-    });
+  function clearTakeoverTimers() {
+    clearTimeout(takeoverClickTimer);
+    takeoverClickTimer = null;
+    clearTimeout(takeoverWheelTimer);
+    takeoverWheelTimer = null;
+    pendingTakeoverWheel = null;
   }
 
   function syncOverlayLayoutClasses() {
@@ -633,10 +464,7 @@
       if (isLocalInputFocused()) {
         document.activeElement?.blur?.();
       }
-      syncNativeKeyInput({
-        force: lastNativeKeyInputEnabled === true || lastNativeKeyInputIntercept === true,
-        disable: true,
-      });
+      disableNativeKeyInput();
     }
     syncAgentPauseUi();
     syncTakeoverUi();
@@ -668,9 +496,17 @@
     state.ghostMode = Boolean(nextEnabled);
     writeStoredGhostMode(state.ghostMode);
     el.shell?.classList?.toggle('ghost-mode', state.ghostMode);
-    if (notifyNative && NATIVE_HOST) {
-      NATIVE_HOST.postMessage({ action: 'setGhostMode', enabled: state.ghostMode });
+    if (notifyNative) {
+      postNative({ action: 'setGhostMode', enabled: state.ghostMode });
     }
+  }
+
+  function getFocusButtonTip() {
+    const hasTarget = Boolean(state.selected && state.selected.pid);
+    if (!hasTarget) return t('pip.ui.tip_focus_disabled');
+    return state.selectedInVirtualDisplay
+      ? tf('pip.ui.tip_focus_to_main', 'Move to Main Display & Focus')
+      : t('pip.ui.tip_focus');
   }
 
   function syncFocusUi() {
@@ -689,11 +525,7 @@
       }
     }
     if (el.btnFocus) {
-      el.btnFocus.dataset.tip = !hasTarget
-        ? t('pip.ui.tip_focus_disabled')
-        : isVirtual
-          ? tf('pip.ui.tip_focus_to_main', 'Move to Main Display & Focus')
-          : t('pip.ui.tip_focus');
+      el.btnFocus.dataset.tip = getFocusButtonTip();
     }
     updateControlTooltipsLayout();
   }
@@ -703,8 +535,8 @@
     el.btnPause?.classList.toggle('paused', state.paused);
     if (el.pauseGlyph) el.pauseGlyph.innerHTML = state.paused ? ICONS.play : ICONS.pause;
     refreshControlTips();
-    if (notifyNative && NATIVE_HOST) {
-      NATIVE_HOST.postMessage({ action: 'setPaused', paused: state.paused });
+    if (notifyNative) {
+      postNative({ action: 'setPaused', paused: state.paused });
     }
     if (!state.paused) {
       setDot(state.nativeStream || state.selected ? 'live' : '');
@@ -736,13 +568,7 @@
       el.btnSnap.dataset.tip = t('pip.ui.tip_snap');
     }
     if (el.btnFocus) {
-      const hasTarget = Boolean(state.selected && state.selected.pid);
-      const isVirtual = hasTarget && Boolean(state.selectedInVirtualDisplay);
-      el.btnFocus.dataset.tip = !hasTarget
-        ? t('pip.ui.tip_focus_disabled')
-        : isVirtual
-          ? tf('pip.ui.tip_focus_to_main', 'Move to Main Display & Focus')
-          : t('pip.ui.tip_focus');
+      el.btnFocus.dataset.tip = getFocusButtonTip();
     }
     syncTopStatusUi();
     if (el.btnExpand) {
@@ -801,8 +627,8 @@
   }
 
   function syncNativeTransform() {
-    if (state.nativeStream && NATIVE_HOST) {
-      NATIVE_HOST.postMessage({
+    if (state.nativeStream) {
+      postNative({
         action: 'setTransform',
         zoom: state.expanded ? state.zoom : 1,
         panX: state.expanded ? state.panX : 0,
@@ -941,43 +767,10 @@
     }
   }
 
-  function formatPauseReasonText(reason) {
-    const raw = String(reason || '').trim().toLowerCase();
-    if (!raw || raw === 'manual' || raw === 'user') return tf('coop.paused_reason_manual', 'Paused manually');
-    if (raw === 'double_esc' || raw === 'doubleesc' || raw === 'esc') {
-      return tf('coop.paused_reason_double_esc', 'Paused via Double-Esc');
-    }
-    if (raw === 'mouse_override' || raw === 'human_mouse_override' || raw === 'humanmouseoverride' || raw === 'mouse') {
-      return tf('coop.paused_reason_mouse_override', 'Yielded to physical mouse');
-    }
-    if (raw === 'watchdog_takeover' || raw === 'watchdog') {
-      return tf('coop.paused_reason_watchdog_takeover', 'Paused via Watchdog Takeover');
-    }
-    return tf('coop.paused_reason_generic', 'Agent paused');
-  }
-
-  function formatGuardrailSummaryText(gr) {
-    if (!gr || typeof gr !== 'object') return '';
-    if (typeof gr.summary === 'string' && gr.summary.trim()) return gr.summary.trim();
-    if (typeof gr.description === 'string' && gr.description.trim()) return gr.description.trim();
-    const tool = String(gr.tool || gr.action || 'Action').trim();
-    const app = String(gr.app || gr.appName || '').trim();
-    return app ? `${tool} · ${app}` : tool;
-  }
-
   function updateGuardrailCountdown() {
     const gr = state.coop.pendingGuardrail;
     if (!gr || !el.grTimer) return;
-    let remainingMs = 0;
-    const expiresAt = Number(gr.expiresAt || gr.deadlineAt || 0);
-    if (expiresAt > 0) {
-      remainingMs = Math.max(0, expiresAt - Date.now());
-    } else if (Number(gr.timeoutMs || 0) > 0 && Number(gr.createdAt || 0) > 0) {
-      remainingMs = Math.max(0, Number(gr.createdAt) + Number(gr.timeoutMs) - Date.now());
-    } else if (Number.isFinite(Number(gr.remainingMs))) {
-      remainingMs = Math.max(0, Number(gr.remainingMs));
-    }
-    const sec = Math.max(0, Math.ceil(remainingMs / 1000));
+    const sec = COOP_CLIENT.computeGuardrailRemainingSec(gr, Date.now());
     el.grTimer.textContent = tf('coop.guardrail.countdown', '{sec}s', { sec });
   }
 
@@ -991,7 +784,7 @@
       el.guardrailCapsule.classList.toggle('hidden', !active);
     }
     if (active) {
-      if (el.grSummary) el.grSummary.textContent = formatGuardrailSummaryText(gr);
+      if (el.grSummary) el.grSummary.textContent = COOP_CLIENT.formatGuardrailSummary(gr);
       updateGuardrailCountdown();
       if (!guardrailTickTimer && !unloaded) {
         guardrailTickTimer = setInterval(updateGuardrailCountdown, 500);
@@ -1031,7 +824,7 @@
       el.pausedNote.classList.toggle('hidden', !state.expanded);
     }
     if (el.pausedReason) {
-      el.pausedReason.textContent = formatPauseReasonText(state.coop.reason);
+      el.pausedReason.textContent = COOP_CLIENT.formatPauseReason(state.coop.reason, tf);
     }
     for (const btn of [el.btnPausedResume, el.btnPausedAbort]) {
       if (!btn) continue;
@@ -1138,11 +931,7 @@
     if (state.takeover && (!state.expanded || !hasTarget)) {
       state.takeover = false;
       takeoverDragTracker?.cancel?.();
-      clearTimeout(takeoverClickTimer);
-      takeoverClickTimer = null;
-      clearTimeout(takeoverWheelTimer);
-      takeoverWheelTimer = null;
-      pendingTakeoverWheel = null;
+      clearTakeoverTimers();
     }
     el.shell?.classList?.toggle('is-takeover', Boolean(state.takeover && state.expanded));
     if (el.btnTakeover) {
@@ -1179,11 +968,7 @@
     state.takeover = want;
     if (!want) {
       takeoverDragTracker?.cancel?.();
-      clearTimeout(takeoverClickTimer);
-      takeoverClickTimer = null;
-      clearTimeout(takeoverWheelTimer);
-      takeoverWheelTimer = null;
-      pendingTakeoverWheel = null;
+      clearTakeoverTimers();
     }
     syncTakeoverUi();
     if (changed && !silent) {
@@ -1243,7 +1028,6 @@
     }
   }
 
-  const COOP_CLIENT = window.AgyCuCoopClient;
   const coopCtrl = COOP_CLIENT?.createCoopClient({
     apiFetch,
     state,
@@ -1271,14 +1055,6 @@
     },
   });
 
-  async function resolveGuidedStep(action) {
-    return coopCtrl?.resolveGuidedStep(action);
-  }
-
-  async function dismissWatchdogAlert() {
-    return coopCtrl?.dismissWatchdogAlert();
-  }
-
   async function triggerWatchdogTakeover() {
     if (state.watchdogBusy) return;
     const wd = state.coop.watchdogAlert;
@@ -1295,7 +1071,7 @@
       if (wd?.app) state.appName = String(wd.app);
       if (changed) {
         state.lastEtag = '';
-        if (NATIVE_HOST) NATIVE_HOST.postMessage({ action: 'setTarget', windowId: wdWid });
+        postNative({ action: 'setTarget', windowId: wdWid });
         syncFocusUi();
         updateLabel();
       }
@@ -1303,7 +1079,7 @@
       const fallbackWin = state.windows[0];
       state.selected = { pid: Number(fallbackWin.pid), windowId: Number(fallbackWin.windowId) };
       state.appName = fallbackWin.appName || fallbackWin.title || state.appName;
-      if (NATIVE_HOST) NATIVE_HOST.postMessage({ action: 'setTarget', windowId: state.selected.windowId });
+      postNative({ action: 'setTarget', windowId: state.selected.windowId });
       syncFocusUi();
       updateLabel();
     }
@@ -1311,7 +1087,7 @@
       state.expanded = true;
       state.lastEtag = '';
       resetZoom();
-      if (NATIVE_HOST) NATIVE_HOST.postMessage({ action: 'setExpanded', expanded: true });
+      postNative({ action: 'setExpanded', expanded: true });
       syncExpandedUi();
       scheduleNextFrame(10);
     }
@@ -1322,22 +1098,6 @@
   async function handBackToAgent() {
     const note = String(el.handbackNote?.value || '').trim();
     return coopCtrl?.handBackToAgent({ note });
-  }
-
-  function applyGuardrailEvent(raw) {
-    coopCtrl?.applyGuardrailEvent(raw);
-  }
-
-  async function resolveGuardrailDecision(decision) {
-    return coopCtrl?.resolveGuardrailDecision(decision);
-  }
-
-  async function pauseAgentExecution(reason = 'manual') {
-    return coopCtrl?.pauseAgentExecution(reason);
-  }
-
-  async function resumeAgentExecution({ abort = false, note = '' } = {}) {
-    return coopCtrl?.resumeAgentExecution({ abort, note });
   }
 
   function triggerTakeoverRipple(vx, vy, { right = false } = {}) {
@@ -1396,18 +1156,11 @@
     state.takeoverBusy = true;
     syncTakeoverUi();
     try {
-      const res = await apiFetch('/api/takeover/input', {
-        method: 'POST',
-        body: JSON.stringify({
-          pid: state.selected.pid,
-          windowId: state.selected.windowId,
-          ...inputPayload,
-        }),
+      const data = await COOP_CLIENT.postTakeoverInput(apiFetch, {
+        pid: state.selected.pid,
+        windowId: state.selected.windowId,
+        inputPayload,
       });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data?.ok === false) {
-        throw new Error(data?.error || `HTTP ${res.status}`);
-      }
       if (data?.coop) {
         applyCoopState(data.coop);
       } else if (data?.takeoverSummary) {
@@ -1440,9 +1193,7 @@
     syncExpandedUi();
     scheduleHitRegionsSync({ delayed: true });
     updateMetaHud({ force: true });
-    if (NATIVE_HOST) {
-      NATIVE_HOST.postMessage({ action: 'setExpanded', expanded: state.expanded });
-    }
+    postNative({ action: 'setExpanded', expanded: state.expanded });
     scheduleNextFrame(10);
   }
 
@@ -1450,9 +1201,7 @@
     state.pinned = !state.pinned;
     state.lastPinToggleAt = Date.now();
     syncPinnedUi();
-    if (NATIVE_HOST) {
-      NATIVE_HOST.postMessage({ action: 'setPinned', pinned: state.pinned });
-    } else {
+    if (!postNative({ action: 'setPinned', pinned: state.pinned })) {
       void apiFetch('/api/pip/pin', {
         method: 'POST',
         body: JSON.stringify({ pinned: state.pinned }),
@@ -1475,19 +1224,9 @@
     state.focusBusy = true;
     syncFocusUi();
     try {
-      const res = await apiFetch(endpoint, {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      });
-      let data = null;
-      try {
-        data = await res.json();
-      } catch {
-        data = null;
-      }
-      if (!res.ok || !data?.ok) {
-        const reason = data?.error || `HTTP ${res.status}`;
-        showMiniToast(t('pip.ui.toast_focus_fail', { err: reason }), { isError: true });
+      const result = await postApi(endpoint, payload, { requireOk: true });
+      if (!result.ok) {
+        showMiniToast(t('pip.ui.toast_focus_fail', { err: result.error }), { isError: true });
         return;
       }
       const nextInVirtual = !isMain;
@@ -1503,8 +1242,6 @@
           : tf('pip.ui.toast_moved_display', 'Moved {app} to Virtual Display', { app }),
       );
       void pollState();
-    } catch (err) {
-      showMiniToast(t('pip.ui.toast_focus_fail', { err: err?.message || 'network_error' }), { isError: true });
     } finally {
       state.focusBusy = false;
       syncFocusUi();
@@ -1526,24 +1263,12 @@
     try {
       const payload = { pid: state.selected.pid };
       if (state.selected.windowId) payload.windowId = state.selected.windowId;
-      const res = await apiFetch('/api/window/bring-to-front', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      });
-      let data = null;
-      try {
-        data = await res.json();
-      } catch {
-        data = null;
-      }
-      if (!res.ok || !data?.ok) {
-        const reason = data?.error || `HTTP ${res.status}`;
-        showMiniToast(t('pip.ui.toast_focus_fail', { err: reason }), { isError: true });
+      const result = await postApi('/api/window/bring-to-front', payload, { requireOk: true });
+      if (!result.ok) {
+        showMiniToast(t('pip.ui.toast_focus_fail', { err: result.error }), { isError: true });
         return;
       }
       showMiniToast(t('pip.ui.toast_focus_ok', { app: state.appName || 'App' }));
-    } catch (err) {
-      showMiniToast(t('pip.ui.toast_focus_fail', { err: err?.message || 'network_error' }), { isError: true });
     } finally {
       state.focusBusy = false;
       syncFocusUi();
@@ -1572,118 +1297,42 @@
     if (!state.nativeStream && !state.bitmap && el.emptyText) {
       el.emptyText.textContent = t('pip.ui.connecting');
     }
-    if (NATIVE_HOST) {
-      NATIVE_HOST.postMessage({ action: 'setTarget', windowId: numWid });
-    }
+    postNative({ action: 'setTarget', windowId: numWid });
     syncFocusUi();
     syncTopStatusUi();
     updateLabel();
     scheduleNextFrame(10);
-    try {
-      const res = await apiFetch('/api/pip/show', {
-        method: 'POST',
-        body: JSON.stringify({
-          pid: numPid,
-          windowId: numWid,
-          appName: targetWin?.appName || '',
-          manual: true,
-        }),
-      });
-      let data = null;
-      try {
-        data = await res.json();
-      } catch {
-        data = null;
-      }
-      if (!res.ok || (data && data.ok === false)) {
-        const reason = data?.error || `HTTP ${res.status}`;
-        showMiniToast(t('pip.ui.toast_focus_fail', { err: reason }), { isError: true });
-        return;
-      }
-      void pollState();
-    } catch (err) {
-      showMiniToast(t('pip.ui.toast_focus_fail', { err: err?.message || 'network_error' }), { isError: true });
+    const result = await postApi('/api/pip/show', {
+      pid: numPid,
+      windowId: numWid,
+      appName: targetWin?.appName || '',
+      manual: true,
+    });
+    if (!result.ok) {
+      showMiniToast(t('pip.ui.toast_focus_fail', { err: result.error }), { isError: true });
+      return;
     }
+    void pollState();
   }
 
   async function openSettingsPage() {
-    try {
-      const res = await apiFetch('/api/host/open-settings', {
-        method: 'POST',
-        body: '{}',
-      });
-      let data = null;
-      try {
-        data = await res.json();
-      } catch {
-        data = null;
-      }
-      if (!res.ok || (data && data.ok === false)) {
-        const reason = data?.error || `HTTP ${res.status}`;
-        showMiniToast(t('pip.ui.toast_unlock_fail', { err: reason }), { isError: true });
-      }
-    } catch (err) {
-      showMiniToast(t('pip.ui.toast_unlock_fail', { err: err?.message || 'network_error' }), { isError: true });
+    const result = await postApi('/api/host/open-settings', {});
+    if (!result.ok) {
+      showMiniToast(t('pip.ui.toast_unlock_fail', { err: result.error }), { isError: true });
     }
-  }
-
-  function buildWindowMenuItems() {
-    const selPid = Number(state.selected?.pid || 0);
-    const selWid = Number(state.selected?.windowId || 0);
-    return (state.windows || [])
-      .filter((w) => w && Number(w.pid) > 0 && Number(w.windowId) > 0)
-      .map((w) => {
-        const app = String(w.appName || '').trim();
-        const winTitle = String(w.title || '').trim();
-        const title = app || winTitle || `Window #${w.windowId}`;
-        const subtitle = winTitle && winTitle !== title ? winTitle : '';
-        return {
-          pid: Number(w.pid),
-          windowId: Number(w.windowId),
-          title,
-          subtitle,
-          selected: Number(w.pid) === selPid && Number(w.windowId) === selWid,
-          inVirtualDisplay: Boolean(w.inVirtualDisplay),
-        };
-      });
-  }
-
-  function openWindowSwitcherMenu() {
-    if (!NATIVE_HOST) return false;
-    const items = buildWindowMenuItems();
-    const rect = typeof el.topStatus?.getBoundingClientRect === 'function' ? el.topStatus.getBoundingClientRect() : null;
-    NATIVE_HOST.postMessage({
-      action: 'showWindowMenu',
-      items,
-      selectedKey: state.selected ? `${state.selected.pid}:${state.selected.windowId}` : '',
-      title: tf('pip.menu.switch_window', 'Switch Window'),
-      emptyLabel: tf('pip.menu.no_windows', 'No windows available'),
-      vdispTag: tf('aux.vdisp_short', 'Virtual'),
-      anchorRect:
-        rect && rect.width > 1 && rect.height > 1
-          ? { x: rect.left, y: rect.top, width: rect.width, height: rect.height }
-          : null,
-    });
-    return true;
-  }
-
-  function formatRecDuration(ms) {
-    const totalSec = Math.max(0, Math.floor(Number(ms || 0) / 1000));
-    const mins = Math.floor(totalSec / 60);
-    const secs = totalSec % 60;
-    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
   }
 
   function updateRecBadgeTimer() {
     if (!el.recTime) return;
     if (!state.recording.active) {
-      el.recTime.textContent = formatRecDuration(state.recording.durationMs || 0);
+      el.recTime.textContent = SHARED.formatDurationMMSS(state.recording.durationMs || 0);
       return;
     }
-    const elapsed = state.recording.startedAt > 0
-      ? Math.max(0, Date.now() - state.recording.startedAt)
-      : Math.max(0, state.recording.durationMs || 0);
-    el.recTime.textContent = formatRecDuration(elapsed);
+    const elapsed =
+      state.recording.startedAt > 0
+        ? Math.max(0, Date.now() - state.recording.startedAt)
+        : Math.max(0, state.recording.durationMs || 0);
+    el.recTime.textContent = SHARED.formatDurationMMSS(elapsed);
   }
 
   function syncRecordingUi() {
@@ -1750,19 +1399,9 @@
     const cleanPath = String(outputPath || '').trim();
     if (!cleanPath) return;
     try {
-      const res = await apiFetch('/api/recording/reveal', {
-        method: 'POST',
-        body: JSON.stringify({ path: cleanPath }),
-      });
-      let data = null;
-      try {
-        data = await res.json();
-      } catch {
-        data = null;
-      }
-      if (!res.ok || (data && data.ok === false)) {
-        const reason = data?.error || `HTTP ${res.status}`;
-        showMiniToast(tf('pip.ui.toast_rec_fail', 'Recording failed: {err}', { err: reason }), { isError: true });
+      const result = await SHARED.revealRecordingFile(apiFetch, cleanPath);
+      if (!result.ok) {
+        showMiniToast(tf('pip.ui.toast_rec_fail', 'Recording failed: {err}', { err: result.error }), { isError: true });
         return;
       }
       hideMiniToast();
@@ -1783,7 +1422,6 @@
     state.recordingBusy = true;
     syncRecordingUi();
     try {
-      const endpoint = stopping ? '/api/recording/stop' : '/api/recording/start';
       const payload = stopping
         ? {}
         : {
@@ -1791,22 +1429,12 @@
             ...(state.selected?.windowId ? { windowId: state.selected.windowId } : {}),
             ...(state.appName ? { appName: state.appName } : {}),
           };
-      const res = await apiFetch(endpoint, {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      });
-      let data = null;
-      try {
-        data = await res.json();
-      } catch {
-        data = null;
-      }
-      if (!res.ok || (data && data.ok === false)) {
-        const reason = data?.error || `HTTP ${res.status}`;
-        showMiniToast(tf('pip.ui.toast_rec_fail', 'Recording failed: {err}', { err: reason }), { isError: true });
+      const result = await SHARED.requestRecordingToggle(apiFetch, { starting: !stopping, payload });
+      if (!result.ok) {
+        showMiniToast(tf('pip.ui.toast_rec_fail', 'Recording failed: {err}', { err: result.error }), { isError: true });
         return;
       }
-      const rec = data?.recording || (stopping ? { active: false } : { active: true, startedAt: Date.now() });
+      const rec = result.recording;
       applyRecordingState(rec, { silent: true });
       if (stopping) {
         if (rec.error) {
@@ -1829,39 +1457,6 @@
       state.recordingBusy = false;
       syncRecordingUi();
     }
-  }
-
-  function openContextMenu() {
-    if (!NATIVE_HOST) return false;
-    const items = buildWindowMenuItems();
-    NATIVE_HOST.postMessage({
-      action: 'showContextMenu',
-      items,
-      selected: state.selected ? { pid: Number(state.selected.pid), windowId: Number(state.selected.windowId) } : null,
-      inVirtualDisplay: Boolean(state.selected && state.selectedInVirtualDisplay),
-      ghostMode: Boolean(state.ghostMode),
-      recordingActive: Boolean(state.recording.active),
-      recordingSupported: Boolean(state.recordingSupported),
-      emptyLabel: tf('pip.menu.no_windows', 'No windows available'),
-      vdispTag: tf('aux.vdisp_short', 'Virtual'),
-      labels: {
-        switchWindow: tf('pip.menu.switch_window', 'Switch Window'),
-        resetLayout: tf('pip.menu.reset_layout', 'Reset Position & Size'),
-        snapCorner: tf('pip.menu.snap_corner', 'Snap to Corner'),
-        cornerTl: tf('pip.menu.corner_tl', 'Top Left'),
-        cornerTr: tf('pip.menu.corner_tr', 'Top Right'),
-        cornerBl: tf('pip.menu.corner_bl', 'Bottom Left'),
-        cornerBr: tf('pip.menu.corner_br', 'Bottom Right'),
-        moveToMain: tf('pip.menu.move_to_main', 'Move to Main Display'),
-        moveToDisplay: tf('pip.menu.move_to_display', 'Move to Virtual Display'),
-        startRecording: tf('pip.menu.start_recording', 'Start Recording'),
-        stopRecording: tf('pip.menu.stop_recording', 'Stop Recording'),
-        ghostMode: tf('pip.menu.ghost_mode', 'Resting Ghost Opacity'),
-        openSettings: tf('pip.menu.open_settings', 'Open Settings'),
-        noWindows: tf('pip.menu.no_windows', 'No windows available'),
-      },
-    });
-    return true;
   }
 
   async function exportCanvasPngBlob() {
@@ -1896,39 +1491,17 @@
     if (state.snapBusy || !state.selected) return;
     state.snapBusy = true;
     try {
-      if (BOOT.platform === 'darwin') {
-        try {
-          const res = await apiFetch('/api/snapshot/copy', {
-            method: 'POST',
-            body: JSON.stringify({
-              pid: state.selected.pid,
-              windowId: state.selected.windowId,
-              dim: state.expandedDim,
-            }),
-          });
-          const data = await res.json();
-          if (res.ok && data.ok) {
-            showMiniToast(t('pip.ui.toast_copied'));
-            return;
-          }
-        } catch {
-          // Fall back to browser ClipboardItem API below.
-        }
-      }
-
-      let pngBlob = null;
-      const { pid, windowId } = state.selected;
-      try {
-        const res = await apiFetch(
-          `/api/frame?pid=${pid}&window_id=${windowId}&dim=${state.expandedDim}&format=png&nocache=1`,
-        );
-        if (res.ok) pngBlob = await res.blob();
-      } catch {
-        // Fall back to current canvas frame if available.
-      }
-      if (!pngBlob) pngBlob = await exportCanvasPngBlob();
-      const ok = await SHARED.copyPngBlobToBrowserClipboard(pngBlob);
-      showMiniToast(ok ? t('pip.ui.toast_copied') : t('pip.ui.toast_copy_fail'));
+      const status = await SHARED.copyWindowSnapshot({
+        apiFetch,
+        platform: BOOT.platform,
+        isViewer: false,
+        paused: false,
+        selected: state.selected,
+        dim: state.expandedDim,
+        hasFrame: Boolean(!state.nativeStream && state.bitmap),
+        exportFallbackPngBlob: exportCanvasPngBlob,
+      });
+      showMiniToast(status === 'ok' ? t('pip.ui.toast_copied') : t('pip.ui.toast_copy_fail'));
     } catch {
       showMiniToast(t('pip.ui.toast_copy_fail'));
     } finally {
@@ -1939,15 +1512,38 @@
   function closePip() {
     setTakeoverMode(false, { silent: true });
     if (isLocalInputFocused()) document.activeElement?.blur?.();
-    syncNativeKeyInput({
-      force: lastNativeKeyInputEnabled === true || lastNativeKeyInputIntercept === true,
-      disable: true,
-    });
-    if (NATIVE_HOST) {
-      NATIVE_HOST.postMessage({ action: 'close' });
-    } else {
+    disableNativeKeyInput();
+    if (!postNative({ action: 'close' })) {
       window.close();
     }
+  }
+
+  function handlePanelHidden() {
+    clearTimeout(frameTimer);
+    clearActionPeek();
+    hideAgentCursor();
+    setTakeoverMode(false, { silent: true });
+    if (isLocalInputFocused()) document.activeElement?.blur?.();
+    disableNativeKeyInput();
+    if (frameAbort) frameAbort.abort();
+    closeSse();
+  }
+
+  function handlePanelShown() {
+    if (!sseSource && !unloaded) connectSse();
+    void pollState();
+    scheduleHitRegionsSync({ delayed: true });
+    if (!state.nativeStream && !state.paused) {
+      state.lastEtag = '';
+      scheduleNextFrame(15);
+    }
+  }
+
+  function handlePanelRefresh() {
+    if (!sseSource && !unloaded) connectSse();
+    syncSettings().then(() => pollState()).then(() => {
+      if (!panelHidden && !state.nativeStream && !state.paused) scheduleNextFrame(15);
+    });
   }
 
   async function syncSettings() {
@@ -2074,8 +1670,8 @@
           if (!state.nativeStream && !state.bitmap && el.emptyText) {
             el.emptyText.textContent = t('pip.ui.connecting');
           }
-          if (NATIVE_HOST && preferred.windowId) {
-            NATIVE_HOST.postMessage({ action: 'setTarget', windowId: preferred.windowId });
+          if (preferred.windowId) {
+            postNative({ action: 'setTarget', windowId: preferred.windowId });
           }
           scheduleNextFrame(10);
         }
@@ -2227,16 +1823,38 @@
   }
 
   function wire() {
-    el.topStatus?.addEventListener('pointerdown', (ev) => {
-      ev.stopPropagation();
-    });
-    el.topStatus?.addEventListener('dblclick', (ev) => {
-      ev.stopPropagation();
-    });
-    el.topStatus?.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      openWindowSwitcherMenu();
-    });
+    const stopProp = (ev) => ev.stopPropagation();
+    const onClick = (node, fn) => {
+      node?.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        fn(ev);
+      });
+    };
+    const bindNoteKeys = (node, onEnter) => {
+      node?.addEventListener('keydown', (ev) => {
+        ev.stopPropagation();
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          onEnter();
+        } else if (ev.key === 'Escape') {
+          ev.preventDefault();
+          node?.blur?.();
+          syncNativeKeyInput();
+        }
+      });
+    };
+    const disarmEmergencyStop = () => {
+      state.stopArmed = false;
+      el.btnStop?.classList.remove('armed');
+      el.shell?.classList.remove('controls-pinned');
+      if (el.stopGlyph) el.stopGlyph.innerHTML = ICONS.stop;
+      refreshControlTips();
+      scheduleHitRegionsSync();
+    };
+
+    el.topStatus?.addEventListener('pointerdown', stopProp);
+    el.topStatus?.addEventListener('dblclick', stopProp);
+    onClick(el.topStatus, openWindowSwitcherMenu);
 
     el.shell?.addEventListener('contextmenu', (ev) => {
       ev.preventDefault();
@@ -2251,57 +1869,25 @@
       openContextMenu();
     });
 
-    el.btnUnlockGpu?.addEventListener('click', async (ev) => {
-      ev.stopPropagation();
-      try {
-        const res = await apiFetch('/api/permissions/screen-recording', { method: 'POST', body: '{}' });
-        let data = null;
-        try {
-          data = await res.json();
-        } catch {
-          data = null;
-        }
-        if (!res.ok || (data && data.ok === false)) {
-          showMiniToast(t('pip.ui.toast_unlock_fail', { err: data?.error || `HTTP ${res.status}` }), { isError: true });
-          return;
-        }
-        showMiniToast(t('pip.ui.toast_unlock_ok'));
-      } catch (err) {
-        showMiniToast(t('pip.ui.toast_unlock_fail', { err: err?.message || 'network_error' }), { isError: true });
+    onClick(el.btnUnlockGpu, async () => {
+      const result = await postApi('/api/permissions/screen-recording', {});
+      if (!result.ok) {
+        showMiniToast(t('pip.ui.toast_unlock_fail', { err: result.error }), { isError: true });
+        return;
       }
+      showMiniToast(t('pip.ui.toast_unlock_ok'));
     });
 
-    el.btnPin?.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      togglePin();
-    });
-
-    el.btnSnap?.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      void copySnapshotToClipboard();
-    });
-
-    el.btnFocus?.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      void focusTargetApp();
-    });
-
-    el.btnExpand?.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      toggleExpand();
-    });
-
-    el.btnTakeover?.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      setTakeoverMode(!state.takeover);
-    });
-
-    el.btnAgentPause?.addEventListener('click', (ev) => {
-      ev.stopPropagation();
+    onClick(el.btnPin, togglePin);
+    onClick(el.btnSnap, () => void copySnapshotToClipboard());
+    onClick(el.btnFocus, () => void focusTargetApp());
+    onClick(el.btnExpand, toggleExpand);
+    onClick(el.btnTakeover, () => setTakeoverMode(!state.takeover));
+    onClick(el.btnAgentPause, () => {
       if (state.coop.paused) {
-        void resumeAgentExecution({ note: el.pausedNote?.value || '' });
+        void coopCtrl?.resumeAgentExecution({ note: el.pausedNote?.value || '' });
       } else {
-        void pauseAgentExecution('manual');
+        void coopCtrl?.pauseAgentExecution('manual');
       }
     });
 
@@ -2312,136 +1898,38 @@
       el.pausedBar,
       el.handbackBar,
     ]) {
-      overlayEl?.addEventListener('pointerdown', (ev) => ev.stopPropagation());
-      overlayEl?.addEventListener('dblclick', (ev) => ev.stopPropagation());
-      overlayEl?.addEventListener('click', (ev) => ev.stopPropagation());
+      overlayEl?.addEventListener('pointerdown', stopProp);
+      overlayEl?.addEventListener('dblclick', stopProp);
+      overlayEl?.addEventListener('click', stopProp);
     }
-    el.btnGrOnce?.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      void resolveGuardrailDecision('allow_once');
-    });
-    el.btnGrSession?.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      void resolveGuardrailDecision('allow_session');
-    });
-    el.btnGrDeny?.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      void resolveGuardrailDecision('deny');
-    });
-    el.btnGuidedNext?.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      void resolveGuidedStep('next');
-    });
-    el.btnGuidedSkip?.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      void resolveGuidedStep('skip');
-    });
-    el.btnGuidedCancel?.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      void resolveGuidedStep('cancel');
-    });
-    el.btnWdTakeover?.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      void triggerWatchdogTakeover();
-    });
-    el.btnWdPause?.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      void pauseAgentExecution('manual');
-    });
-    el.btnWdDismiss?.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      void dismissWatchdogAlert();
-    });
-    el.btnHandback?.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      void handBackToAgent();
-    });
-    el.btnPausedResume?.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      void resumeAgentExecution({ note: el.pausedNote?.value || '' });
-    });
-    el.btnPausedAbort?.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      void resumeAgentExecution({ abort: true });
-    });
-    el.pausedNote?.addEventListener('focus', () => syncNativeKeyInput({ inputFocused: true }));
-    el.pausedNote?.addEventListener('blur', (ev) =>
-      syncNativeKeyInput(ev && 'relatedTarget' in ev ? { inputFocused: isEditableElement(ev.relatedTarget) } : {}),
-    );
-    el.pausedNote?.addEventListener('keydown', (ev) => {
-      ev.stopPropagation();
-      if (ev.key === 'Enter') {
-        ev.preventDefault();
-        void resumeAgentExecution({ note: el.pausedNote?.value || '' });
-      } else if (ev.key === 'Escape') {
-        ev.preventDefault();
-        el.pausedNote?.blur?.();
-        syncNativeKeyInput();
-      }
-    });
-    el.handbackNote?.addEventListener('focus', () => syncNativeKeyInput({ inputFocused: true }));
-    el.handbackNote?.addEventListener('blur', (ev) =>
-      syncNativeKeyInput(ev && 'relatedTarget' in ev ? { inputFocused: isEditableElement(ev.relatedTarget) } : {}),
-    );
-    document.addEventListener?.('focusin', (ev) => {
-      if (ev?.target && isEditableElement(ev.target)) {
-        syncNativeKeyInput({ inputFocused: true });
-      } else {
-        syncNativeKeyInput();
-      }
-    });
-    document.addEventListener?.('focusout', (ev) => {
-      if (ev && 'relatedTarget' in ev) {
-        syncNativeKeyInput({ inputFocused: isEditableElement(ev.relatedTarget) });
-      } else {
-        syncNativeKeyInput();
-      }
-    });
-    el.handbackNote?.addEventListener('keydown', (ev) => {
-      ev.stopPropagation();
-      if (ev.key === 'Enter') {
-        ev.preventDefault();
-        void handBackToAgent();
-      } else if (ev.key === 'Escape') {
-        ev.preventDefault();
-        el.handbackNote?.blur?.();
-        syncNativeKeyInput();
-      }
-    });
+    onClick(el.btnGrOnce, () => void coopCtrl?.resolveGuardrailDecision('allow_once'));
+    onClick(el.btnGrSession, () => void coopCtrl?.resolveGuardrailDecision('allow_session'));
+    onClick(el.btnGrDeny, () => void coopCtrl?.resolveGuardrailDecision('deny'));
+    onClick(el.btnGuidedNext, () => void coopCtrl?.resolveGuidedStep('next'));
+    onClick(el.btnGuidedSkip, () => void coopCtrl?.resolveGuidedStep('skip'));
+    onClick(el.btnGuidedCancel, () => void coopCtrl?.resolveGuidedStep('cancel'));
+    onClick(el.btnWdTakeover, () => void triggerWatchdogTakeover());
+    onClick(el.btnWdPause, () => void coopCtrl?.pauseAgentExecution('manual'));
+    onClick(el.btnWdDismiss, () => void coopCtrl?.dismissWatchdogAlert());
+    onClick(el.btnHandback, () => void handBackToAgent());
+    onClick(el.btnPausedResume, () => void coopCtrl?.resumeAgentExecution({ note: el.pausedNote?.value || '' }));
+    onClick(el.btnPausedAbort, () => void coopCtrl?.resumeAgentExecution({ abort: true }));
 
-    el.zoomBadge?.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      resetZoom();
-    });
+    nativeBridge.wireFocusListeners();
 
-    el.btnPause?.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      applyPausedState(!state.paused);
-    });
+    bindNoteKeys(el.pausedNote, () => void coopCtrl?.resumeAgentExecution({ note: el.pausedNote?.value || '' }));
+    bindNoteKeys(el.handbackNote, () => void handBackToAgent());
 
-    el.btnRecord?.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      void toggleRecording();
-    });
+    onClick(el.zoomBadge, resetZoom);
+    onClick(el.btnPause, () => applyPausedState(!state.paused));
+    onClick(el.btnRecord, () => void toggleRecording());
 
-    el.recBadge?.addEventListener('pointerdown', (ev) => {
-      ev.stopPropagation();
-    });
-    el.recBadge?.addEventListener('dblclick', (ev) => {
-      ev.stopPropagation();
-    });
-    el.recBadge?.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      void toggleRecording();
-    });
+    el.recBadge?.addEventListener('pointerdown', stopProp);
+    el.recBadge?.addEventListener('dblclick', stopProp);
+    onClick(el.recBadge, () => void toggleRecording());
+    onClick(el.btnClose, closePip);
 
-    el.btnClose?.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      closePip();
-    });
-
-    el.btnStop?.addEventListener('click', async (ev) => {
-      ev.stopPropagation();
+    onClick(el.btnStop, async () => {
       if (!state.stopArmed) {
         state.stopArmed = true;
         el.btnStop.classList.add('armed');
@@ -2450,40 +1938,18 @@
         refreshControlTips();
         scheduleHitRegionsSync();
         clearTimeout(state.stopTimer);
-        state.stopTimer = setTimeout(() => {
-          state.stopArmed = false;
-          el.btnStop.classList.remove('armed');
-          el.shell?.classList.remove('controls-pinned');
-          if (el.stopGlyph) el.stopGlyph.innerHTML = ICONS.stop;
-          refreshControlTips();
-          scheduleHitRegionsSync();
-        }, 3500);
+        state.stopTimer = setTimeout(disarmEmergencyStop, 3500);
         return;
       }
       clearTimeout(state.stopTimer);
-      state.stopArmed = false;
-      el.btnStop.classList.remove('armed');
-      el.shell?.classList.remove('controls-pinned');
-      if (el.stopGlyph) el.stopGlyph.innerHTML = ICONS.stop;
-      refreshControlTips();
-      scheduleHitRegionsSync();
-      try {
-        const res = await apiFetch('/api/revoke', { method: 'POST', body: '{}' });
-        let data = null;
-        try {
-          data = await res.json();
-        } catch {
-          data = null;
-        }
-        if (!res.ok || (data && data.ok === false)) {
-          showMiniToast(t('pip.ui.toast_stop_fail', { err: data?.error || `HTTP ${res.status}` }), { isError: true });
-          return;
-        }
-        state.actionLabel = t('pip.ui.stopped');
-        updateLabel();
-      } catch (err) {
-        showMiniToast(t('pip.ui.toast_stop_fail', { err: err?.message || 'network_error' }), { isError: true });
+      disarmEmergencyStop();
+      const result = await postApi('/api/revoke', {});
+      if (!result.ok) {
+        showMiniToast(t('pip.ui.toast_stop_fail', { err: result.error }), { isError: true });
+        return;
       }
+      state.actionLabel = t('pip.ui.stopped');
+      updateLabel();
     });
 
     if (typeof SHARED?.createTakeoverDragTracker === 'function' && el.viewport) {
@@ -2610,123 +2076,7 @@
       { passive: false },
     );
 
-    let windowDragging = false;
-    let activeDragPointerId = null;
-
-    el.viewport?.addEventListener('pointerdown', (ev) => {
-      if (ev.button !== 0) return;
-      if (state.takeover && state.expanded) return;
-      if (state.expanded && state.zoom > 1.02) {
-        state.panning = true;
-        el.viewport.classList.add('dragging');
-        reportNativeCursor('grabbing');
-        state.panStart = { x: ev.clientX, y: ev.clientY, panX: state.panX, panY: state.panY };
-        try {
-          el.viewport.setPointerCapture(ev.pointerId);
-        } catch {
-          // Ignore capture failures in unsupported webviews.
-        }
-      } else if (NATIVE_HOST) {
-        windowDragging = true;
-        activeDragPointerId = ev.pointerId;
-        el.viewport.classList.add('dragging');
-        reportNativeCursor('grabbing');
-        try {
-          el.viewport.setPointerCapture(ev.pointerId);
-        } catch {
-          // Ignore capture failures.
-        }
-        NATIVE_HOST.postMessage({ action: 'dragStart' });
-      }
-    });
-
-    el.viewport?.addEventListener('pointermove', (ev) => {
-      if (state.panning) {
-        state.panX = state.panStart.panX + (ev.clientX - state.panStart.x);
-        state.panY = state.panStart.panY + (ev.clientY - state.panStart.y);
-        clampPan();
-        scheduleRender();
-        return;
-      }
-      if (windowDragging && NATIVE_HOST) {
-        NATIVE_HOST.postMessage({ action: 'dragMove' });
-      }
-    });
-
-    const endDragOrPan = (ev) => {
-      if (state.panning) {
-        state.panning = false;
-        el.viewport?.classList.remove('dragging');
-        lastReportedCursor = '';
-        reportNativeCursor('grab');
-      }
-      if (windowDragging) {
-        windowDragging = false;
-        el.viewport?.classList.remove('dragging');
-        lastReportedCursor = '';
-        if (NATIVE_HOST) NATIVE_HOST.postMessage({ action: 'dragEnd' });
-      }
-      if (activeDragPointerId !== null && ev?.pointerId === activeDragPointerId) {
-        try {
-          el.viewport?.releasePointerCapture(activeDragPointerId);
-        } catch {
-          // Ignore.
-        }
-        activeDragPointerId = null;
-      }
-    };
-
-    let windowResizing = false;
-    let activeResizePointerId = null;
-
-    el.resizeGrip?.addEventListener('pointerdown', (ev) => {
-      if (ev.button !== 0 || !NATIVE_HOST) return;
-      ev.preventDefault();
-      ev.stopPropagation();
-      windowResizing = true;
-      activeResizePointerId = ev.pointerId;
-      el.resizeGrip.classList.add('resizing');
-      reportNativeCursor('nwse-resize');
-      try {
-        el.resizeGrip.setPointerCapture(ev.pointerId);
-      } catch {
-        // Ignore capture failures.
-      }
-      NATIVE_HOST.postMessage({ action: 'resizeStart' });
-    });
-
-    el.resizeGrip?.addEventListener('pointermove', (ev) => {
-      if (!windowResizing || !NATIVE_HOST) return;
-      ev.stopPropagation();
-      NATIVE_HOST.postMessage({ action: 'resizeMove' });
-    });
-
-    const endResize = (ev) => {
-      if (!windowResizing) return;
-      windowResizing = false;
-      el.resizeGrip?.classList.remove('resizing');
-      lastReportedCursor = '';
-      if (NATIVE_HOST) NATIVE_HOST.postMessage({ action: 'resizeEnd' });
-      if (activeResizePointerId !== null && (!ev || ev.pointerId === activeResizePointerId)) {
-        try {
-          el.resizeGrip?.releasePointerCapture(activeResizePointerId);
-        } catch {
-          // Ignore.
-        }
-        activeResizePointerId = null;
-      }
-    };
-
-    el.resizeGrip?.addEventListener('pointerup', endResize);
-    el.resizeGrip?.addEventListener('pointercancel', endResize);
-    el.resizeGrip?.addEventListener('dblclick', (ev) => ev.stopPropagation());
-
-    el.viewport?.addEventListener('pointerup', endDragOrPan);
-    el.viewport?.addEventListener('pointercancel', endDragOrPan);
-    window.addEventListener('mouseup', () => {
-      if (state.panning || windowDragging) endDragOrPan(null);
-      if (windowResizing) endResize(null);
-    });
+    nativeBridge.wirePointerGestures();
 
     window.addEventListener('keydown', (ev) => {
       const tag = document.activeElement?.tagName;
@@ -2750,36 +2100,6 @@
       }
     });
 
-    const syncHoverCursor = (ev) => {
-      if (windowResizing) {
-        reportNativeCursor('nwse-resize');
-        return;
-      }
-      if (windowDragging || state.panning) {
-        reportNativeCursor('grabbing');
-        return;
-      }
-      const target = ev.target instanceof Element ? ev.target : null;
-      if (target?.closest('#pip-resize-grip')) {
-        setHoveredInteractive(el.resizeGrip);
-        reportNativeCursor('nwse-resize');
-      } else {
-        const clickable =
-          target?.closest(
-            'button, input, .pip-btn, .pip-unlock-btn, .pip-zoom-pill, .pip-top-status, .pip-rec-badge, .pip-toast-action, .pip-gr-btn, .pip-paused-btn, .pip-paused-note, .pip-handback-btn, .pip-handback-note',
-          ) || null;
-        if (clickable) {
-          setHoveredInteractive(clickable);
-          reportNativeCursor('pointer');
-        } else {
-          setHoveredInteractive(null);
-          reportNativeCursor(state.takeover && state.expanded ? 'pointer' : 'grab');
-        }
-      }
-    };
-    el.shell?.addEventListener('pointermove', syncHoverCursor);
-    el.shell?.addEventListener('pointerover', syncHoverCursor);
-
     if (typeof ResizeObserver === 'function' && el.viewport) {
       new ResizeObserver(() => {
         scheduleRender();
@@ -2790,189 +2110,6 @@
       scheduleRender();
       scheduleHitRegionsSync({ delayed: true });
     });
-  }
-
-  window.__agyPipPointerMove = function (x, y) {
-    if (panelHidden || typeof document.elementFromPoint !== 'function') {
-      setHoveredInteractive(null);
-      return;
-    }
-    const hit = document.elementFromPoint(Number(x), Number(y));
-    const interactive =
-      hit && typeof hit.closest === 'function'
-        ? hit.closest(
-            '.pip-btn, .pip-resize-grip, .pip-zoom-pill, .pip-unlock-btn, .pip-top-status, .pip-rec-badge, .pip-toast-action, .pip-gr-btn, .pip-paused-btn, .pip-paused-note, .pip-handback-btn, .pip-handback-note',
-          )
-        : null;
-    setHoveredInteractive(interactive);
-  };
-
-  window.__agyPipKeyEquivalent = function (ev) {
-    if (!ev || typeof ev !== 'object') return false;
-    if (isLocalInputFocused()) return false;
-    if (!state.takeover || !state.expanded) return false;
-    if (typeof SHARED?.mapKeyboardEventToTakeover !== 'function') return false;
-    const mapped = SHARED.mapKeyboardEventToTakeover(ev);
-    if (!mapped) return false;
-    void sendTakeoverInput(mapped);
-    return true;
-  };
-
-  window.__agyPipOpenContextMenu = function () {
-    return openContextMenu();
-  };
-
-  window.__agyPipMenuAction = function (action, payload = {}) {
-    switch (action) {
-      case 'selectWindow':
-        void selectTargetWindow(payload?.pid, payload?.windowId);
-        break;
-      case 'moveToMain':
-        void moveSelectedWindow('main', payload);
-        break;
-      case 'moveToDisplay':
-        void moveSelectedWindow('display', payload);
-        break;
-      case 'toggleGhostMode': {
-        const hasExplicit = typeof payload?.enabled === 'boolean';
-        applyGhostMode(hasExplicit ? payload.enabled : !state.ghostMode, { notifyNative: !hasExplicit });
-        break;
-      }
-      case 'toggleRecording':
-        void toggleRecording();
-        break;
-      case 'openSettings':
-        void openSettingsPage();
-        break;
-      case 'resetLayout':
-        resetZoom();
-        scheduleHitRegionsSync({ delayed: true });
-        break;
-      case 'snapCorner':
-        if (NATIVE_HOST && typeof payload?.corner === 'string') {
-          NATIVE_HOST.postMessage({ action: 'snapToCorner', corner: payload.corner });
-        }
-        break;
-      default:
-        break;
-    }
-  };
-
-  window.__agyPipHover = function (inside) {
-    el.shell?.classList.toggle('is-hovered', Boolean(inside));
-    if (inside) {
-      scheduleHitRegionsSync({ delayed: true });
-    } else {
-      setHoveredInteractive(null);
-      lastReportedCursor = '';
-    }
-  };
-
-  window.__agyPipCursor = function (payload) {
-    applyAgentCursorEvent(payload);
-  };
-
-  window.__agyPipSync = function (opts = {}) {
-    let unhidden = false;
-    if (typeof opts.hidden === 'boolean') {
-      const wasHidden = panelHidden;
-      panelHidden = opts.hidden;
-      if (panelHidden) {
-        clearTimeout(frameTimer);
-        clearTimeout(hitRegionTimer);
-        clearActionPeek();
-        hideAgentCursor();
-        setTakeoverMode(false, { silent: true });
-        if (isLocalInputFocused()) document.activeElement?.blur?.();
-        syncNativeKeyInput({
-          force: lastNativeKeyInputEnabled === true || lastNativeKeyInputIntercept === true,
-          disable: true,
-        });
-        if (frameAbort) frameAbort.abort();
-        closeSse();
-      } else if (wasHidden) {
-        unhidden = true;
-      }
-    }
-    if (typeof opts.virtualCursor === 'boolean') {
-      state.virtualCursorEnabled = opts.virtualCursor;
-      if (!state.virtualCursorEnabled) hideAgentCursor();
-    }
-    if (typeof opts.nativeCursorComposited === 'boolean') {
-      state.nativeCursorComposited = opts.nativeCursorComposited;
-      if (state.nativeStream && state.nativeCursorComposited) hideAgentCursor();
-    }
-    if (typeof opts.expanded === 'boolean') {
-      const changed = opts.expanded !== state.expanded;
-      state.expanded = opts.expanded;
-      if (changed) resetZoom();
-      syncExpandedUi();
-    }
-    if (typeof opts.pinned === 'boolean') {
-      state.pinned = opts.pinned;
-      syncPinnedUi();
-    }
-    if (typeof opts.ghostMode === 'boolean') {
-      applyGhostMode(opts.ghostMode, { notifyNative: false });
-    }
-    if (typeof opts.nativeStream === 'boolean') {
-      if (!opts.nativeStream) state.nativeCursorComposited = false;
-      applyNativeStreamMode(opts.nativeStream, Number(opts.nativeFps) || 0);
-      if (state.nativeStream && state.nativeCursorComposited) hideAgentCursor();
-    }
-    if (typeof opts.paused === 'boolean') {
-      applyPausedState(opts.paused, { notifyNative: false });
-    }
-    if (unhidden) {
-      if (!sseSource && !unloaded) connectSse();
-      void pollState();
-      scheduleHitRegionsSync({ delayed: true });
-      if (!state.nativeStream && !state.paused) {
-        state.lastEtag = '';
-        scheduleNextFrame(15);
-      }
-    }
-  };
-
-  window.__agyPipRefresh = function (opts = {}) {
-    panelHidden = false;
-    if (typeof opts.virtualCursor === 'boolean') {
-      state.virtualCursorEnabled = opts.virtualCursor;
-      if (!state.virtualCursorEnabled) hideAgentCursor();
-    }
-    if (typeof opts.nativeCursorComposited === 'boolean') {
-      state.nativeCursorComposited = opts.nativeCursorComposited;
-      if (state.nativeStream && state.nativeCursorComposited) hideAgentCursor();
-    }
-    if (typeof opts.expanded === 'boolean') {
-      const changed = opts.expanded !== state.expanded;
-      state.expanded = opts.expanded;
-      if (changed) resetZoom();
-      syncExpandedUi();
-    }
-    if (typeof opts.pinned === 'boolean') {
-      state.pinned = opts.pinned;
-      syncPinnedUi();
-    }
-    if (typeof opts.ghostMode === 'boolean') {
-      applyGhostMode(opts.ghostMode, { notifyNative: false });
-    }
-    if (typeof opts.nativeStream === 'boolean') {
-      if (!opts.nativeStream) state.nativeCursorComposited = false;
-      applyNativeStreamMode(opts.nativeStream, Number(opts.nativeFps) || 0);
-      if (state.nativeStream && state.nativeCursorComposited) hideAgentCursor();
-    }
-    if (typeof opts.paused === 'boolean') {
-      applyPausedState(opts.paused, { notifyNative: false });
-    }
-    if (!sseSource && !unloaded) connectSse();
-    syncSettings().then(() => pollState()).then(() => {
-      if (!panelHidden && !state.nativeStream && !state.paused) scheduleNextFrame(15);
-    });
-  };
-
-  function parseSseData(ev) {
-    return COOP_CLIENT ? COOP_CLIENT.parseSseData(ev) : null;
   }
 
   function closeSse() {
@@ -3021,7 +2158,7 @@
     es.addEventListener?.('open', markConnected);
     es.addEventListener?.('connected', (ev) => {
       markConnected();
-      const payload = parseSseData(ev);
+      const payload = COOP_CLIENT.parseSseData(ev);
       if (typeof payload?.pip?.activeConversationId === 'string') {
         state.conversationId = payload.pip.activeConversationId.trim();
       }
@@ -3032,31 +2169,31 @@
 
     es.addEventListener?.('coop', (ev) => {
       if (sseSource !== es) return;
-      const payload = parseSseData(ev);
+      const payload = COOP_CLIENT.parseSseData(ev);
       if (payload) applyCoopState(payload, { notifyReasonToast: true });
     });
 
     es.addEventListener?.('guardrail', (ev) => {
       if (sseSource !== es) return;
-      const payload = parseSseData(ev);
-      if (payload) applyGuardrailEvent(payload);
+      const payload = COOP_CLIENT.parseSseData(ev);
+      if (payload) coopCtrl?.applyGuardrailEvent(payload);
     });
 
     es.addEventListener?.('annotations', (ev) => {
       if (sseSource !== es) return;
-      const payload = parseSseData(ev);
+      const payload = COOP_CLIENT.parseSseData(ev);
       if (payload) state.coop.activeAnnotations = payload;
     });
 
     es.addEventListener?.('recording', (ev) => {
       if (sseSource !== es) return;
-      const payload = parseSseData(ev);
+      const payload = COOP_CLIENT.parseSseData(ev);
       if (payload) applyRecordingState(payload);
     });
 
     es.addEventListener?.('cursor', (ev) => {
       if (sseSource !== es) return;
-      const payload = parseSseData(ev);
+      const payload = COOP_CLIENT.parseSseData(ev);
       if (!payload || typeof payload !== 'object' || !state.virtualCursorEnabled) return;
       const envPid = Number(payload.pid || 0);
       const envWid = Number(payload.windowId || 0);
@@ -3071,7 +2208,7 @@
 
     es.addEventListener?.('pip', (ev) => {
       if (sseSource !== es) return;
-      const payload = parseSseData(ev);
+      const payload = COOP_CLIENT.parseSseData(ev);
       if (!payload || typeof payload !== 'object') return;
       if (typeof payload.activeConversationId === 'string') {
         state.conversationId = payload.activeConversationId.trim();
@@ -3105,7 +2242,7 @@
 
     es.addEventListener?.('state-hint', (ev) => {
       if (sseSource !== es || unloaded) return;
-      const payload = parseSseData(ev);
+      const payload = COOP_CLIENT.parseSseData(ev);
       const reason = typeof payload?.reason === 'string' ? payload.reason : '';
       if (reason === 'settings_updated' || reason === 'settings_reset') {
         void syncSettings();
@@ -3124,22 +2261,16 @@
   function cleanupOnUnload() {
     unloaded = true;
     closeSse();
-    syncNativeKeyInput({
-      force: lastNativeKeyInputEnabled === true || lastNativeKeyInputIntercept === true,
-      disable: true,
-    });
+    disableNativeKeyInput();
+    nativeBridge.clearPendingTimers();
+    clearActionPeek();
+    toastCtrl.hide();
     takeoverDragTracker?.destroy?.();
     takeoverDragTracker = null;
     virtualCursor?.destroy?.();
     clearTimeout(frameTimer);
-    clearTimeout(hitRegionTimer);
-    clearTimeout(toastTimer);
     clearTimeout(state.stopTimer);
-    clearTimeout(takeoverClickTimer);
-    takeoverClickTimer = null;
-    clearTimeout(takeoverWheelTimer);
-    takeoverWheelTimer = null;
-    pendingTakeoverWheel = null;
+    clearTakeoverTimers();
     if (guardrailTickTimer) {
       clearInterval(guardrailTickTimer);
       guardrailTickTimer = null;
@@ -3161,20 +2292,7 @@
     }
   }
 
-  I18N?.applyDom();
-  applyGhostMode(state.ghostMode, { notifyNative: false });
-  syncExpandedUi();
-  syncPinnedUi();
-  syncFocusUi();
-  syncTakeoverUi();
-  syncAgentPauseUi();
-  syncGuardrailUi();
-  syncGuidedStepUi();
-  syncWatchdogUi();
-  syncHandbackUi();
-  syncTopStatusUi();
-  syncRecordingUi();
-  I18N?.onChange(() => {
+  function syncAllUi() {
     syncExpandedUi();
     syncPinnedUi();
     syncFocusUi();
@@ -3186,6 +2304,13 @@
     syncHandbackUi();
     syncTopStatusUi();
     syncRecordingUi();
+  }
+
+  I18N?.applyDom();
+  applyGhostMode(state.ghostMode, { notifyNative: false });
+  syncAllUi();
+  I18N?.onChange(() => {
+    syncAllUi();
     updateLabel();
   });
   wire();

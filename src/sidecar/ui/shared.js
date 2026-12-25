@@ -1081,6 +1081,270 @@
     return out;
   }
 
+  /**
+   * Format milliseconds as `MM:SS` for recording badges and timelines.
+   */
+  function formatDurationMMSS(ms) {
+    const totalSec = Math.max(0, Math.floor(Number(ms || 0) / 1000));
+    const min = Math.floor(totalSec / 60);
+    const sec = totalSec % 60;
+    return `${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
+  }
+
+  async function copyTextToClipboard(text) {
+    if (!text || typeof navigator?.clipboard?.writeText !== 'function') return false;
+    try {
+      await navigator.clipboard.writeText(String(text));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  const pendingBlobRevokes = new Map();
+
+  function clearPendingBlobDownloads() {
+    for (const [timerId, url] of pendingBlobRevokes) {
+      clearTimeout(timerId);
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // Ignore teardown revoke errors.
+      }
+    }
+    pendingBlobRevokes.clear();
+  }
+
+  if (typeof globalScope.addEventListener === 'function') {
+    globalScope.addEventListener('beforeunload', clearPendingBlobDownloads);
+  }
+
+  function triggerBlobDownload(blob, filename) {
+    if (!blob || typeof document === 'undefined' || typeof URL?.createObjectURL !== 'function') return false;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    const timerId = setTimeout(() => {
+      pendingBlobRevokes.delete(timerId);
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // Ignore revoke errors.
+      }
+    }, 1000);
+    pendingBlobRevokes.set(timerId, url);
+    return true;
+  }
+
+  /**
+   * Shared toast notification controller (supports error styling & optional single action button).
+   */
+  function createToastController({
+    getEl = null,
+    el = null,
+    defaultMs = 2400,
+    errorMs = 3200,
+    actionMs = 6500,
+    errorClass = 'error',
+    actionClass = 'has-action',
+    msgClass = 'toast-msg',
+    btnClass = 'toast-action-btn',
+    onShow = null,
+    onHide = null,
+  } = {}) {
+    let timer = null;
+    const resolveEl = () => (typeof getEl === 'function' ? getEl() : el);
+
+    function hide() {
+      clearTimeout(timer);
+      timer = null;
+      const node = resolveEl();
+      if (!node) return;
+      node.classList.add('hidden');
+      node.classList.remove(errorClass, actionClass);
+      if (typeof onHide === 'function') onHide(node);
+    }
+
+    function show(msg, { isError = false, error = false, actionLabel = '', onAction = null, durationMs = null } = {}) {
+      const node = resolveEl();
+      if (!node) return;
+      const errFlag = Boolean(isError || error);
+      node.classList.toggle(errorClass, errFlag);
+      if (actionLabel && typeof onAction === 'function') {
+        node.classList.add(actionClass);
+        node.innerHTML = '';
+        const span = document.createElement('span');
+        span.className = msgClass;
+        span.textContent = msg;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = btnClass;
+        btn.textContent = actionLabel;
+        btn.addEventListener('click', async (ev) => {
+          ev.stopPropagation();
+          if (btn.disabled) return;
+          btn.disabled = true;
+          try {
+            await onAction(btn);
+          } finally {
+            btn.disabled = false;
+          }
+        });
+        node.appendChild(span);
+        node.appendChild(btn);
+      } else {
+        node.classList.remove(actionClass);
+        node.textContent = msg;
+      }
+      node.classList.remove('hidden');
+      clearTimeout(timer);
+      const timeoutMs =
+        Number.isFinite(Number(durationMs)) && Number(durationMs) > 0
+          ? Number(durationMs)
+          : actionLabel && typeof onAction === 'function'
+            ? actionMs
+            : errFlag
+              ? errorMs
+              : defaultMs;
+      timer = setTimeout(() => {
+        timer = null;
+        node.classList.add('hidden');
+        node.classList.remove(errorClass, actionClass);
+        if (typeof onHide === 'function') onHide(node);
+      }, timeoutMs);
+      if (typeof onShow === 'function') onShow(node, { isError: errFlag, hasAction: Boolean(actionLabel && onAction) });
+    }
+
+    return { show, hide };
+  }
+
+  /**
+   * Copy a target window snapshot to clipboard (macOS native Sidecar PNG bridge -> `/api/frame` PNG -> canvas fallback).
+   * Returns `'ok' | 'fail'`.
+   */
+  async function copyWindowSnapshot({
+    apiFetch,
+    platform = '',
+    isViewer = false,
+    paused = false,
+    selected = null,
+    dim = 1600,
+    hasFrame = false,
+    exportFallbackPngBlob = null,
+  } = {}) {
+    if (!isViewer && platform === 'darwin' && !paused && selected) {
+      try {
+        const res = await apiFetch('/api/snapshot/copy', {
+          method: 'POST',
+          body: JSON.stringify({
+            pid: selected.pid,
+            windowId: selected.windowId,
+            dim,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data?.ok) return 'ok';
+      } catch {
+        // Fall back to browser ClipboardItem API below.
+      }
+    }
+
+    let pngBlob = null;
+    if (paused && hasFrame && typeof exportFallbackPngBlob === 'function') {
+      pngBlob = await exportFallbackPngBlob();
+    } else if (selected) {
+      try {
+        const res = await apiFetch(
+          `/api/frame?pid=${selected.pid}&window_id=${selected.windowId}&dim=${dim}&format=png&nocache=1`,
+        );
+        if (res.ok) pngBlob = await res.blob();
+      } catch {
+        // Fall back to current viewport/canvas frame if available.
+      }
+    }
+    if (!pngBlob && typeof exportFallbackPngBlob === 'function') {
+      pngBlob = await exportFallbackPngBlob();
+    }
+    const ok = await copyPngBlobToBrowserClipboard(pngBlob);
+    return ok ? 'ok' : 'fail';
+  }
+
+  /**
+   * Reveal a saved recording file in macOS Finder / OS file manager via Sidecar.
+   */
+  async function revealRecordingFile(apiFetch, outputPath) {
+    const cleanPath = String(outputPath || '').trim();
+    if (!cleanPath) return { ok: false, error: 'empty_path' };
+    const res = await apiFetch('/api/recording/reveal', {
+      method: 'POST',
+      body: JSON.stringify({ path: cleanPath }),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data || data.ok === false) {
+      return { ok: false, error: data?.error || `HTTP ${res.status}` };
+    }
+    return { ok: true, data };
+  }
+
+  /**
+   * Start or stop screen recording via Sidecar `/api/recording/start|stop`.
+   */
+  async function requestRecordingToggle(apiFetch, { starting = true, payload = {} } = {}) {
+    const endpoint = starting ? '/api/recording/start' : '/api/recording/stop';
+    const res = await apiFetch(endpoint, {
+      method: 'POST',
+      body: JSON.stringify(starting ? payload || {} : {}),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data || data.ok === false) {
+      return { ok: false, error: data?.error || `HTTP ${res.status}`, data };
+    }
+    return {
+      ok: true,
+      recording: data.recording || (starting ? { active: true, startedAt: Date.now() } : { active: false }),
+      data,
+    };
+  }
+
+  function normalizeTriState(val) {
+    if (val === true || val === 'on' || val === 'true') return 'on';
+    if (val === false || val === 'off' || val === 'false') return 'off';
+    return 'default';
+  }
+
+  function normalizeOnOff(val, fallback = 'on') {
+    if (val === true || val === 'on' || val === 'true') return 'on';
+    if (val === false || val === 'off' || val === 'false') return 'off';
+    return fallback;
+  }
+
+  function extractSessionDisplayIds(sessionObj) {
+    const rawList = Array.isArray(sessionObj?.displayIds)
+      ? sessionObj.displayIds
+      : Array.isArray(sessionObj?.display_ids)
+        ? sessionObj.display_ids
+        : Array.isArray(sessionObj?.displays)
+          ? sessionObj.displays.map((d) => (d && typeof d === 'object' ? (d.displayId ?? d.display_id ?? d.id) : d))
+          : sessionObj?.displayId != null
+            ? [sessionObj.displayId]
+            : sessionObj?.display_id != null
+              ? [sessionObj.display_id]
+              : [];
+    const seen = new Set();
+    const out = [];
+    for (const item of rawList) {
+      const id = Number(item);
+      if (!Number.isInteger(id) || id <= 0 || seen.has(id)) continue;
+      seen.add(id);
+      out.push(id);
+    }
+    return out;
+  }
+
   globalScope.AgyCuShared = {
     ICONS,
     readAndScrubToken,
@@ -1096,5 +1360,15 @@
     createTakeoverDragTracker,
     parseProtectedAppsInput,
     createVirtualCursorOverlay,
+    formatDurationMMSS,
+    copyTextToClipboard,
+    triggerBlobDownload,
+    createToastController,
+    copyWindowSnapshot,
+    revealRecordingFile,
+    requestRecordingToggle,
+    normalizeTriState,
+    normalizeOnOff,
+    extractSessionDisplayIds,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

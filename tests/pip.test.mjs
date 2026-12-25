@@ -25,6 +25,7 @@ import { PLUGIN_VERSION } from '../src/shared/constants.mjs';
 import { DEFAULT_SETTINGS, createSettingsStore } from '../src/shared/settings.mjs';
 import { createLivePaneServer } from '../src/sidecar/server.mjs';
 import { readAllSwiftSource } from './helpers/swift-fixture.mjs';
+import { runPageScripts } from './helpers/ui-loader.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -1448,14 +1449,14 @@ test('macos-pip.swift guards resize mutations behind throttle gate and resets pa
 
   // 1d. webView(_:didFinish:) must sync hidden and paused state
   const didFinishStart = swiftSrc.indexOf('func webView(_ webView: WKWebView, didFinish');
-  const notifyJsStart = swiftSrc.indexOf('private func notifyJs(', didFinishStart);
+  const notifyJsStart = swiftSrc.indexOf('func notifyJs(', didFinishStart);
   assert.ok(didFinishStart > 0 && notifyJsStart > didFinishStart);
   const didFinishBlock = swiftSrc.slice(didFinishStart, notifyJsStart);
   assert.ok(didFinishBlock.includes('hidden:') && didFinishBlock.includes('paused:'));
 
   // 2. hidePanel must reset native pause and pass paused: false in BOTH invisible & animated branches
-  const hideStart = swiftSrc.indexOf('private func hidePanel(userInitiated: Bool)');
-  const hideEnd = swiftSrc.indexOf('func userContentController(', hideStart);
+  const hideStart = swiftSrc.indexOf('func hidePanel(userInitiated: Bool)');
+  const hideEnd = swiftSrc.indexOf('private func startStdinReader()', hideStart);
   assert.ok(hideStart > 0 && hideEnd > hideStart);
   const hideBlock = swiftSrc.slice(hideStart, hideEnd);
   assert.ok(hideBlock.includes('setNativePaused(false)'), 'hidePanel must call setNativePaused(false)');
@@ -1528,7 +1529,7 @@ test('macos-pip.swift guards resize mutations behind throttle gate and resets pa
     'macos-pip.swift must allow narrow portrait PiP widths down to 96px without inflating to 180px black bars',
   );
   assert.ok(
-    swiftSrc.includes('private func containSize(aspect:') &&
+    swiftSrc.includes('func containSize(aspect:') &&
       swiftSrc.includes('targetAspect') &&
       swiftSrc.includes('onSourceSizeChange'),
     'macos-pip.swift must lock aspect ratio via containSize in compact, expanded, live-resize, and corner-drag modes',
@@ -1552,7 +1553,7 @@ test('macos-pip.swift guards resize mutations behind throttle gate and resets pa
     'macos-pip.swift must disable single-window & display shadows on SCStreamConfiguration and gate display compositing on macOS 14+ & win.isOnScreen',
   );
   // 8. Narrow-window cursor priority, programmaticMoveDepth counter, setExpanded anchor preservation, and magnetic corner snap
-  const resolveStart = swiftSrc.indexOf('private func resolveCursorKind(');
+  const resolveStart = swiftSrc.indexOf('func resolveCursorKind(');
   const resolveEnd = swiftSrc.indexOf('private func commitCursor(', resolveStart);
   assert.ok(resolveStart > 0 && resolveEnd > resolveStart);
   const resolveBlock = swiftSrc.slice(resolveStart, resolveEnd);
@@ -1564,13 +1565,13 @@ test('macos-pip.swift guards resize mutations behind throttle gate and resets pa
     'resolveCursorKind must prioritize pointerHitRects over resizeHitRects and fallback isPointInResizeGrip so narrow #pip-close never gets nwse-resize',
   );
   assert.ok(
-    swiftSrc.includes('private var programmaticMoveDepth: Int = 0') &&
-      swiftSrc.includes('private func animatePanelFrame(') &&
-      swiftSrc.includes('private func withProgrammaticMove('),
+    swiftSrc.includes('var programmaticMoveDepth: Int = 0') &&
+      swiftSrc.includes('func animatePanelFrame(') &&
+      swiftSrc.includes('func withProgrammaticMove('),
     'macos-pip.swift must guard overlapping animations with programmaticMoveDepth counter',
   );
-  const setExpStart = swiftSrc.indexOf('private func setExpanded(');
-  const setExpEnd = swiftSrc.indexOf('private func hidePanel(', setExpStart);
+  const setExpStart = swiftSrc.indexOf('func setExpanded(');
+  const setExpEnd = swiftSrc.indexOf('func hidePanel(', setExpStart);
   assert.ok(setExpStart > 0 && setExpEnd > setExpStart);
   const setExpBlock = swiftSrc.slice(setExpStart, setExpEnd);
   assert.ok(
@@ -1592,10 +1593,10 @@ test('macos-pip.swift guards resize mutations behind throttle gate and resets pa
   );
   // 9. Codex-style content-area rubber-band drag & spring bounce-back (skipped only when cross-app pinned)
   assert.ok(
-    swiftSrc.includes('private func activeContentBounceBounds(for size: NSSize) -> NSRect?') &&
+    swiftSrc.includes('func activeContentBounceBounds(for size: NSSize) -> NSRect?') &&
       swiftSrc.includes('guard !pinnedOverride, let anchor = lastAnchorRect else { return nil }') &&
-      swiftSrc.includes('private func applyContentRubberBand(') &&
-      swiftSrc.includes('private func clampPanelFrame(') &&
+      swiftSrc.includes('func applyContentRubberBand(') &&
+      swiftSrc.includes('func clampPanelFrame(') &&
       swiftSrc.includes('CAMediaTimingFunction(controlPoints: 0.22, 1.24, 0.36, 1.0)') &&
       dragEndBlock.includes('restrictToAnchor: true') &&
       dragEndBlock.includes('emit(["event": "bounced"])'),
@@ -1827,9 +1828,7 @@ function createPipJsSandbox({
   sandbox.globalThis = sandbox;
 
   const ctx = vm.createContext(sandbox);
-  for (const rel of ['src/sidecar/ui/shared.js', 'src/sidecar/ui/coop-client.js', 'src/sidecar/ui/i18n.js', 'src/sidecar/ui/pip.js']) {
-    vm.runInContext(readFileSync(join(REPO_ROOT, rel), 'utf8'), ctx, { filename: rel });
-  }
+  runPageScripts('pip.html', ctx);
   return { sandbox, elements, timers, intervals };
 }
 
@@ -3228,28 +3227,28 @@ test('macos-pip.swift enforces native NSMenu safety, right-click forwarding, Gho
 
   // 2. Strong NSMenuDelegate / target-action ownership & safe deferred release
   assert.ok(swiftSrc.includes('final class PipMenuBridge: NSObject, NSMenuDelegate'));
-  assert.ok(swiftSrc.includes('private var activeMenu: NSMenu? = nil'));
-  assert.ok(swiftSrc.includes('private var activeMenuBridge: PipMenuBridge? = nil'));
+  assert.match(swiftSrc, /(?:private\s+)?var activeMenu: NSMenu\? = nil/);
+  assert.match(swiftSrc, /(?:private\s+)?var activeMenuBridge: PipMenuBridge\? = nil/);
   assert.ok(swiftSrc.includes('menu.autoenablesItems = false'));
 
   // 3. isMenuOpen pauses hoverExitWatchdog and keeps alphaValue = 1.0, restoring cleanly after popUp/menuDidClose
-  assert.ok(swiftSrc.includes('private var isMenuOpen: Bool = false'));
+  assert.match(swiftSrc, /(?:private\s+)?var isMenuOpen: Bool = false/);
   assert.ok(swiftSrc.includes('if self.isUserDragging || self.isUserResizing || self.isMenuOpen { return }'));
   assert.ok(swiftSrc.includes('func menuDidClose(_ menu: NSMenu)'));
   assert.ok(swiftSrc.includes('endMenuSession()'));
 
   // 4. Ghost Mode defaults OFF, uses 0.55 resting alpha, persists via UserDefaults, restores 1.0 on hover/drag/resize/menu
   assert.ok(swiftSrc.includes('private static let ghostRestAlpha: CGFloat = 0.55'));
-  assert.ok(swiftSrc.includes('private var ghostMode: Bool = false'));
+  assert.match(swiftSrc, /(?:private\s+)?var ghostMode: Bool = false/);
   assert.ok(swiftSrc.includes('if pointerInsidePanel || isUserDragging || isUserResizing || isMenuOpen'));
   assert.ok(swiftSrc.includes('UserDefaults.standard.set(ghostMode, forKey: Self.ghostModeDefaultsKey)'));
 
   // 5. JSON-safe Swift -> JS bridge via JSONSerialization
-  assert.ok(swiftSrc.includes('private func encodeJsonLiteral(_ obj: Any) -> String?'));
+  assert.match(swiftSrc, /(?:private\s+)?func encodeJsonLiteral\(_ obj: Any\) -> String\?/);
   assert.ok(swiftSrc.includes('window.__agyPipMenuAction && window.__agyPipMenuAction('));
 
   // 6. snapToCorner & resetLayout use animatePanelFrame (programmaticMoveDepth) and resetLayout restores lastConfiguredCorner (default top-left, never hardcoded bottom-right)
-  const resetStart = swiftSrc.indexOf('private func resetLayout()');
+  const resetStart = swiftSrc.indexOf('func resetLayout()');
   const resetEnd = swiftSrc.indexOf('private func activeScreenFrame()', resetStart);
   assert.ok(resetStart > 0 && resetEnd > resetStart);
   const resetBlock = swiftSrc.slice(resetStart, resetEnd);
@@ -3306,8 +3305,9 @@ test('macos-pip.swift implements thread-safe 60fps AVAssetWriter recording, resi
   assert.ok(swiftSrc.includes('func applicationWillTerminate(_ notification: Notification)'));
   assert.ok(swiftSrc.includes('stopRecordingSyncIfActive()'));
   assert.ok(swiftSrc.includes('videoRecorder?.stop(emitIfIdle: false)'));
-  const hideStart = swiftSrc.indexOf('private func hidePanel(userInitiated: Bool)');
-  const hideEnd = swiftSrc.indexOf('func userContentController(', hideStart);
+  const hideStart = swiftSrc.indexOf('func hidePanel(userInitiated: Bool)');
+  const hideEnd = swiftSrc.indexOf('private func startStdinReader()', hideStart);
+  assert.ok(hideStart > 0 && hideEnd > hideStart);
   assert.ok(swiftSrc.slice(hideStart, hideEnd).includes('stopRecordingCommand(emitIfIdle: false)'));
 
   // 5. NDJSON commands & recordingState event contract
@@ -3629,8 +3629,9 @@ test('macos-pip.swift P1-1 hardens recording lifecycle: queueDepth>=6, focus-los
     'syncHostActivationVisibility must keep SCStream alive on focus loss when recording is active',
   );
 
-  const syncStreamStart = swiftSrc.indexOf('private func syncNativeStream(');
-  const syncStreamEnd = swiftSrc.indexOf('private func stopNativeStream(', syncStreamStart);
+  const syncStreamStart = swiftSrc.indexOf('func syncNativeStream(');
+  const syncStreamEnd = swiftSrc.indexOf('func stopNativeStream(', syncStreamStart);
+  assert.ok(syncStreamStart > 0 && syncStreamEnd > syncStreamStart);
   const syncStreamBlock = swiftSrc.slice(syncStreamStart, syncStreamEnd);
   assert.ok(
     syncStreamBlock.includes('let keepAliveForRecording = forceForRecording || isRecorderActive()') &&
@@ -3638,8 +3639,9 @@ test('macos-pip.swift P1-1 hardens recording lifecycle: queueDepth>=6, focus-los
     'syncNativeStream must keep SCStream alive while recording even when panel is temporarily hidden',
   );
 
-  const hideStart = swiftSrc.indexOf('private func hidePanel(userInitiated: Bool)');
-  const hideEnd = swiftSrc.indexOf('func userContentController(', hideStart);
+  const hideStart = swiftSrc.indexOf('func hidePanel(userInitiated: Bool)');
+  const hideEnd = swiftSrc.indexOf('private func startStdinReader()', hideStart);
+  assert.ok(hideStart > 0 && hideEnd > hideStart);
   const hideBlock = swiftSrc.slice(hideStart, hideEnd);
   assert.ok(
     hideBlock.includes('let keepRecordingAlive = !userInitiated && isRecorderActive()') &&
@@ -3694,8 +3696,9 @@ test('macos-pip.swift P1-1 hardens recording lifecycle: queueDepth>=6, focus-los
   );
 
   // 5. Fail-closed startRecordingCommand + animated targetFrame preservation + stream-error recorder abort
-  const startRecStart = swiftSrc.indexOf('private func startRecordingCommand(');
-  const stopRecStart = swiftSrc.indexOf('private func stopRecordingCommand(', startRecStart);
+  const startRecStart = swiftSrc.indexOf('func startRecordingCommand(');
+  const stopRecStart = swiftSrc.indexOf('func stopRecordingCommand(', startRecStart);
+  assert.ok(startRecStart > 0 && stopRecStart > startRecStart);
   const startRecBlock = swiftSrc.slice(startRecStart, stopRecStart);
   assert.ok(
     startRecBlock.includes('let targetWid = requestedWindowId > 0 ? requestedWindowId : currentWindowId') &&

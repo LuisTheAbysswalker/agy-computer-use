@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { runPageScripts } from './helpers/ui-loader.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -490,11 +491,7 @@ function createAuxHarness({
   sandbox.globalThis = sandbox;
 
   vm.createContext(sandbox);
-  vm.runInContext(readUi('shared.js'), sandbox);
-  vm.runInContext(readUi('coop-client.js'), sandbox);
-  vm.runInContext(readUi('i18n.js'), sandbox);
-  vm.runInContext(readUi('viewport.js'), sandbox);
-  vm.runInContext(readUi('app.js'), sandbox);
+  runPageScripts(mode === 'viewer' ? 'viewer.html' : 'index.html', sandbox);
   return { sandbox, doc, timers, esInstances, parentObj };
 }
 
@@ -565,10 +562,7 @@ function createPipHarness({ fetchHandler } = {}) {
   sandbox.globalThis = sandbox;
 
   vm.createContext(sandbox);
-  vm.runInContext(readUi('shared.js'), sandbox);
-  vm.runInContext(readUi('coop-client.js'), sandbox);
-  vm.runInContext(readUi('i18n.js'), sandbox);
-  vm.runInContext(readUi('pip.js'), sandbox);
+  runPageScripts('pip.html', sandbox);
   return { sandbox, doc, timers, esInstances };
 }
 
@@ -664,10 +658,7 @@ function createSettingsHarness({ fetchHandler } = {}) {
   sandbox.globalThis = sandbox;
 
   vm.createContext(sandbox);
-  vm.runInContext(readUi('shared.js'), sandbox);
-  vm.runInContext(readUi('coop-client.js'), sandbox);
-  vm.runInContext(readUi('i18n.js'), sandbox);
-  vm.runInContext(readUi('settings.js'), sandbox);
+  runPageScripts('settings.html', sandbox);
   return { sandbox, doc, parentObj };
 }
 

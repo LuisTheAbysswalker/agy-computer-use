@@ -3,6 +3,7 @@
 // auth/permission/captcha dialogs and Agent activity stalls while a run is active.
 
 import { randomBytes } from 'node:crypto';
+import { cleanText as baseCleanText } from '../shared/parse-utils.mjs';
 import { DEFAULT_SETTINGS } from '../shared/settings.mjs';
 
 export const SYSTEM_AUTH_DIALOG_APPS = Object.freeze([
@@ -17,12 +18,7 @@ const SYSTEM_AUTH_APPS_LOWER = Object.freeze(SYSTEM_AUTH_DIALOG_APPS.map((name) 
 export const BLOCKING_DIALOG_TITLE_RE =
   /(sign[\s-]?in|log[\s-]?in|two[\s-]?factor|2fa|captcha|verify\s+you\s+are\s+human|human\s+verification|verification\s+code|authentication|authenticate|passkey|touch\s*id|keychain|permission|allow\s+access|authorize|authorization|enter\s+(?:your\s+)?password|wants\s+to\s+(?:use|access|control)|登录|登陆|验证码|人机验证|双重认证|二次验证|身份验证|授权|权限|允许访问|钥匙串|输入密码)/i;
 
-const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/g;
-
-function cleanText(raw, maxLen = 140) {
-  if (typeof raw !== 'string') return '';
-  return raw.replace(CONTROL_CHAR_RE, ' ').trim().slice(0, maxLen);
-}
+const cleanText = (raw, maxLen = 140) => baseCleanText(raw, maxLen);
 
 export function buildWindowKey(win) {
   if (!win || typeof win !== 'object') return '';
