@@ -142,7 +142,8 @@ test('MCP proxy hot-reloads tool profile changes from shared settingsStore witho
                   tools: [
                     { name: 'list_windows' },
                     { name: 'click' },
-                    { name: 'start_recording' },
+                    { name: 'invoke_menu' },
+                    { name: 'browser_cdp' },
                   ],
                 },
               })}\n`,
@@ -182,17 +183,26 @@ test('MCP proxy hot-reloads tool profile changes from shared settingsStore witho
   try {
     await send('initialize', { protocolVersion: '2024-11-05' });
     const list1 = await send('tools/list');
-    assert.deepEqual(list1.result.tools.map((t) => t.name), ['list_windows', 'click', 'annotate_screen', 'wait_for_user_step']);
+    assert.deepEqual(
+      list1.result.tools.map((t) => t.name),
+      ['list_windows', 'click', 'invoke_menu', 'annotate_screen', 'wait_for_user_step'],
+    );
 
-    // Mutate settings on disk to enable `start_recording` via extraTools
-    settingsStore.update({ extraTools: ['start_recording'] });
+    // Mutate settings on disk to enable `browser_cdp` via extraTools
+    settingsStore.update({ extraTools: ['browser_cdp'] });
     const list2 = await send('tools/list');
-    assert.deepEqual(list2.result.tools.map((t) => t.name), ['list_windows', 'click', 'start_recording', 'annotate_screen', 'wait_for_user_step']);
+    assert.deepEqual(
+      list2.result.tools.map((t) => t.name),
+      ['list_windows', 'click', 'invoke_menu', 'browser_cdp', 'annotate_screen', 'wait_for_user_step'],
+    );
 
-    // Switch to minimal profile -> strips click
+    // Switch to minimal profile -> strips invoke_menu and browser_cdp
     settingsStore.update({ toolProfile: 'minimal', extraTools: [] });
     const list3 = await send('tools/list');
-    assert.deepEqual(list3.result.tools.map((t) => t.name), ['list_windows', 'annotate_screen', 'wait_for_user_step']);
+    assert.deepEqual(
+      list3.result.tools.map((t) => t.name),
+      ['list_windows', 'click', 'annotate_screen', 'wait_for_user_step'],
+    );
   } finally {
     proxy.close();
     rmSync(dir, { recursive: true, force: true });
@@ -539,11 +549,17 @@ test('settings language sanitization and clean UI without trycua/cua noise', asy
       const toolDocsSrc = await toolDocsRes.text();
       const fakeWin = {};
       new Function('window', toolDocsSrc)(fakeWin);
-      assert.equal(Object.keys(fakeWin.AgyCuToolDocsZh.tools).length, 69);
+      assert.equal(Object.keys(fakeWin.AgyCuToolDocsZh.tools).length, 44);
       assert.ok(fakeWin.AgyCuToolDocsZh.tools.annotate_screen);
       assert.ok(fakeWin.AgyCuToolDocsZh.tools.wait_for_user_step);
+      assert.ok(fakeWin.AgyCuToolDocsZh.tools.run_macro);
       assert.ok(fakeWin.AgyCuToolDocsZh.tools.apps);
       assert.ok(fakeWin.AgyCuToolDocsZh.tools.computer);
+      assert.ok(fakeWin.AgyCuToolDocsZh.tools.browser);
+      assert.ok(fakeWin.AgyCuToolDocsZh.tools.hover);
+      assert.ok(fakeWin.AgyCuToolDocsZh.tools.browser_prepare);
+      assert.ok(fakeWin.AgyCuToolDocsZh.tools.get_browser_state);
+      assert.ok(fakeWin.AgyCuToolDocsZh.tools.browser_cdp);
       assert.ok(fakeWin.AgyCuToolDocsZh.tools.get_window_state.description.length > 40);
       assert.ok(fakeWin.AgyCuToolDocsZh.params.element_token.length > 10);
 

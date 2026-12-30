@@ -493,7 +493,7 @@ test('3a. MCP proxy advertises capabilities.tools.listChanged, emits notificatio
               jsonrpc: '2.0',
               id: msg.id,
               result: {
-                tools: [{ name: 'list_windows' }, { name: 'browser_click' }, { name: 'move_cursor' }],
+                tools: [{ name: 'list_windows' }, { name: 'browser_cdp' }, { name: 'move_cursor' }],
               },
             })}\n`,
           );
@@ -528,7 +528,7 @@ test('3a. MCP proxy advertises capabilities.tools.listChanged, emits notificatio
     const listAfter = await client.send('tools/list');
     assert.deepEqual(
       listAfter.result.tools.map((t) => t.name),
-      ['list_windows', 'browser_click', 'annotate_screen', 'wait_for_user_step'],
+      ['list_windows', 'browser_cdp', 'annotate_screen', 'wait_for_user_step'],
     );
 
     // Mutate customDriverPath in settings.json -> must cleanly kill old upstream and respawn on new path!
@@ -544,43 +544,52 @@ test('3a. MCP proxy advertises capabilities.tools.listChanged, emits notificatio
   }
 });
 
-test('3b. All 12 desktop+browser tools track via browserTargetMap (cap 64) & sessionTargets, and browser_click/browser_pointer never leak viewport coords into native window cursor', async () => {
+test('3b. Canonical 0.88.2 desktop+browser tools track via browserTargetMap (cap 64) & sessionTargets, redact secrets, and never leak viewport coords into native window cursor', async () => {
   const browserTools = [
-    'page',
-    'get_browser_state',
     'browser_prepare',
-    'browser_navigate',
-    'browser_motion_policy',
-    'browser_click',
-    'browser_type',
-    'browser_select',
-    'browser_dialog',
-    'browser_set_input_files',
-    'browser_download',
-    'browser_pointer',
+    'get_browser_state',
+    'browser_cdp',
   ];
   for (const tool of browserTools) {
     assert.equal(GUI_ACTIVITY_TOOLS.has(tool), true, `${tool} must be in GUI_ACTIVITY_TOOLS`);
     assert.equal(DESKTOP_BROWSER_TOOLS.includes(tool), true, `${tool} must be in DESKTOP_BROWSER_TOOLS`);
   }
+  assert.equal(GUI_ACTIVITY_TOOLS.has('browser'), true, 'packed browser must be in GUI_ACTIVITY_TOOLS');
 
-  // Viewport coords on browser_click & browser_pointer MUST return null / [] from cursor hint extractors!
+  // Legacy viewport-coord guards remain fail-closed: browser_click & browser_pointer NEVER emit window cursor hints
   assert.equal(BROWSER_VIEWPORT_CURSOR_TOOLS.has('browser_click'), true);
   assert.equal(BROWSER_VIEWPORT_CURSOR_TOOLS.has('browser_pointer'), true);
-  assert.equal(CURSOR_ACTION_TOOLS.has('browser_click'), true);
-  assert.equal(CURSOR_ACTION_TOOLS.has('browser_pointer'), true);
+  assert.equal(CURSOR_ACTION_TOOLS.has('browser'), true);
+  assert.equal(CURSOR_ACTION_TOOLS.has('browser_click'), false);
+  assert.equal(CURSOR_ACTION_TOOLS.has('browser_pointer'), false);
   assert.equal(extractCursorHintFromToolArgs('browser_click', { x: 120, y: 240 }), null);
   assert.equal(extractCursorHintFromToolArgs('browser_pointer', { action: 'drag', x: 10, y: 20, to_x: 90, to_y: 100 }), null);
   assert.deepEqual(extractCursorStepsFromToolArgs('browser_click', { x: 120, y: 240 }), []);
   assert.deepEqual(extractCursorStepsFromToolArgs('browser_pointer', { action: 'hover', x: 10, y: 20 }), []);
 
-  // browser_type redacts typed text
-  const typeAct = extractActivityFromToolCall('browser_type', { target_id: 'tgt_1', text: 'SUPER_SECRET_WEB_PASS' });
-  assert.equal(typeAct.stepSpec.args.text, INPUT_TEXT_PLACEHOLDER);
-  assert.equal(JSON.stringify(typeAct).includes('SUPER_SECRET_WEB_PASS'), false);
+  // Packed browser redacts typed text & raw JS eval bodies; browser_cdp retains only method/tab_id/target_id (never raw params)
+  const packedBrowserAct = extractActivityFromToolCall('browser', {
+    profile: 'isolated',
+    steps: [
+      { type: { selector: '#pw', text: 'SUPER_SECRET_WEB_PASS' } },
+      { eval: 'document.cookie' },
+    ],
+  });
+  assert.equal(packedBrowserAct.stepSpec.args.steps[0].type.text, INPUT_TEXT_PLACEHOLDER);
+  assert.equal(JSON.stringify(packedBrowserAct).includes('SUPER_SECRET_WEB_PASS'), false);
+  assert.equal(JSON.stringify(packedBrowserAct).includes('document.cookie'), false);
 
-  // End-to-end proxy test: get_browser_state binds target_id -> subsequent browser_click attributes pid/windowId/convId
-  // and ONLY emits screen-space cursor from get_agent_cursor_state (never viewport x/y)
+  const cdpAct = extractActivityFromToolCall('browser_cdp', {
+    target_id: 'tgt_1',
+    tab_id: 'tab_1',
+    method: 'Input.insertText',
+    params: { text: 'SECRET_CDP_PAYLOAD' },
+  });
+  assert.equal(cdpAct.stepSpec.args.method, 'Input.insertText');
+  assert.equal(JSON.stringify(cdpAct).includes('SECRET_CDP_PAYLOAD'), false);
+
+  // End-to-end proxy test: get_browser_state binds target_id -> subsequent browser_cdp attributes pid/windowId/convId
+  // and never leaks viewport coords into start cursor hint; browserTargetMap enforces cap=64 eviction
   const activities = [];
   const client = createRpcClient({
     profile: 'desktop+browser',
@@ -593,7 +602,7 @@ test('3b. All 12 desktop+browser tools track via browserTargetMap (cap 64) & ses
             `${JSON.stringify({
               jsonrpc: '2.0',
               id: msg.id,
-              result: { capabilities: { tools: {} }, serverInfo: { name: 'cua-driver', version: '0.73.0' } },
+              result: { capabilities: { tools: {} }, serverInfo: { name: 'cua-driver', version: '0.88.2' } },
             })}\n`,
           );
         } else if (msg.method === 'tools/call') {
@@ -628,14 +637,6 @@ test('3b. All 12 desktop+browser tools track via browserTargetMap (cap 64) & ses
                 },
               })}\n`,
             );
-          } else if (name === 'get_agent_cursor_state') {
-            proc.stdout.write(
-              `${JSON.stringify({
-                jsonrpc: '2.0',
-                id: msg.id,
-                result: { structuredContent: { position: { x: 1024, y: 612 } } },
-              })}\n`,
-            );
           } else {
             proc.stdout.write(
               `${JSON.stringify({
@@ -658,68 +659,62 @@ test('3b. All 12 desktop+browser tools track via browserTargetMap (cap 64) & ses
       arguments: { pid: 500, window_id: 900, session: 'sess-br', conversation_id: 'conv-br' },
     });
 
-    // 2. Call browser_click with ONLY target_id + tab_id + viewport (x, y) — NO pid/window_id/session/conversation_id!
+    // 2. Call browser_cdp with ONLY target_id + tab_id + viewport coords inside params — NO pid/window_id/session/conversation_id!
     activities.length = 0;
     await client.send('tools/call', {
-      name: 'browser_click',
-      arguments: { target_id: 'tgt_500', tab_id: 'tab_1', x: 55, y: 77 },
+      name: 'browser_cdp',
+      arguments: {
+        target_id: 'tgt_500',
+        tab_id: 'tab_1',
+        method: 'Input.dispatchMouseEvent',
+        params: { type: 'mousePressed', x: 55, y: 77 },
+      },
     });
     await new Promise((r) => setTimeout(r, 25));
 
-    const startEv = activities.find((a) => a.tool === 'browser_click' && a.phase === 'start');
-    const finishEv = activities.find((a) => a.tool === 'browser_click' && a.phase === 'finish');
-    const cursorEv = activities.find((a) => a.tool === 'browser_click' && a.phase === 'cursor');
+    const startEv = activities.find((a) => a.tool === 'browser_cdp' && a.phase === 'start');
+    const finishEv = activities.find((a) => a.tool === 'browser_cdp' && a.phase === 'finish');
 
     assert.ok(startEv);
     assert.equal(startEv.pid, 500);
     assert.equal(startEv.windowId, 900);
     assert.equal(startEv.app, 'Google Chrome');
     assert.equal(startEv.conversationId, 'conv-br');
-    assert.equal(startEv.cursor, undefined, 'viewport coords (55,77) MUST NOT be attached as start cursor hint');
+    assert.equal(startEv.cursor, undefined, 'viewport coords inside CDP params MUST NOT attach as window cursor hint');
 
     assert.ok(finishEv);
     assert.equal(finishEv.pid, 500);
     assert.equal(finishEv.windowId, 900);
     assert.equal(finishEv.conversationId, 'conv-br');
 
-    assert.ok(cursorEv, 'browser_click must emit screen-space cursor from get_agent_cursor_state');
-    assert.equal(cursorEv.cursor.coordSpace, 'screen');
-    assert.equal(cursorEv.cursor.x, 1024);
-    assert.equal(cursorEv.cursor.y, 612);
-    assert.equal(cursorEv.cursor.fromX, null);
-
-    // 3. Call browser_navigate with unknown target_id but matching session -> falls back to sessionTargets!
+    // 3. Call browser_cdp with unknown target_id but matching session -> falls back to sessionTargets!
     activities.length = 0;
     await client.send('tools/call', {
-      name: 'browser_navigate',
-      arguments: { target_id: 'tgt_unknown', tab_id: 'tab_1', session: 'sess-br', url: 'https://example.com' },
+      name: 'browser_cdp',
+      arguments: { target_id: 'tgt_unknown', tab_id: 'tab_1', session: 'sess-br', method: 'Page.navigate', params: { url: 'https://example.com' } },
     });
-    const navStart = activities.find((a) => a.tool === 'browser_navigate' && a.phase === 'start');
+    const navStart = activities.find((a) => a.tool === 'browser_cdp' && a.phase === 'start');
     assert.equal(navStart.pid, 500);
     assert.equal(navStart.windowId, 900);
     assert.equal(navStart.conversationId, 'conv-br');
 
-    // 4. browser_prepare binds tgt_prep -> browser_pointer resolves it and emits screen-space cursor only
+    // 4. browser_prepare binds tgt_prep -> browser_cdp resolves it cleanly
     await client.send('tools/call', {
       name: 'browser_prepare',
       arguments: { pid: 700, window_id: 701, conversation_id: 'conv-prep' },
     });
     activities.length = 0;
     await client.send('tools/call', {
-      name: 'browser_pointer',
-      arguments: { target_id: 'tgt_prep', tab_id: 'tab_1', action: 'right_click', x: 12, y: 34 },
+      name: 'browser_cdp',
+      arguments: { target_id: 'tgt_prep', tab_id: 'tab_1', method: 'Page.reload' },
     });
     await new Promise((r) => setTimeout(r, 25));
-    const ptrStart = activities.find((a) => a.tool === 'browser_pointer' && a.phase === 'start');
-    const ptrCursor = activities.find((a) => a.tool === 'browser_pointer' && a.phase === 'cursor');
-    assert.equal(ptrStart.pid, 700);
-    assert.equal(ptrStart.windowId, 701);
-    assert.equal(ptrStart.app, 'Brave Browser');
-    assert.equal(ptrStart.conversationId, 'conv-prep');
-    assert.equal(ptrStart.cursor, undefined);
-    assert.ok(ptrCursor);
-    assert.equal(ptrCursor.cursor.coordSpace, 'screen');
-    assert.equal(ptrCursor.cursor.button, 'right');
+    const prepStart = activities.find((a) => a.tool === 'browser_cdp' && a.phase === 'start');
+    assert.equal(prepStart.pid, 700);
+    assert.equal(prepStart.windowId, 701);
+    assert.equal(prepStart.app, 'Brave Browser');
+    assert.equal(prepStart.conversationId, 'conv-prep');
+    assert.equal(prepStart.cursor, undefined);
 
     // 5. Verify browserTargetMap cap=64 evicts oldest target_id after 65 additional bindings
     for (let i = 1; i <= 65; i += 1) {
@@ -731,19 +726,19 @@ test('3b. All 12 desktop+browser tools track via browserTargetMap (cap 64) & ses
     activities.length = 0;
     // tgt_500 was the oldest and must have been evicted
     await client.send('tools/call', {
-      name: 'browser_select',
-      arguments: { target_id: 'tgt_500', tab_id: 'tab_1', value: 'opt1' },
+      name: 'browser_cdp',
+      arguments: { target_id: 'tgt_500', tab_id: 'tab_1', method: 'Page.reload' },
     });
-    const evictedStart = activities.find((a) => a.tool === 'browser_select' && a.phase === 'start');
+    const evictedStart = activities.find((a) => a.tool === 'browser_cdp' && a.phase === 'start');
     assert.equal(evictedStart.pid, null, 'browserTargetMap must evict entries beyond cap 64');
 
     // Most recent target (tgt_1065) must still resolve
     activities.length = 0;
     await client.send('tools/call', {
-      name: 'browser_select',
-      arguments: { target_id: 'tgt_1065', tab_id: 'tab_1', value: 'opt1' },
+      name: 'browser_cdp',
+      arguments: { target_id: 'tgt_1065', tab_id: 'tab_1', method: 'Page.reload' },
     });
-    const recentStart = activities.find((a) => a.tool === 'browser_select' && a.phase === 'start');
+    const recentStart = activities.find((a) => a.tool === 'browser_cdp' && a.phase === 'start');
     assert.equal(recentStart.pid, 1065);
     assert.equal(recentStart.windowId, 2065);
   } finally {
@@ -922,13 +917,13 @@ test('3d. CuaMcpBridge.reconnect() cleanly respawns upgraded binary on next RPC 
 });
 
 // ============================================================================
-// 4. True cua-driver 0.73.0 sandbox `cua_script` exporter
+// 4. Canonical cua-driver 0.88.2 sandbox `cua_script` exporter
 // ============================================================================
 
-test('4. format=cua_script generates executable cua.call() sandbox script restricted to 15-tool allowlist, skips move_cursor with comment, and preserves run_steps/run_script', async () => {
+test('4. format=cua_script generates executable cua.call() sandbox script restricted to 13-tool canonical 0.88.2 allowlist, canonicalizes legacy steps, excludes removed/unsafe tools, and preserves run_steps/run_script', async () => {
   assert.deepEqual(VALID_EXPORT_FORMATS, ['run_steps', 'run_script', 'cua_script']);
-  assert.equal(RUN_STEPS_ALLOWED_TOOLS.size, 10);
-  assert.equal(CUA_SCRIPT_ALLOWED_TOOLS.size, 15);
+  assert.equal(RUN_STEPS_ALLOWED_TOOLS.size, 8);
+  assert.equal(CUA_SCRIPT_ALLOWED_TOOLS.size, 13);
 
   const entries = [
     { id: 1, ts: 100, tool: 'launch_app', phase: 'finish', app: 'Calculator', stepSpec: { tool: 'launch_app', args: { name: 'Calculator', bundle_id: 'com.apple.calculator' } } },
@@ -936,7 +931,7 @@ test('4. format=cua_script generates executable cua.call() sandbox script restri
     { id: 3, ts: 300, tool: 'list_windows', phase: 'finish', stepSpec: { tool: 'list_windows', args: { pid: 42 } } },
     { id: 4, ts: 400, tool: 'get_window_state', phase: 'finish', pid: 42, windowId: 99, stepSpec: { tool: 'get_window_state', args: {} } },
     { id: 5, ts: 500, tool: 'move_cursor', phase: 'finish', pid: 42, windowId: 99, stepSpec: { tool: 'move_cursor', args: { x: 10, y: 20 } } },
-    { id: 6, ts: 600, tool: 'click', phase: 'finish', pid: 42, windowId: 99, stepSpec: { tool: 'click', args: { role: 'AXButton', name: '7', modifier: ['cmd'] } } },
+    { id: 6, ts: 600, tool: 'click', phase: 'finish', pid: 42, windowId: 99, stepSpec: { tool: 'click', args: { role: 'AXButton', name: '7', modifier: ['cmd'], count: 2 } } },
     { id: 7, ts: 700, tool: 'type_text', phase: 'finish', pid: 42, windowId: 99, stepSpec: { tool: 'type_text', args: { text: 'SECRET_PASSWORD' } } },
     { id: 8, ts: 800, tool: 'clipboard_write', phase: 'finish', pid: 42, windowId: 99, stepSpec: { tool: 'clipboard_write', args: { text: 'SECRET_CLIP' } } },
     { id: 9, ts: 900, tool: 'kill_app', phase: 'finish', pid: 42, stepSpec: { tool: 'kill_app', args: { pid: 42 } } },
@@ -953,9 +948,27 @@ test('4. format=cua_script generates executable cua.call() sandbox script restri
         tool: 'run_steps',
         args: {},
         steps: [
-          { tool: 'move_cursor', args: { x: 5, y: 5 } },
-          { tool: 'drag', args: { from_x: 1, from_y: 2, to_x: 30, to_y: 40 } },
+          { tool: 'hover', args: { x: 5, y: 5 } },
+          { tool: 'drag', args: { path: [[1, 2], [15, 20], [30, 40]] } },
+          { tool: 'hotkey', args: { keys: ['command', 'c'] } },
         ],
+      },
+    },
+    {
+      id: 13,
+      ts: 1300,
+      tool: 'browser',
+      phase: 'finish',
+      app: 'Chrome',
+      stepSpec: {
+        tool: 'browser',
+        args: {
+          profile: 'isolated',
+          steps: [
+            { navigate: 'https://example.com' },
+            { type: { selector: '#pw', text: 'SECRET_BROWSER_INPUT' } },
+          ],
+        },
       },
     },
   ];
@@ -964,14 +977,17 @@ test('4. format=cua_script generates executable cua.call() sandbox script restri
   assert.equal(exported.ok, true);
   assert.equal(exported.format, 'cua_script');
   assert.match(exported.filename, /^agy-cua-script-\d{8}-\d{6}\.js$/);
-  assert.equal(exported.stepCount, 9);
-  assert.equal(exported.skippedCount, 2);
-  assert.ok(exported.content.includes('// skipped: move_cursor is disallowed inside cua-driver run_script sandbox'));
+  assert.equal(exported.stepCount, 11);
+  assert.equal(exported.skippedCount, 0);
   assert.equal(exported.content.includes('cua.call("move_cursor"'), false);
+  assert.equal(exported.content.includes('cua.call("hotkey"'), false);
   assert.equal(exported.content.includes('clipboard_write'), false);
   assert.equal(exported.content.includes('kill_app'), false);
+  assert.equal(exported.content.includes('verify_state'), false);
+  assert.equal(exported.content.includes('zoom'), false);
   assert.equal(exported.content.includes('SECRET_PASSWORD'), false);
   assert.equal(exported.content.includes('SECRET_CLIP'), false);
+  assert.equal(exported.content.includes('SECRET_BROWSER_INPUT'), false);
   assert.equal(exported.content.includes('export '), false, 'sandbox script must be plain async body without ES module export');
 
   // Actually execute the generated cua_script inside an AsyncFunction sandbox with mock `cua.call`!
@@ -985,12 +1001,16 @@ test('4. format=cua_script generates executable cua.call() sandbox script restri
       return { ok: true };
     },
   });
-  assert.deepEqual(ret, { ok: true, stepCount: 9 });
+  assert.deepEqual(ret, { ok: true, stepCount: 11 });
   assert.deepEqual(
     calls.map((c) => c.tool),
-    ['launch_app', 'list_apps', 'list_windows', 'get_window_state', 'click', 'type_text', 'verify_state', 'zoom', 'drag'],
+    ['launch_app', 'list_apps', 'list_windows', 'get_window_state', 'hover', 'click', 'type_text', 'hover', 'drag', 'press_key', 'browser'],
   );
   assert.equal(calls.find((c) => c.tool === 'type_text').args.text, INPUT_TEXT_PLACEHOLDER);
+  assert.deepEqual(calls.find((c) => c.tool === 'drag').args.path, [[1, 2], [15, 20], [30, 40]]);
+  assert.deepEqual(calls.find((c) => c.tool === 'press_key').args.modifiers, ['cmd']);
+  assert.equal(calls.find((c) => c.tool === 'press_key').args.key, 'c');
+  assert.equal(calls.find((c) => c.tool === 'browser').args.steps[1].type.text, INPUT_TEXT_PLACEHOLDER);
 
   // Verify HTTP route GET /api/activity/export?format=cua_script works for Admin and rejects Viewer (403)
   const dir = makeTempDir();
@@ -1029,6 +1049,12 @@ test('4. format=cua_script generates executable cua.call() sandbox script restri
       phase: 'finish',
       stepSpec: { tool: 'click', args: { x: 50, y: 60 } },
     });
+    await pipManager.reportActivity({
+      tool: 'kill_app',
+      pid: 42,
+      phase: 'finish',
+      stepSpec: { tool: 'kill_app', args: { pid: 42 } },
+    });
 
     const viewerRes = await fetch(`${srv.origin}/api/activity/export?format=cua_script`, {
       headers: { 'X-Sidecar-Token': 'vwr-exp' },
@@ -1041,9 +1067,10 @@ test('4. format=cua_script generates executable cua.call() sandbox script restri
     assert.equal(adminRes.status, 200);
     const body = await adminRes.json();
     assert.equal(body.format, 'cua_script');
-    assert.equal(body.stepCount, 1);
-    assert.ok(body.content.includes('// skipped: move_cursor is disallowed inside cua-driver run_script sandbox'));
+    assert.equal(body.stepCount, 2);
+    assert.ok(body.content.includes('await cua.call("hover"'));
     assert.ok(body.content.includes('await cua.call("click"'));
+    assert.equal(body.content.includes('kill_app'), false);
   } finally {
     await srv.close();
     rmSync(dir, { recursive: true, force: true });

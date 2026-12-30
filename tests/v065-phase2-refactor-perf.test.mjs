@@ -148,7 +148,7 @@ test('Phase 2 client-script narrows MutationObserver after mount and wires cross
   assert.ok(script.includes("type: 'agy-cu-host-double-esc'"));
 });
 
-test('Phase 2 CuaMcpBridge caches static cursor-theme list & manifest by binary fingerprint across getDriverStatus calls', async () => {
+test('Phase 2 CuaMcpBridge caches static manifest by binary fingerprint across getDriverStatus calls without spawning dropped cursor-theme/extension CLIs', async () => {
   const dir = makeTempDir();
   try {
     const fakeBin = join(dir, 'cua-driver');
@@ -158,28 +158,50 @@ test('Phase 2 CuaMcpBridge caches static cursor-theme list & manifest by binary 
       binaryPath: fakeBin,
       execFileFn: async (_bin, args) => {
         cliCalls.push(args.join(' '));
-        if (args[0] === 'cursor-theme') return { stdout: 'default\nminimal\n', stderr: '' };
-        if (args[0] === 'manifest') return { stdout: JSON.stringify({ version: '0.77.1', mcp_modes: ['packed', 'legacy'] }), stderr: '' };
+        if (args[0] === 'manifest') {
+          return {
+            stdout: JSON.stringify({
+              binary_version: '0.88.2',
+              mcp_invocation: { args: ['mcp', '--legacy-mcp'] },
+              subcommands: [{ name: 'mcp', args: [{ name: '--legacy-mcp' }] }],
+            }),
+            stderr: '',
+          };
+        }
+        if (args[0] === 'doctor') return { stdout: JSON.stringify({ ok: true, probes: [] }), stderr: '' };
+        if (args[0] === 'status') return { stdout: 'Cua Driver daemon is running\n  capture_ready: true (warmup_ms=95)\n', stderr: '' };
         return { stdout: '{}', stderr: '' };
       },
     });
 
     const s1 = await bridge.getDriverStatus();
     assert.equal(s1.available, true);
-    const themeCalls1 = cliCalls.filter((c) => c.startsWith('cursor-theme')).length;
-    const manifestCalls1 = cliCalls.filter((c) => c.startsWith('manifest')).length;
-    assert.equal(themeCalls1, 1);
-    assert.equal(manifestCalls1, 1);
-
-    // Second non-forced call with unchanged binary fingerprint reuses cached themes & manifest
-    await bridge.getDriverStatus();
-    assert.equal(cliCalls.filter((c) => c.startsWith('cursor-theme')).length, 1);
+    assert.equal(s1.version, '0.88.2');
+    assert.equal(s1.versionSupported, true);
+    assert.equal(s1.capabilities.packedMcp, true);
+    assert.equal(s1.captureReady, true);
+    assert.equal(s1.captureWarmupMs, 95);
+    assert.equal(cliCalls.filter((c) => c.startsWith('cursor-theme')).length, 0, 'cursor-theme CLI must no longer be spawned');
+    assert.equal(cliCalls.filter((c) => c.startsWith('extension')).length, 0, 'extension CLI must no longer be spawned');
+    assert.ok(cliCalls.includes('doctor --json'));
+    assert.ok(cliCalls.includes('permissions status --json'));
+    assert.ok(cliCalls.includes('grant status --json'));
+    assert.ok(cliCalls.includes('config show'));
+    assert.ok(cliCalls.includes('status'));
     assert.equal(cliCalls.filter((c) => c.startsWith('manifest')).length, 1);
 
-    // Forced call refreshes static metadata
+    // Second non-forced call with unchanged binary fingerprint reuses cached manifest
+    await bridge.getDriverStatus();
+    assert.equal(cliCalls.filter((c) => c.startsWith('manifest')).length, 1);
+
+    // Forced call refreshes static manifest metadata
     await bridge.getDriverStatus({ force: true });
-    assert.equal(cliCalls.filter((c) => c.startsWith('cursor-theme')).length, 2);
     assert.equal(cliCalls.filter((c) => c.startsWith('manifest')).length, 2);
+
+    // Binary change (new size) invalidates fingerprint cache automatically
+    writeFileSync(fakeBin, '#!/bin/sh\necho ok-updated\n', 'utf8');
+    await bridge.getDriverStatus();
+    assert.equal(cliCalls.filter((c) => c.startsWith('manifest')).length, 3);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

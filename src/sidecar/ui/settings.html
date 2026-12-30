@@ -19,7 +19,7 @@
             <div class="cu-brand">
               <img class="cu-brand-logo" src="/assets/logo.svg" alt="AGY Computer Use" />
               <h1 class="cu-brand-title">Computer Use</h1>
-              <span id="nav-version" class="cu-version-text">v0.7.2</span>
+              <span id="nav-version" class="cu-version-text">v0.8.0</span>
               <button type="button" id="nav-update-pill" class="cu-update-pill hidden"></button>
             </div>
 
@@ -107,10 +107,10 @@
               </div>
             </div>
 
-            <!-- v0.7.0 Smart Packed MCP 96.6% Token-Savings Guide Banner (shown when driver >= 0.77 & non-packed) -->
+            <!-- Smart Packed MCP Token-Savings Guide Banner (shown when driver >= 0.88 & non-packed) -->
             <div id="packed-guide-banner" class="packed-guide-banner hidden">
               <div class="packed-guide-copy">
-                <strong data-i18n="mcp.packed.guide_title">检测到 cua-driver 0.77+：开启「极速聚合」可省 96.6% Schema Token</strong>
+                <strong data-i18n="mcp.packed.guide_title">检测到 cua-driver 0.88+：开启「极速聚合」可大幅节省 Schema Token</strong>
                 <span data-i18n="mcp.packed.guide_desc">仅向模型暴露 4 个聚合工具（apps / computer / annotate_screen / wait_for_user_step），显著降低首轮延迟并提升工具选择准确率。</span>
               </div>
               <button type="button" id="btn-switch-packed" class="btn-primary" data-i18n="mcp.packed.guide_btn">
@@ -183,9 +183,13 @@
                   <div class="row-title-inline">
                     <span class="row-title" data-i18n="perm.acc.title">CuaDriver · 辅助功能（Accessibility）</span>
                     <span id="perm-acc-pill" class="status-pill" data-i18n="common.detecting">检测中…</span>
+                    <span id="perm-acc-scope-pill" class="status-pill hidden"></span>
                   </div>
                   <div class="row-desc" data-i18n="perm.acc.desc">
                     后台点击、输入、读取无障碍控件树与调用菜单栏所必需。
+                  </div>
+                  <div id="perm-acc-scope-hint" class="perm-scope-hint hidden" data-i18n="settings.perm.scope_per_app_hint">
+                    当前辅助功能权限仅限单个应用（per-app），可能导致无法跨应用后台操控；请在系统设置中重新勾选全局辅助功能权限。
                   </div>
                 </div>
                 <div class="inline-form">
@@ -241,7 +245,7 @@
                     <span class="card-title" data-i18n="settings.driver.title">cua-driver 运行时驾驶舱</span>
                     <span id="driver-cockpit-version" class="about-ver-pill">--</span>
                     <span id="driver-update-pill" class="status-pill" data-i18n="settings.driver.status_loading">检测中…</span>
-                    <span id="driver-packed-cap-pill" class="pill-badge hidden" data-i18n="settings.driver.cap_packed">0.77+ Packed MCP</span>
+                    <span id="driver-packed-cap-pill" class="pill-badge hidden" data-i18n="settings.driver.cap_modern">0.88+ 协议就绪</span>
                   </div>
                   <div class="card-sub" data-i18n="settings.driver.sub">
                     管理本地 cua-driver 版本、发布通道、四项端到端自检与 TCC 归属深度排错。
@@ -279,6 +283,7 @@
                   请确认 cua-driver 已安装或检查「虚拟屏与宿主」中的自定义路径，变更类操作已自动禁用。
                 </span>
               </div>
+              <div id="driver-min-ver-banner" class="driver-banner driver-banner-warn hidden" role="status"></div>
 
               <div class="row-item">
                 <div class="row-info">
@@ -310,6 +315,26 @@
                   </button>
                   <button type="button" class="compact-seg-btn" data-channel="nightly" data-i18n="settings.driver.channel_nightly">
                     nightly（预览版）
+                  </button>
+                </div>
+              </div>
+
+              <div id="row-driver-grants" class="row-item">
+                <div class="row-info">
+                  <div class="row-title-inline">
+                    <span class="row-title" data-i18n="settings.driver.grants_title">浏览器实时授权（Browser Grants）</span>
+                    <span id="driver-grants-pill" class="status-pill" data-i18n="settings.driver.grants_none">无活跃授权</span>
+                  </div>
+                  <div id="driver-grants-summary" class="row-desc" data-i18n="settings.driver.grants_desc">
+                    控制 cua-driver 对本机已登录浏览器的临时授权（existing-profile）；可一键复制授权命令或立即撤销。
+                  </div>
+                </div>
+                <div class="inline-form">
+                  <button type="button" id="btn-driver-grants-copy" class="btn-secondary" data-i18n="settings.driver.grants_copy_cmd">
+                    复制授权命令
+                  </button>
+                  <button type="button" id="btn-driver-grants-revoke" class="btn-ghost" data-i18n="settings.driver.grants_revoke">
+                    撤销授权
                   </button>
                 </div>
               </div>
@@ -381,6 +406,9 @@
                   <button type="button" id="btn-driver-diagnose" class="btn-secondary" data-i18n="settings.driver.diagnose_run">
                     深度排错
                   </button>
+                  <button type="button" id="btn-driver-doctor-fix" class="btn-ghost" data-i18n="settings.driver.doctor_fix">
+                    修复 LaunchServices
+                  </button>
                   <button type="button" id="btn-driver-diagnose-copy" class="btn-ghost hidden" data-i18n="settings.driver.diagnose_copy">
                     复制报告
                   </button>
@@ -412,6 +440,10 @@
                     <span class="tcc-k" data-i18n="settings.driver.tcc_secure_input">安全输入</span>
                     <span class="tcc-v mono" id="driver-tcc-secure-input">--</span>
                   </div>
+                </div>
+                <div id="driver-probes-wrap" class="driver-probes-wrap hidden">
+                  <div id="driver-probes-summary" class="driver-probes-summary"></div>
+                  <div id="driver-probes-list" class="driver-probes-list"></div>
                 </div>
                 <pre id="doctor-output" class="doctor-output driver-inline-pre hidden"></pre>
                 <details id="driver-diagnose-details" class="driver-details hidden">
@@ -480,7 +512,10 @@
             <div id="card-perf-sparkline" class="card">
               <div class="card-head">
                 <div>
-                  <div class="card-title" data-i18n="perf.card.title">实时帧延迟与省流趋势</div>
+                  <div class="card-title-row">
+                    <span class="card-title" data-i18n="perf.card.title">实时帧延迟与省流趋势</span>
+                    <span id="perf-capture-ready-pill" class="status-pill hidden"></span>
+                  </div>
                   <div class="card-sub" data-i18n="perf.card.sub">
                     纯本地采样，展示最近截帧耗时波形、P50/P95 分位、304 省流与 SCStream 硬件直出命中。
                   </div>
@@ -511,6 +546,10 @@
                     暂无截帧样本，展开实时预览后自动绘制延迟波形
                   </div>
                 </div>
+                <div id="perf-waterfall-wrap" class="perf-waterfall-wrap hidden">
+                  <div id="perf-waterfall-bar" class="perf-waterfall-bar" role="img" aria-label="Capture stage timing waterfall"></div>
+                  <div id="perf-waterfall-meta" class="perf-waterfall-meta"></div>
+                </div>
               </div>
             </div>
 
@@ -531,7 +570,7 @@
                           <path d="M9.5 2.5h4v4M13.5 2.5L7.5 8.5M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3" />
                         </svg>
                       </button>
-                      <span id="about-version" class="about-ver-pill">v0.7.2</span>
+                      <span id="about-version" class="about-ver-pill">v0.8.0</span>
                     </div>
                     <div id="update-detail" class="row-desc" data-i18n="ops.update.idle">
                       点击检查 GitHub 最新版本，更新完成后自动刷新 Antigravity。
@@ -872,16 +911,16 @@
               </div>
             </div>
 
-            <!-- Virtual Cursor Workshop Card (Section III #11, collapsed by default to keep Tab 2 breathable) -->
+            <!-- Driver Runtime Tuning & Cursor Badges Card (0.88+, collapsed by default to keep Tab 2 breathable) -->
             <div id="card-cursor-workshop" class="card is-collapsed">
               <div class="card-head card-head-collapsible">
                 <div>
                   <div class="card-title-row">
-                    <span class="card-title" data-i18n="settings.cursor_workshop.title">虚拟鼠标外观工坊</span>
+                    <span class="card-title" data-i18n="settings.tuning.title">驱动运行时调优与光标徽章 (0.88+)</span>
                     <span id="cursor-workshop-status" class="status-pill hidden">--</span>
                   </div>
-                  <div class="card-sub" data-i18n="settings.cursor_workshop.sub">
-                    定制 cua-driver 原生虚拟光标的运动风格、节奏模型、粒子特效与外圈光晕。
+                  <div class="card-sub" data-i18n="settings.tuning.subtitle">
+                    持久化配置 cua-driver 0.88+ 代理光标、默认截屏编码与无障碍控件树遍历上限。
                   </div>
                 </div>
                 <div class="inline-form">
@@ -898,182 +937,88 @@
               </div>
 
               <div id="cursor-workshop-body" class="card-collapsible-body">
+                <div id="cursor-workshop-banner" class="driver-banner driver-banner-warn hidden" data-i18n="settings.cursor_workshop.offline">
+                  未检测到 cua-driver：驱动运行时调优控件已锁定。
+                </div>
 
-              <div id="cursor-workshop-banner" class="driver-banner driver-banner-warn hidden" data-i18n="settings.cursor_workshop.offline">
-                未检测到 cua-driver：虚拟鼠标外观工坊控件已锁定。
-              </div>
+                <div class="row-item">
+                  <div class="row-info">
+                    <div class="row-title" data-i18n="settings.tuning.cursor_enabled">启用 cua-driver 代理光标（agent_cursor.enabled）</div>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="tuning-cursor-enabled" checked />
+                    <span class="slider"></span>
+                  </label>
+                </div>
 
-              <div class="row-item row-stack">
-                <div class="row-info">
-                  <div class="row-title" data-i18n="settings.cursor_workshop.style_title">运动风格（Style）</div>
-                  <div class="row-desc" data-i18n="settings.cursor_workshop.style_desc">
-                    选择虚拟光标在目标间移动时的轨迹弧线与落点阻尼。
+                <div class="row-item">
+                  <div class="row-info">
+                    <div class="row-title" data-i18n="settings.tuning.cursor_badges">光标动作徽章（cursor.badges）</div>
+                  </div>
+                  <div class="compact-segmented" id="cursor-badges-segmented" role="group" aria-label="Cursor badges">
+                    <button type="button" class="compact-seg-btn active" data-cursor-badges="minimal" data-i18n="settings.tuning.badge_minimal">极简</button>
+                    <button type="button" class="compact-seg-btn" data-cursor-badges="verbose" data-i18n="settings.tuning.badge_verbose">详细</button>
+                    <button type="button" class="compact-seg-btn" data-cursor-badges="off" data-i18n="settings.tuning.badge_off">关闭</button>
                   </div>
                 </div>
-                <div class="cursor-style-grid" id="cursor-style-grid" role="group" aria-label="Cursor motion style">
-                  <button type="button" class="cursor-style-btn active" data-cursor-style="signature_arc">
-                    <strong data-i18n="settings.cursor_workshop.style_signature_arc">优雅弧线</strong>
-                    <span class="mono">signature_arc</span>
-                  </button>
-                  <button type="button" class="cursor-style-btn" data-cursor-style="spring_settle">
-                    <strong data-i18n="settings.cursor_workshop.style_spring_settle">弹簧回弹</strong>
-                    <span class="mono">spring_settle</span>
-                  </button>
-                  <button type="button" class="cursor-style-btn" data-cursor-style="magnetic">
-                    <strong data-i18n="settings.cursor_workshop.style_magnetic">磁吸吸附</strong>
-                    <span class="mono">magnetic</span>
-                  </button>
-                  <button type="button" class="cursor-style-btn" data-cursor-style="comet_swoop">
-                    <strong data-i18n="settings.cursor_workshop.style_comet_swoop">彗星掠影</strong>
-                    <span class="mono">comet_swoop</span>
-                  </button>
-                  <button type="button" class="cursor-style-btn" data-cursor-style="adaptive">
-                    <strong data-i18n="settings.cursor_workshop.style_adaptive">智能自适应</strong>
-                    <span class="mono">adaptive</span>
-                  </button>
-                  <button type="button" class="cursor-style-btn" data-cursor-style="classic">
-                    <strong data-i18n="settings.cursor_workshop.style_classic">经典直达</strong>
-                    <span class="mono">classic</span>
-                  </button>
-                </div>
-              </div>
 
-              <div class="row-item">
-                <div class="row-info">
-                  <div class="row-title" data-i18n="settings.cursor_workshop.timing_title">节奏模型（Timing）</div>
-                  <div class="row-desc" data-i18n="settings.cursor_workshop.timing_desc">
-                    控制移动耗时的节律曲线（默认 steady）。
+                <div class="row-item">
+                  <div class="row-info">
+                    <div class="row-title" data-i18n="settings.tuning.image_format">驱动默认图像格式（image.format）</div>
+                  </div>
+                  <div class="compact-segmented" id="tuning-image-format" role="group" aria-label="Driver image format">
+                    <button type="button" class="compact-seg-btn active" data-image-format="png">PNG</button>
+                    <button type="button" class="compact-seg-btn" data-image-format="jpeg">JPEG</button>
                   </div>
                 </div>
-                <div class="compact-segmented" id="cursor-timing-segmented" role="group" aria-label="Cursor timing model">
-                  <button type="button" class="compact-seg-btn active" data-cursor-timing="steady" data-i18n="settings.cursor_workshop.timing_steady">均衡 (默认)</button>
-                  <button type="button" class="compact-seg-btn" data-cursor-timing="native" data-i18n="settings.cursor_workshop.timing_native">原生</button>
-                  <button type="button" class="compact-seg-btn" data-cursor-timing="fitts" data-i18n="settings.cursor_workshop.timing_fitts">Fitts</button>
-                  <button type="button" class="compact-seg-btn" data-cursor-timing="fixed" data-i18n="settings.cursor_workshop.timing_fixed">固定</button>
-                </div>
-              </div>
 
-              <div class="row-item row-stack">
-                <div class="row-info">
-                  <div class="row-title" data-i18n="settings.cursor_workshop.effects_title">视觉特效（Effects）</div>
-                  <div class="row-desc" data-i18n="settings.cursor_workshop.effects_desc">
-                    对 5 项视觉特效分别设置：跟随风格默认、强制开启或强制关闭。
+                <div id="row-tuning-image-quality" class="row-item">
+                  <div class="row-info">
+                    <div class="row-title" data-i18n="settings.tuning.image_quality">驱动默认 JPEG 质量（1–95）</div>
+                  </div>
+                  <div class="range-wrap">
+                    <input type="range" id="tuning-image-quality" min="1" max="95" step="1" value="85" />
+                    <span id="tuning-image-quality-val" class="mono range-val">85</span>
                   </div>
                 </div>
-                <div class="cursor-effects-list" id="cursor-effects-list">
-                  <div class="cursor-effect-row" data-effect-row="trail">
-                    <span class="cursor-effect-name" data-i18n="settings.cursor_workshop.effect_trail">拖尾轨迹 (trail)</span>
-                    <div class="compact-segmented" role="group" aria-label="Effect trail">
-                      <button type="button" class="compact-seg-btn active" data-cursor-effect="trail" data-effect-val="default" data-i18n="settings.cursor_workshop.tri_default">默认</button>
-                      <button type="button" class="compact-seg-btn" data-cursor-effect="trail" data-effect-val="on" data-i18n="settings.cursor_workshop.tri_on">开</button>
-                      <button type="button" class="compact-seg-btn" data-cursor-effect="trail" data-effect-val="off" data-i18n="settings.cursor_workshop.tri_off">关</button>
-                    </div>
-                  </div>
-                  <div class="cursor-effect-row" data-effect-row="glow">
-                    <span class="cursor-effect-name" data-i18n="settings.cursor_workshop.effect_glow">指针辉光 (glow)</span>
-                    <div class="compact-segmented" role="group" aria-label="Effect glow">
-                      <button type="button" class="compact-seg-btn active" data-cursor-effect="glow" data-effect-val="default" data-i18n="settings.cursor_workshop.tri_default">默认</button>
-                      <button type="button" class="compact-seg-btn" data-cursor-effect="glow" data-effect-val="on" data-i18n="settings.cursor_workshop.tri_on">开</button>
-                      <button type="button" class="compact-seg-btn" data-cursor-effect="glow" data-effect-val="off" data-i18n="settings.cursor_workshop.tri_off">关</button>
-                    </div>
-                  </div>
-                  <div class="cursor-effect-row" data-effect-row="magnet">
-                    <span class="cursor-effect-name" data-i18n="settings.cursor_workshop.effect_magnet">磁吸微偏 (magnet)</span>
-                    <div class="compact-segmented" role="group" aria-label="Effect magnet">
-                      <button type="button" class="compact-seg-btn active" data-cursor-effect="magnet" data-effect-val="default" data-i18n="settings.cursor_workshop.tri_default">默认</button>
-                      <button type="button" class="compact-seg-btn" data-cursor-effect="magnet" data-effect-val="on" data-i18n="settings.cursor_workshop.tri_on">开</button>
-                      <button type="button" class="compact-seg-btn" data-cursor-effect="magnet" data-effect-val="off" data-i18n="settings.cursor_workshop.tri_off">关</button>
-                    </div>
-                  </div>
-                  <div class="cursor-effect-row" data-effect-row="ripple">
-                    <span class="cursor-effect-name" data-i18n="settings.cursor_workshop.effect_ripple">点击波纹 (ripple)</span>
-                    <div class="compact-segmented" role="group" aria-label="Effect ripple">
-                      <button type="button" class="compact-seg-btn active" data-cursor-effect="ripple" data-effect-val="default" data-i18n="settings.cursor_workshop.tri_default">默认</button>
-                      <button type="button" class="compact-seg-btn" data-cursor-effect="ripple" data-effect-val="on" data-i18n="settings.cursor_workshop.tri_on">开</button>
-                      <button type="button" class="compact-seg-btn" data-cursor-effect="ripple" data-effect-val="off" data-i18n="settings.cursor_workshop.tri_off">关</button>
-                    </div>
-                  </div>
-                  <div class="cursor-effect-row" data-effect-row="squish">
-                    <span class="cursor-effect-name" data-i18n="settings.cursor_workshop.effect_squish">按压弹性 (squish)</span>
-                    <div class="compact-segmented" role="group" aria-label="Effect squish">
-                      <button type="button" class="compact-seg-btn active" data-cursor-effect="squish" data-effect-val="default" data-i18n="settings.cursor_workshop.tri_default">默认</button>
-                      <button type="button" class="compact-seg-btn" data-cursor-effect="squish" data-effect-val="on" data-i18n="settings.cursor_workshop.tri_on">开</button>
-                      <button type="button" class="compact-seg-btn" data-cursor-effect="squish" data-effect-val="off" data-i18n="settings.cursor_workshop.tri_off">关</button>
-                    </div>
-                  </div>
-                </div>
-              </div>
 
-              <div class="row-item">
-                <div class="row-info">
-                  <div class="row-title" data-i18n="settings.cursor_workshop.badges_title">动作徽章（Badges）</div>
-                  <div class="row-desc" data-i18n="settings.cursor_workshop.badges_desc">
-                    控制虚拟光标旁是否显示操作说明标签。
+                <div class="row-item">
+                  <div class="row-info">
+                    <div class="row-title" data-i18n="settings.tuning.max_dim">最大图像长边（256–4096 px）</div>
+                  </div>
+                  <div class="coop-timeout-wrap">
+                    <input type="number" id="tuning-max-dim" class="text-input tuning-num-input mono" min="256" max="4096" step="1" value="1366" />
+                    <span class="coop-timeout-unit mono">px</span>
                   </div>
                 </div>
-                <div class="compact-segmented" id="cursor-badges-segmented" role="group" aria-label="Cursor badges">
-                  <button type="button" class="compact-seg-btn active" data-cursor-badges="minimal" data-i18n="settings.cursor_workshop.badges_minimal">极简</button>
-                  <button type="button" class="compact-seg-btn" data-cursor-badges="verbose" data-i18n="settings.cursor_workshop.badges_verbose">详细</button>
-                  <button type="button" class="compact-seg-btn" data-cursor-badges="off" data-i18n="settings.cursor_workshop.badges_off">关闭</button>
-                </div>
-              </div>
 
-              <div class="row-item">
-                <div class="row-info">
-                  <div class="row-title" data-i18n="settings.cursor_workshop.rotate_title">指针转向（Rotate）</div>
-                  <div class="row-desc" data-i18n="settings.cursor_workshop.rotate_desc">
-                    移动时光标朝向跟随航向、轻度倾斜或保持锁定。
+                <div class="row-item">
+                  <div class="row-info">
+                    <div class="row-title" data-i18n="settings.tuning.max_elements">AX 控件树最大节点数（50–5000）</div>
+                  </div>
+                  <div class="coop-timeout-wrap">
+                    <input type="number" id="tuning-max-elements" class="text-input tuning-num-input mono" min="50" max="5000" step="10" value="250" />
                   </div>
                 </div>
-                <div class="compact-segmented" id="cursor-rotate-segmented" role="group" aria-label="Cursor rotation">
-                  <button type="button" class="compact-seg-btn active" data-cursor-rotate="heading" data-i18n="settings.cursor_workshop.rotate_heading">航向</button>
-                  <button type="button" class="compact-seg-btn" data-cursor-rotate="lean" data-i18n="settings.cursor_workshop.rotate_lean">倾斜</button>
-                  <button type="button" class="compact-seg-btn" data-cursor-rotate="off" data-i18n="settings.cursor_workshop.rotate_off">关闭</button>
-                </div>
-              </div>
 
-              <div class="row-item row-stack">
-                <div class="row-info">
-                  <div class="row-title" data-i18n="settings.cursor_workshop.motion_toggles_title">辅助氛围动效</div>
-                  <div class="row-desc" data-i18n="settings.cursor_workshop.motion_toggles_desc">
-                    静息微浮与聚焦光晕开关，帮助在多屏画面中快速追踪代理光标。
+                <div class="row-item">
+                  <div class="row-info">
+                    <div class="row-title" data-i18n="settings.tuning.max_depth">AX 控件树最大遍历深度（5–25）</div>
+                  </div>
+                  <div class="coop-timeout-wrap">
+                    <input type="number" id="tuning-max-depth" class="text-input tuning-num-input mono" min="5" max="25" step="1" value="25" />
                   </div>
                 </div>
-                <div class="cursor-pair-grid">
-                  <div class="cursor-pair-cell">
-                    <div class="cursor-pair-info">
-                      <span class="cursor-effect-name" data-i18n="settings.cursor_workshop.float_title">静息微浮（Float）</span>
-                      <span class="cursor-pair-desc" data-i18n="settings.cursor_workshop.float_desc">悬停待命时为光标增加轻微呼吸漂浮动画。</span>
-                    </div>
-                    <div class="compact-segmented" id="cursor-float-segmented" role="group" aria-label="Cursor float">
-                      <button type="button" class="compact-seg-btn active" data-cursor-float="on" data-i18n="settings.cursor_workshop.tri_on">开</button>
-                      <button type="button" class="compact-seg-btn" data-cursor-float="off" data-i18n="settings.cursor_workshop.tri_off">关</button>
-                    </div>
-                  </div>
-                  <div class="cursor-pair-cell">
-                    <div class="cursor-pair-info">
-                      <span class="cursor-effect-name" data-i18n="settings.cursor_workshop.halo_title">聚焦光晕（Halo）</span>
-                      <span class="cursor-pair-desc" data-i18n="settings.cursor_workshop.halo_desc">在指针外圈叠加柔和光环便于快速追踪位置。</span>
-                    </div>
-                    <div class="compact-segmented" id="cursor-halo-segmented" role="group" aria-label="Cursor halo">
-                      <button type="button" class="compact-seg-btn active" data-cursor-halo="on" data-i18n="settings.cursor_workshop.tri_on">开</button>
-                      <button type="button" class="compact-seg-btn" data-cursor-halo="off" data-i18n="settings.cursor_workshop.tri_off">关</button>
-                    </div>
-                  </div>
-                </div>
-              </div>
 
-              <div class="row-item">
-                <div class="row-info">
-                  <div class="row-title" data-i18n="settings.cursor_workshop.themes_title">已安装光标主题（只读）</div>
-                  <div class="row-desc" data-i18n="settings.cursor_workshop.themes_desc">
-                    由 cua-driver cursor-theme list 探测到的本地光标主题包。
+                <div class="row-item">
+                  <div class="row-info">
+                    <div class="row-title" data-i18n="settings.tuning.ax_timeout">AX 控件树采集超时（100–120000 ms）</div>
+                  </div>
+                  <div class="coop-timeout-wrap">
+                    <input type="number" id="tuning-ax-timeout" class="text-input tuning-num-input mono" min="100" max="120000" step="100" value="1000" />
+                    <span class="coop-timeout-unit mono">ms</span>
                   </div>
                 </div>
-                <div class="cursor-themes-chips" id="cursor-themes-list">
-                  <span class="theme-chip theme-chip-muted" data-i18n="settings.cursor_workshop.themes_empty">暂未检测到光标主题</span>
-                </div>
-              </div>
               </div>
             </div>
 
@@ -1185,6 +1130,26 @@
                   <span class="slider"></span>
                 </label>
               </div>
+              <div class="row-item">
+                <div class="row-info">
+                  <div class="row-title" data-i18n="settings.mcp.capture_timeout_label">单帧截屏超时（ms）</div>
+                  <div class="row-desc" data-i18n="settings.mcp.capture_timeout_desc">
+                    控制单次窗口截帧的最长等待时间（500–30000 ms，默认 5000 ms）。
+                  </div>
+                </div>
+                <div class="coop-timeout-wrap">
+                  <input
+                    type="number"
+                    id="set-capture-timeout-ms"
+                    class="text-input tuning-num-input mono"
+                    min="500"
+                    max="30000"
+                    step="100"
+                    value="5000"
+                  />
+                  <span class="coop-timeout-unit mono">ms</span>
+                </div>
+              </div>
                 </div>
               </details>
             </div>
@@ -1197,7 +1162,7 @@
                 <div>
                   <div class="card-title" data-i18n="mcp.profile.title">工具精简档位</div>
                   <div class="card-sub" data-i18n="mcp.profile.sub">
-                    默认剔除与 Antigravity 内置浏览器冲突的 12 个工具及废弃接口，显著节省上下文 Token；cua-driver 0.77+ 更可选 4 工具极速聚合模式（-96% Schema）。
+                    默认剔除与 Antigravity 内置浏览器冲突的工具，显著节省上下文 Token；cua-driver 0.88+ 可选 4 工具极速聚合模式。
                   </div>
                 </div>
               </div>
@@ -1205,44 +1170,69 @@
                 <button type="button" class="seg-btn" data-profile="packed">
                   <span class="seg-btn-head">
                     <strong data-i18n="mcp.profile.packed.name">极速聚合</strong>
-                    <span class="seg-badge" data-i18n="mcp.profile.packed.badge">0.77+ · -96%</span>
+                    <span class="seg-badge" data-i18n="mcp.profile.packed.badge">0.88+ · 极速</span>
                   </span>
-                  <span data-i18n="mcp.profile.packed.meta">4 工具 · ~9 KB</span>
+                  <span data-i18n="mcp.profile.packed.meta">4 工具 · ~8 KB</span>
                 </button>
                 <button type="button" class="seg-btn" data-profile="packed+browser">
                   <span class="seg-btn-head">
                     <strong data-i18n="mcp.profile.packed_browser.name">极速 + 浏览器</strong>
-                    <span class="seg-badge seg-badge-accent" data-i18n="mcp.profile.packed_browser.badge">0.77+</span>
+                    <span class="seg-badge seg-badge-accent" data-i18n="mcp.profile.packed_browser.badge">0.88+</span>
                   </span>
                   <span data-i18n="mcp.profile.packed_browser.meta">5 工具 · ~10 KB</span>
                 </button>
                 <button type="button" class="seg-btn" data-profile="minimal">
                   <strong data-i18n="mcp.profile.minimal.name">极简省流</strong>
-                  <span data-i18n="mcp.profile.minimal.meta">18 工具 · -70%</span>
+                  <span data-i18n="mcp.profile.minimal.meta">18 工具 · 省流</span>
                 </button>
                 <button type="button" class="seg-btn active" data-profile="desktop">
                   <strong data-i18n="mcp.profile.desktop.name">桌面精选 (推荐)</strong>
-                  <span data-i18n="mcp.profile.desktop.meta">36 工具 · -36%</span>
+                  <span data-i18n="mcp.profile.desktop.meta">37 工具 · 无浏览器</span>
                 </button>
                 <button type="button" class="seg-btn" data-profile="desktop+browser">
                   <strong data-i18n="mcp.profile.desktop_browser.name">桌面 + 浏览器</strong>
-                  <span data-i18n="mcp.profile.desktop_browser.meta">48 工具 · 含浏览器</span>
+                  <span data-i18n="mcp.profile.desktop_browser.meta">40 工具 · 含浏览器</span>
                 </button>
                 <button type="button" class="seg-btn" data-profile="full">
                   <strong data-i18n="mcp.profile.full.name">上游全量</strong>
-                  <span data-i18n="mcp.profile.full.meta">65 工具 · 0%</span>
+                  <span data-i18n="mcp.profile.full.meta">40 工具 · 0%</span>
                 </button>
               </div>
               <div id="mcp-packed-banner" class="driver-banner mcp-packed-banner hidden">
                 <strong id="mcp-packed-banner-title"></strong>
                 <span id="mcp-packed-banner-desc"></span>
               </div>
-              <div class="budget-bar-wrap">
+              <div class="budget-bar-wrap budget-bar-divided">
                 <div class="budget-meta">
                   <span id="budget-summary">--</span>
                   <span id="budget-savings" class="mono">--</span>
                 </div>
                 <div class="budget-track"><div id="budget-fill" class="budget-fill" style="width: 60%"></div></div>
+              </div>
+              <div class="row-item">
+                <div class="row-info">
+                  <div class="row-title" data-i18n="settings.mcp.fg_policy_label">前台窗口策略（Foreground Policy）</div>
+                  <div class="row-desc" data-i18n="settings.mcp.fg_policy_desc">
+                    控制 cua-driver MCP 操控应用时是否允许切换前台焦点（background 默认纯后台零打扰）。
+                  </div>
+                </div>
+                <div class="compact-segmented" id="set-mcp-fg-policy" role="group" aria-label="MCP foreground policy">
+                  <button type="button" class="compact-seg-btn active" data-fg-policy="background" data-i18n="settings.mcp.fg_background">纯后台</button>
+                  <button type="button" class="compact-seg-btn" data-fg-policy="allow-foreground" data-i18n="settings.mcp.fg_allow">按需前台</button>
+                  <button type="button" class="compact-seg-btn" data-fg-policy="foreground" data-i18n="settings.mcp.fg_full">始终前台</button>
+                </div>
+              </div>
+              <div class="row-item">
+                <div class="row-info">
+                  <div class="row-title" data-i18n="settings.mcp.text_only_label">纯文本无截图模式（--text-only）</div>
+                  <div class="row-desc" data-i18n="settings.mcp.text_only_desc">
+                    仅向模型返回无障碍控件树文本，不附带截图图像，极大幅节省多模态 Token。
+                  </div>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="set-mcp-text-only" />
+                  <span class="slider"></span>
+                </label>
               </div>
             </div>
 
@@ -1251,7 +1241,7 @@
                 <div>
                   <div class="card-title-row">
                     <div class="card-title" data-i18n="mcp.overrides.title">单工具明细与独立开关</div>
-                    <span id="mcp-surface-badge" class="pill-badge hidden" data-i18n="mcp.packed.surface_note">0.77+ 极速聚合工具面</span>
+                    <span id="mcp-surface-badge" class="pill-badge hidden" data-i18n="mcp.packed.surface_note">0.88+ 极速聚合工具面</span>
                   </div>
                   <div class="card-sub" data-i18n="mcp.overrides.sub">
                     每张卡片右侧可直接开关工具，点击卡片主体查看完整功能说明与参数定义（自动写入共享 settings.json）。

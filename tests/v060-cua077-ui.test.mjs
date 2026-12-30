@@ -476,6 +476,7 @@ test('v0.6.0 i18n 100% zh-CN/en key parity & tool-docs-zh.js coverage for packed
     'mcp.packed.compat_warn_desc',
     'mcp.packed.surface_note',
     'settings.driver.cap_packed',
+    'settings.driver.cap_modern',
     'settings.driver.ext_title',
     'settings.driver.ext_installed',
     'settings.driver.ext_installed_ver',
@@ -516,7 +517,9 @@ test('v0.6.0 i18n 100% zh-CN/en key parity & tool-docs-zh.js coverage for packed
 
   const I18N = sandbox.AgyCuI18n;
   const zhDocs = sandbox.AgyCuToolDocsZh;
-  for (const tool of ['apps', 'computer', 'browser', 'recording', 'parse_visual_regions']) {
+  assert.equal(Object.keys(zhDocs.tools).length, 44, 'tool-docs-zh.js must cover exact 44 0.88.2 + synthetic tools');
+  assert.equal(zhDocs.tools.recording, undefined, 'recording was removed from packed MCP and tool-docs-zh.js');
+  for (const tool of ['apps', 'computer', 'browser', 'parse_visual_regions']) {
     assert.ok(zhDocs.tools[tool]?.summary?.length > 10, `tool-docs-zh.js missing summary for ${tool}`);
     assert.ok(zhDocs.tools[tool]?.description?.length > 20, `tool-docs-zh.js missing description for ${tool}`);
 
@@ -559,8 +562,10 @@ test('Settings #tab-mcp renders & saves packed / packed+browser profiles, classi
   let driverStatusPayload = {
     ok: true,
     available: true,
-    version: '0.77.1',
-    update: { current_version: '0.77.1', latest_version: '0.77.1', update_available: false },
+    version: '0.88.2',
+    minSupportedVersion: '0.88.0',
+    versionSupported: true,
+    update: { current_version: '0.88.2', latest_version: '0.88.2', update_available: false },
     channel: { current_channel: 'stable', selected_channel: 'stable' },
     capabilities: { packedMcp: true, legacyMcpFlag: true },
     extensions: [
@@ -663,7 +668,7 @@ test('Settings #tab-mcp renders & saves packed / packed+browser profiles, classi
   assert.deepEqual(savedPatches.at(-1), { toolProfile: 'packed' });
   assert.equal(packedBtn.classList.contains('active'), true);
   assert.equal(doc.getElementById('kpi-profile').textContent, 'packed');
-  assert.equal(doc.getElementById('kpi-profile-sub').textContent, '4 / 6 工具启用');
+  assert.equal(doc.getElementById('kpi-profile-sub').textContent, '4 / 5 工具启用');
   assert.equal(doc.getElementById('mcp-packed-banner').classList.contains('hidden'), false);
   assert.equal(doc.getElementById('mcp-packed-banner').classList.contains('driver-banner-warn'), false);
   assert.equal(doc.getElementById('mcp-surface-badge').classList.contains('hidden'), false);
@@ -672,16 +677,16 @@ test('Settings #tab-mcp renders & saves packed / packed+browser profiles, classi
   assert.match(doc.getElementById('mcp-packed-banner-desc').textContent, /0\.77/);
   assert.match(doc.getElementById('budget-savings').textContent, /96%|95%|97%/);
 
-  // Verify packed tool cards rendered & classified cleanly
+  // Verify packed tool cards rendered & classified cleanly (5 packed+synthetic tools, no recording)
   const toolCards = doc.querySelectorAll('#tool-groups .tool-card');
-  assert.equal(toolCards.length, 6, 'Packed surface should render all 6 packed+synthetic tools cleanly');
+  assert.equal(toolCards.length, 5, 'Packed surface should render exact 5 packed+synthetic tools (no recording)');
+  assert.equal(toolCards.some((c) => c.querySelector('.tool-name')?.textContent === 'recording'), false);
   const enabledCards = toolCards.filter((c) => c.classList.contains('enabled'));
   assert.equal(enabledCards.length, 4);
   const groupTitles = doc.querySelectorAll('#tool-groups .tool-group-title').map((h) => h.textContent);
   assert.ok(groupTitles.some((t) => t.startsWith('窗口与虚拟屏')), `apps should classify under windows: ${groupTitles}`);
   assert.ok(groupTitles.some((t) => t.startsWith('键鼠与菜单操控')), `computer should classify under input: ${groupTitles}`);
   assert.ok(groupTitles.some((t) => t.startsWith('浏览器')), `browser should classify under browser: ${groupTitles}`);
-  assert.ok(groupTitles.some((t) => t.startsWith('录制与回放')), `recording should classify under recording: ${groupTitles}`);
   assert.ok(groupTitles.some((t) => t.startsWith('观察与校验')), `synthetic tools should classify under observe: ${groupTitles}`);
 
   // Clicking a packed tool card opens the detail modal with localized Chinese doc & schema-true params
@@ -695,12 +700,12 @@ test('Settings #tab-mcp renders & saves packed / packed+browser profiles, classi
   assert.ok(computerParamNames.includes('view') && computerParamNames.includes('actions') && computerParamNames.includes('wait_for'));
   assert.ok(!computerParamNames.includes('since'), 'computer schema must not invent nonexistent since param');
 
-  // Verify browser & apps modal params match live 0.77.1 schema
+  // Verify browser & apps modal params match live 0.88.2 schema
   const browserCard = toolCards.find((c) => c.querySelector('.tool-name')?.textContent === 'browser');
   assert.ok(browserCard);
   browserCard.click();
   const browserParamNames = doc.querySelectorAll('#tool-modal-params .tool-param-name').map((n) => n.textContent);
-  assert.deepEqual(browserParamNames, ['action', 'arguments', 'conversation_id']);
+  assert.deepEqual(browserParamNames, ['app', 'pid', 'window_id', 'profile', 'steps', 'conversation_id']);
 
   const appsCard = toolCards.find((c) => c.querySelector('.tool-name')?.textContent === 'apps');
   assert.ok(appsCard);
@@ -719,7 +724,7 @@ test('Settings #tab-mcp renders & saves packed / packed+browser profiles, classi
   await flushMicrotasks();
   await flushMicrotasks();
   assert.deepEqual(savedPatches.at(-1), { toolProfile: 'packed+browser' });
-  assert.equal(doc.getElementById('kpi-profile-sub').textContent, '5 / 6 工具启用');
+  assert.equal(doc.getElementById('kpi-profile-sub').textContent, '5 / 5 工具启用');
   assert.match(doc.getElementById('mcp-packed-banner-desc').textContent, /browser/);
 
   // Save failure rolls back and shows explicit .toast.error
@@ -757,8 +762,10 @@ test('Settings #card-driver-cockpit renders truthful cua-perception extension st
   let driverPayload = {
     ok: true,
     available: true,
-    version: '0.77.1',
-    update: { current_version: '0.77.1', latest_version: '0.77.1', update_available: false },
+    version: '0.88.2',
+    minSupportedVersion: '0.88.0',
+    versionSupported: true,
+    update: { current_version: '0.88.2', latest_version: '0.88.2', update_available: false },
     channel: { current_channel: 'stable', selected_channel: 'stable' },
     capabilities: { packedMcp: true, legacyMcpFlag: true },
     extensions: [
@@ -839,9 +846,9 @@ test('Settings #card-driver-cockpit renders truthful cua-perception extension st
   await flushMicrotasks();
   await flushMicrotasks();
 
-  // Case 1: 0.77.1 + cua-perception not installed
+  // Case 1: 0.88.2 + cua-perception not installed
   assert.equal(doc.getElementById('driver-packed-cap-pill').classList.contains('hidden'), false);
-  assert.equal(doc.getElementById('driver-packed-cap-pill').textContent, '0.77+ Packed MCP');
+  assert.equal(doc.getElementById('driver-packed-cap-pill').textContent, '0.88+ 协议就绪');
   assert.equal(doc.getElementById('driver-ext-status-pill').textContent, '未安装');
   assert.equal(doc.getElementById('driver-ext-status-pill').classList.contains('ok'), false);
   assert.match(doc.getElementById('driver-ext-desc').textContent, /CUA_DRIVER_PERCEPTION_CATALOG/);
@@ -870,8 +877,9 @@ test('Settings #card-driver-cockpit renders truthful cua-perception extension st
   assert.equal(doc.getElementById('driver-ext-status-pill').classList.contains('ok'), true);
   assert.match(doc.getElementById('driver-ext-desc').textContent, /已就绪/);
 
-  // English switch updates installed pill cleanly
+  // English switch updates installed pill & modern capability pill cleanly
   sandbox.AgyCuI18n.setLang('en');
+  assert.equal(doc.getElementById('driver-packed-cap-pill').textContent, '0.88+ Ready');
   assert.equal(doc.getElementById('driver-ext-status-pill').textContent, 'Installed v0.2.1');
   assert.match(doc.getElementById('driver-ext-desc').textContent, /parse_visual_regions/);
 
@@ -898,10 +906,11 @@ test('Settings #card-driver-cockpit renders truthful cua-perception extension st
   assert.equal(doc.getElementById('driver-ext-status-pill').classList.contains('warn'), true);
   assert.match(doc.getElementById('driver-ext-desc').textContent, /helper missing/);
 
-  // Case 4: older driver <= 0.76 (extensions empty, capabilities.packedMcp === false)
+  // Case 4: older driver <= 0.76 (extensions empty, versionSupported: false, capabilities.packedMcp === false)
   driverPayload = {
     ...driverPayload,
     version: '0.76.0',
+    versionSupported: false,
     capabilities: { packedMcp: false, legacyMcpFlag: false },
     extensions: [],
   };

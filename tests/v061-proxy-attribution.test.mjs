@@ -300,7 +300,7 @@ test('2. P1-1: dispatchShards isolates concurrent conversations/sessions while p
         if (msg.method === 'tools/call') {
           upstreamOrder.push(`${msg.id}:${msg.params.name}`);
           const sc =
-            msg.params.name === 'browser_navigate'
+            msg.params.name === 'get_browser_state'
               ? { ok: true, target_id: 'target-f', pid: 400, window_id: 500 }
               : { ok: true, id: msg.id };
           proc.stdout.write(
@@ -315,8 +315,8 @@ test('2. P1-1: dispatchShards isolates concurrent conversations/sessions while p
 
     // Seed browserTargetMap for conv-f and sessionTargets for conv-g before blocking Chat A.
     await h.sendWithId(10, 'tools/call', {
-      name: 'browser_navigate',
-      arguments: { url: 'https://example.com', conversation_id: 'conv-f' },
+      name: 'get_browser_state',
+      arguments: { pid: 400, window_id: 500, conversation_id: 'conv-f' },
     });
     await h.sendWithId(11, 'tools/call', {
       name: 'get_window_state',
@@ -355,12 +355,12 @@ test('2. P1-1: dispatchShards isolates concurrent conversations/sessions while p
     });
     const pE = h.sendWithId(33, 'tools/call', {
       name: 'browser',
-      arguments: { action: 'browser_click', arguments: { conversation_id: 'conv-e', target_id: 't-e' } },
+      arguments: { action: 'browser_cdp', arguments: { conversation_id: 'conv-e', target_id: 't-e', method: 'Page.reload' } },
     });
     // Chat F omits conversation_id and uses only target_id cached in browserTargetMap -> resolves to conv-f!
     const pF = h.sendWithId(34, 'tools/call', {
-      name: 'browser_click',
-      arguments: { target_id: 'target-f' },
+      name: 'browser_cdp',
+      arguments: { target_id: 'target-f', tab_id: 'tab-1', method: 'Page.reload' },
     });
 
     const [rB, rC, rD, rE, rF] = await Promise.race([
@@ -826,15 +826,14 @@ test('4. P1-4 (Proxy half): meta.resumeNote is delivered on isError, ended, and 
   }
 });
 
-test('5. P1-6: strips nested arguments.conversation_id/_conversation_id on packed browser & recording while preserving arguments.session and attributing before strip', async () => {
+test('5. P1-6: strips top-level & nested conversation_id/_conversation_id and top-level session on packed browser while preserving arguments.session and attributing before strip', async () => {
   const upstreamCalls = [];
   const activities = [];
   const preflights = [];
 
   const h = createProxyHarness({
     profile: 'packed+browser',
-    extraTools: 'recording',
-    binaryPath: '/fake/cua-driver-077',
+    binaryPath: '/fake/cua-driver-088',
     onToolActivity: (ev) => activities.push(ev),
     onPreflight: async (payload) => {
       preflights.push(payload);
@@ -847,7 +846,7 @@ test('5. P1-6: strips nested arguments.conversation_id/_conversation_id on packe
             `${JSON.stringify({
               jsonrpc: '2.0',
               id: msg.id,
-              result: { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'cua-driver', version: '0.77.1' } },
+              result: { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'cua-driver', version: '0.88.2' } },
             })}\n`,
           );
           return;
@@ -872,7 +871,7 @@ test('5. P1-6: strips nested arguments.conversation_id/_conversation_id on packe
     await h.send('tools/call', {
       name: 'browser',
       arguments: {
-        action: 'browser_click',
+        action: 'browser_cdp',
         conversation_id: 'conv-top',
         session: 'top-strip-me',
         arguments: {
@@ -880,6 +879,7 @@ test('5. P1-6: strips nested arguments.conversation_id/_conversation_id on packe
           _conversation_id: 'conv-nested-2',
           session: 'keep-browser-session',
           target_id: 'tab-1',
+          method: 'Page.reload',
         },
       },
     });
@@ -888,10 +888,11 @@ test('5. P1-6: strips nested arguments.conversation_id/_conversation_id on packe
     assert.deepEqual(upstreamCalls[0], {
       name: 'browser',
       arguments: {
-        action: 'browser_click',
+        action: 'browser_cdp',
         arguments: {
           session: 'keep-browser-session',
           target_id: 'tab-1',
+          method: 'Page.reload',
         },
       },
     });
@@ -900,11 +901,12 @@ test('5. P1-6: strips nested arguments.conversation_id/_conversation_id on packe
     await h.send('tools/call', {
       name: 'browser',
       arguments: {
-        action: 'browser_click',
+        action: 'browser_cdp',
         arguments: {
           conversation_id: 'conv-nested-only',
           session: 'keep-browser-session-2',
           target_id: 'tab-2',
+          method: 'Page.reload',
         },
       },
     });
@@ -912,10 +914,11 @@ test('5. P1-6: strips nested arguments.conversation_id/_conversation_id on packe
     assert.deepEqual(upstreamCalls[1], {
       name: 'browser',
       arguments: {
-        action: 'browser_click',
+        action: 'browser_cdp',
         arguments: {
           session: 'keep-browser-session-2',
           target_id: 'tab-2',
+          method: 'Page.reload',
         },
       },
     });
@@ -926,35 +929,35 @@ test('5. P1-6: strips nested arguments.conversation_id/_conversation_id on packe
     assert.equal(nestedStart?.conversationId, 'conv-nested-only');
     assert.equal(nestedFinish?.conversationId, 'conv-nested-only');
 
-    // 3. recording with nested _conversation_id + session -> strips _conversation_id, keeps arguments.session, extracts convId!
+    // 3. Modern 0.88.2 top-level declarative packed browser with _conversation_id + session -> strips both before upstream and attributes before strip!
     await h.send('tools/call', {
-      name: 'recording',
+      name: 'browser',
       arguments: {
-        action: 'start',
-        arguments: {
-          _conversation_id: 'conv-rec-nested',
-          session: 'keep-rec-session',
-          pid: 5555,
-        },
+        app: 'Google Chrome',
+        pid: 5555,
+        window_id: 9002,
+        _conversation_id: 'conv-browser-top',
+        session: 'top-browser-session',
+        steps: [{ click: { selector: '#go' } }],
       },
     });
 
     assert.deepEqual(upstreamCalls[2], {
-      name: 'recording',
+      name: 'browser',
       arguments: {
-        action: 'start',
-        arguments: {
-          session: 'keep-rec-session',
-          pid: 5555,
-        },
+        app: 'Google Chrome',
+        pid: 5555,
+        window_id: 9002,
+        steps: [{ click: { selector: '#go' } }],
       },
     });
-    const recStart = activities.find((a) => a.tool === 'recording' && a.phase === 'start');
-    const recFinish = activities.find((a) => a.tool === 'recording' && a.phase === 'finish');
-    assert.equal(recStart?.conversationId, 'conv-rec-nested');
-    assert.equal(recStart?.session, 'keep-rec-session');
-    assert.equal(recFinish?.conversationId, 'conv-rec-nested');
-    assert.equal(recFinish?.session, 'keep-rec-session');
+    assert.equal(preflights[2].conversationId, 'conv-browser-top');
+    assert.equal(preflights[2].session, 'top-browser-session');
+    const topStart = activities.find((a) => a.tool === 'browser' && a.phase === 'start' && a.pid === 5555 && a.windowId === 9002);
+    const topFinish = activities.find((a) => a.tool === 'browser' && a.phase === 'finish' && a.pid === 5555 && a.windowId === 9002);
+    assert.equal(topStart?.conversationId, 'conv-browser-top');
+    assert.equal(topStart?.session, 'top-browser-session');
+    assert.equal(topFinish?.conversationId, 'conv-browser-top');
   } finally {
     h.proxy.close();
   }

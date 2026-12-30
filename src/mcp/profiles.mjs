@@ -1,22 +1,35 @@
-// Curated MCP tool profiles to cut schema token overhead and avoid browser-tool conflicts (`src/mcp/profiles.mjs`).
+// Curated MCP tool profiles aligned strictly with `cua-driver >= 0.88.0` (verified on `0.88.2`) (`src/mcp/profiles.mjs`).
+
+export const LOCAL_SYNTHETIC_TOOLS = Object.freeze([
+  'annotate_screen',
+  'wait_for_user_step',
+]);
 
 export const PACKED_CORE_TOOLS = Object.freeze([
   'apps',
   'computer',
-  'annotate_screen',
-  'wait_for_user_step',
+  ...LOCAL_SYNTHETIC_TOOLS,
 ]);
+
+export const PACKED_DESKTOP_TOOLS = PACKED_CORE_TOOLS;
 
 export const PACKED_BROWSER_TOOLS = Object.freeze([
   'apps',
   'computer',
   'browser',
-  'annotate_screen',
-  'wait_for_user_step',
+  ...LOCAL_SYNTHETIC_TOOLS,
 ]);
 
+// Exact 3 browser tools exposed by `cua-driver 0.88.2 mcp --legacy-mcp`.
+export const BROWSER_TOOLS = Object.freeze([
+  'browser_prepare',
+  'get_browser_state',
+  'browser_cdp',
+]);
+
+// Exact 35 non-browser tools exposed by `cua-driver 0.88.2 mcp --legacy-mcp` + 2 local synthetic coaching tools.
 export const DESKTOP_CORE_TOOLS = Object.freeze([
-  // App & Window Management
+  // App & Window Management (7)
   'list_apps',
   'list_windows',
   'launch_app',
@@ -25,82 +38,73 @@ export const DESKTOP_CORE_TOOLS = Object.freeze([
   'set_window_frame',
   'agent_display',
 
-  // Observation & Verification
+  // Observation & Perception (3)
   'get_window_state',
   'get_desktop_state',
-  'verify_state',
-  'zoom',
-  'get_screen_size',
   'parse_visual_regions',
 
-  // Batched & Direct Input + Native Menus
+  // Batched & Direct Input + Native Menus (9)
   'run_steps',
-  'run_script',
   'click',
-  'double_click',
-  'right_click',
+  'hover',
   'drag',
+  'scroll',
   'type_text',
   'press_key',
-  'hotkey',
   'set_value',
-  'scroll',
   'invoke_menu',
 
-  // Clipboard
+  // Clipboard (2)
   'clipboard_read',
   'clipboard_write',
 
-  // Session & Diagnostics
+  // Session & Recording (7)
   'start_session',
   'end_session',
   'get_session',
   'list_sessions',
+  'start_recording',
+  'stop_recording',
+  'get_recording_state',
+
+  // Config, Agent Cursor & Diagnostics (7)
+  'get_config',
+  'set_config',
+  'set_agent_cursor',
+  'get_agent_cursor_state',
   'check_permissions',
   'health_report',
-  'get_guide',
+  'check_for_update',
 
-  // Local Synthetic Guidance & Interactive Coaching (AGY Computer Use v0.4.0 / v0.5.0)
-  'annotate_screen',
-  'wait_for_user_step',
+  // Local Synthetic Guidance & Interactive Coaching (2)
+  ...LOCAL_SYNTHETIC_TOOLS,
 ]);
 
+// Exact 38 tools of `cua-driver 0.88.2 mcp --legacy-mcp` + 2 local synthetic coaching tools.
 export const DESKTOP_BROWSER_TOOLS = Object.freeze([
   ...DESKTOP_CORE_TOOLS,
-  // Curated Browser Tools (12 real cua-driver browser tools)
-  'page',
-  'get_browser_state',
-  'browser_prepare',
-  'browser_navigate',
-  'browser_motion_policy',
-  'browser_click',
-  'browser_type',
-  'browser_select',
-  'browser_dialog',
-  'browser_set_input_files',
-  'browser_download',
-  'browser_pointer',
+  ...BROWSER_TOOLS,
 ]);
 
+// Clean 16-tool minimal subset of `cua-driver 0.88.2` + 2 local synthetic coaching tools.
 export const MINIMAL_TOOLS = Object.freeze([
   'list_apps',
   'list_windows',
-  'launch_app',
-  'set_window_frame',
-  'agent_display',
   'get_window_state',
-  'verify_state',
+  'get_desktop_state',
+  'launch_app',
+  'bring_to_front',
+  'agent_display',
+  'set_window_frame',
+  'click',
+  'hover',
+  'drag',
+  'scroll',
+  'type_text',
+  'press_key',
+  'set_value',
   'run_steps',
-  'run_script',
-  'invoke_menu',
-  'clipboard_read',
-  'clipboard_write',
-  'start_session',
-  'end_session',
-  'check_permissions',
-  'get_guide',
-  'annotate_screen',
-  'wait_for_user_step',
+  ...LOCAL_SYNTHETIC_TOOLS,
 ]);
 
 const PACKED_CORE_SET = new Set(PACKED_CORE_TOOLS);

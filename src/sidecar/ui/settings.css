@@ -1395,6 +1395,98 @@ body {
   font-weight: 450;
 }
 
+/* 0.88+ Accessibility Scope Hint, Doctor Probe Chips & Tuning Inputs */
+.perm-scope-hint {
+  margin-top: 7px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--s-warn-border);
+  background: var(--s-warn-subtle);
+  color: var(--s-warn);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.driver-probes-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--s-well-border);
+  background: var(--s-well);
+}
+
+.driver-probes-summary {
+  font-size: 12px;
+  font-weight: 560;
+  color: var(--s-muted);
+}
+
+.driver-probes-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.driver-probe-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 9999px;
+  border: 1px solid var(--s-border);
+  background: var(--s-card);
+  color: var(--s-muted);
+  font-family: var(--s-mono);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.driver-probe-chip .probe-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--s-muted);
+  flex-shrink: 0;
+}
+
+.driver-probe-chip.is-ok {
+  border-color: var(--s-live-border);
+  background: var(--s-live-subtle);
+  color: var(--s-live);
+}
+
+.driver-probe-chip.is-ok .probe-dot {
+  background: var(--s-live);
+}
+
+.driver-probe-chip.is-warn {
+  border-color: var(--s-warn-border);
+  background: var(--s-warn-subtle);
+  color: var(--s-warn);
+}
+
+.driver-probe-chip.is-warn .probe-dot {
+  background: var(--s-warn);
+}
+
+.driver-probe-chip.is-fail {
+  border-color: var(--s-danger-border);
+  background: var(--s-danger-soft);
+  color: var(--s-danger);
+}
+
+.driver-probe-chip.is-fail .probe-dot {
+  background: var(--s-danger);
+}
+
+.tuning-num-input {
+  width: 96px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
 /* Responsive */
 @media (max-width: 780px) {
   .kpi-grid {

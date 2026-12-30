@@ -79,6 +79,12 @@
     'aux.mission.attention': 'Needs Attention',
     'aux.mission.running': 'Running',
     'aux.mission.idle': 'Standby',
+    'aux.lb_hd_crop': 'HD Crop',
+    'aux.lb_hd_crop_tip': 'Load native HD pre-resize region crop for current viewport',
+    'aux.lb_hd_crop_active': 'Native HD crop active',
+    'aux.lb_hd_crop_fail': 'HD crop failed: {err}',
+    'aux.act_browser_isolated': 'Isolated',
+    'aux.act_browser_steps': '{n} steps',
   });
   const formatTemplate = (str, vars) => {
     if (!vars || typeof str !== 'string') return str;
@@ -148,6 +154,14 @@
     pipCursor: null,
     pipCursorTarget: null,
     frameSize: null,
+    lastFrameWidth: 0,
+    lastFrameHeight: 0,
+    lastFrameOriginalWidth: 0,
+    lastFrameOriginalHeight: 0,
+    hdCropActive: false,
+    hdCropBusy: false,
+    hdCropReqSeq: 0,
+    hdCropTargetKey: '',
     paused: false,
     expanded: IS_VIEWER,
     fpsMode: 'auto',
@@ -414,6 +428,8 @@
     lbZoomOut: document.getElementById('lb-zoom-out'),
     lbZoomReset: document.getElementById('lb-zoom-reset'),
     lbZoomLabel: document.getElementById('lb-zoom-label'),
+    btnLbHdCrop: document.getElementById('btn-lb-hd-crop'),
+    lbHdCropLabel: document.getElementById('lb-hd-crop-label'),
     lbCopySnap: document.getElementById('lb-copy-snap'),
     lbPopout: document.getElementById('lb-popout'),
     lbClose: document.getElementById('lb-close'),
@@ -429,6 +445,10 @@
     toast: document.getElementById('toast'),
   };
 
+  let hdCropBitmap = null;
+  let hdCropNormRect = null;
+  let hdCropRepaintRafId = 0;
+
   const viewport = createViewportController({
     previewCanvas: el.previewCanvas,
     lbCanvas: el.lbCanvas,
@@ -440,6 +460,10 @@
       repositionActiveVirtualCursor();
       repositionXrayOverlay();
       repositionAnnotationsOverlay();
+      syncHdCropUI();
+      if (state.hdCropActive && hdCropBitmap) {
+        scheduleHdCropRepaint();
+      }
     },
   });
 
@@ -498,9 +522,311 @@
   }
 
   function hideAllVirtualCursors({ resetSeq = false } = {}) {
-    if (resetSeq) state.pipCursorTarget = null;
+    if (resetSeq) {
+      state.pipCursorTarget = null;
+      state.lastFrameWidth = 0;
+      state.lastFrameHeight = 0;
+      state.lastFrameOriginalWidth = 0;
+      state.lastFrameOriginalHeight = 0;
+      clearHdCrop({ resumeStream: false });
+    }
     stageCursorOverlay?.hide({ resetSeq });
     lbCursorOverlay?.hide({ resetSeq });
+  }
+
+  function cancelHdCropRepaint() {
+    if (hdCropRepaintRafId) {
+      if (typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(hdCropRepaintRafId);
+      }
+      hdCropRepaintRafId = 0;
+    }
+  }
+
+  function computeHdCropRect() {
+    if (!el.lbViewport) return null;
+    const rect = el.lbViewport.getBoundingClientRect?.();
+    if (!rect || !Number.isFinite(rect.width) || !Number.isFinite(rect.height) || rect.width < 4 || rect.height < 4) {
+      return null;
+    }
+    const win = getSelectedWindow();
+    const baseW = Number(
+      state.lastFrameOriginalWidth > 16
+        ? state.lastFrameOriginalWidth
+        : win?.bounds?.width > 16
+          ? win.bounds.width
+          : state.activeTargetBounds?.width > 16
+            ? state.activeTargetBounds.width
+            : state.lastFrameWidth > 16
+              ? state.lastFrameWidth
+              : state.frameSize?.width || 0,
+    );
+    const baseH = Number(
+      state.lastFrameOriginalHeight > 16
+        ? state.lastFrameOriginalHeight
+        : win?.bounds?.height > 16
+          ? win.bounds.height
+          : state.activeTargetBounds?.height > 16
+            ? state.activeTargetBounds.height
+            : state.lastFrameHeight > 16
+              ? state.lastFrameHeight
+              : state.frameSize?.height || 0,
+    );
+    if (!Number.isFinite(baseW) || !Number.isFinite(baseH) || baseW < 16 || baseH < 16) {
+      return null;
+    }
+
+    const origW = Math.round(baseW);
+    const origH = Math.round(baseH);
+    const boxW = Number(rect.width);
+    const boxH = Number(rect.height);
+    const contain = SHARED.computeContainRect(boxW, boxH, origW, origH);
+    if (contain.width < 2 || contain.height < 2) return null;
+
+    const tf = typeof viewport.getTransform === 'function' ? viewport.getTransform() : { zoom: 1, panX: 0, panY: 0 };
+    const zoomRaw = Number(tf?.zoom);
+    const zoom = Number.isFinite(zoomRaw) && zoomRaw > 0 ? zoomRaw : 1;
+    const panX = Number.isFinite(Number(tf?.panX)) ? Number(tf.panX) : 0;
+    const panY = Number.isFinite(Number(tf?.panY)) ? Number(tf.panY) : 0;
+
+    const rawLeft = boxW / 2 + (0 - boxW / 2 - panX) / zoom;
+    const rawRight = boxW / 2 + (boxW - boxW / 2 - panX) / zoom;
+    const rawTop = boxH / 2 + (0 - boxH / 2 - panY) / zoom;
+    const rawBottom = boxH / 2 + (boxH - boxH / 2 - panY) / zoom;
+
+    const nx0 = Math.max(0, Math.min(1, (rawLeft - contain.left) / contain.width));
+    const nx1 = Math.max(0, Math.min(1, (rawRight - contain.left) / contain.width));
+    const ny0 = Math.max(0, Math.min(1, (rawTop - contain.top) / contain.height));
+    const ny1 = Math.max(0, Math.min(1, (rawBottom - contain.top) / contain.height));
+
+    let x = Math.round(nx0 * origW);
+    let y = Math.round(ny0 * origH);
+    let width = Math.round((nx1 - nx0) * origW);
+    let height = Math.round((ny1 - ny0) * origH);
+
+    if (width < 16) width = Math.min(origW, 16);
+    if (height < 16) height = Math.min(origH, 16);
+    x = Math.max(0, Math.min(origW - width, x));
+    y = Math.max(0, Math.min(origH - height, y));
+    width = Math.max(16, Math.min(origW - x, width));
+    height = Math.max(16, Math.min(origH - y, height));
+
+    return {
+      x,
+      y,
+      width,
+      height,
+      origW,
+      origH,
+      u0: x / origW,
+      v0: y / origH,
+      u1: (x + width) / origW,
+      v1: (y + height) / origH,
+    };
+  }
+
+  function drawHdCropToCanvas({ clear = true } = {}) {
+    if (!state.hdCropActive || !hdCropBitmap || !el.lbCanvas) return;
+    const canvasRect = el.lbCanvas.getBoundingClientRect?.();
+    const vpRect = el.lbViewport?.getBoundingClientRect?.();
+    const rect =
+      canvasRect && Number.isFinite(canvasRect.width) && canvasRect.width >= 2 && canvasRect.height >= 2
+        ? canvasRect
+        : vpRect;
+    if (!rect || !Number.isFinite(rect.width) || !Number.isFinite(rect.height) || rect.width < 2 || rect.height < 2) {
+      return;
+    }
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const targetW = Math.round(rect.width * dpr);
+    const targetH = Math.round(rect.height * dpr);
+    if (el.lbCanvas.width !== targetW || el.lbCanvas.height !== targetH) {
+      el.lbCanvas.width = targetW;
+      el.lbCanvas.height = targetH;
+    }
+    const ctx = el.lbCanvas.getContext?.('2d');
+    if (!ctx) return;
+
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    if (clear) {
+      ctx.clearRect(0, 0, targetW, targetH);
+    }
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+
+    if (hdCropNormRect) {
+      const boxW = Number(rect.width);
+      const boxH = Number(rect.height);
+      const srcW = hdCropNormRect.baseW || hdCropBitmap.width;
+      const srcH = hdCropNormRect.baseH || hdCropBitmap.height;
+      const contain = SHARED.computeContainRect(boxW, boxH, srcW, srcH);
+      const tf = typeof viewport.getTransform === 'function' ? viewport.getTransform() : { zoom: 1, panX: 0, panY: 0 };
+      const zoomRaw = Number(tf?.zoom);
+      const zoom = Number.isFinite(zoomRaw) && zoomRaw > 0 ? zoomRaw : 1;
+      const panX = Number.isFinite(Number(tf?.panX)) ? Number(tf.panX) : 0;
+      const panY = Number.isFinite(Number(tf?.panY)) ? Number(tf.panY) : 0;
+
+      const drawW = contain.width * zoom;
+      const drawH = contain.height * zoom;
+      const originX = (boxW - drawW) / 2 + panX;
+      const originY = (boxH - drawH) / 2 + panY;
+
+      const dx = (originX + hdCropNormRect.u0 * drawW) * dpr;
+      const dy = (originY + hdCropNormRect.v0 * drawH) * dpr;
+      const dw = (hdCropNormRect.u1 - hdCropNormRect.u0) * drawW * dpr;
+      const dh = (hdCropNormRect.v1 - hdCropNormRect.v0) * drawH * dpr;
+      if (dw >= 1 && dh >= 1) {
+        ctx.drawImage(hdCropBitmap, dx, dy, dw, dh);
+      }
+    } else {
+      const baseScale = Math.min(targetW / hdCropBitmap.width, targetH / hdCropBitmap.height);
+      const dw = hdCropBitmap.width * baseScale;
+      const dh = hdCropBitmap.height * baseScale;
+      ctx.drawImage(hdCropBitmap, (targetW - dw) / 2, (targetH - dh) / 2, dw, dh);
+    }
+    ctx.restore();
+  }
+
+  function scheduleHdCropRepaint() {
+    if (!state.hdCropActive || !hdCropBitmap || unloaded) return;
+    cancelHdCropRepaint();
+    const run = () => {
+      hdCropRepaintRafId = 0;
+      if (state.hdCropActive && hdCropBitmap && !unloaded) {
+        drawHdCropToCanvas({ clear: false });
+      }
+    };
+    Promise.resolve().then(() => {
+      if (!state.hdCropActive || !hdCropBitmap || unloaded) return;
+      if (typeof requestAnimationFrame === 'function') {
+        hdCropRepaintRafId = requestAnimationFrame(run);
+      } else {
+        run();
+      }
+    });
+  }
+
+  function clearHdCrop({ resumeStream = false } = {}) {
+    const wasActive = Boolean(state.hdCropActive || state.hdCropBusy || hdCropBitmap);
+    state.hdCropReqSeq += 1;
+    state.hdCropActive = false;
+    state.hdCropBusy = false;
+    state.hdCropTargetKey = '';
+    cancelHdCropRepaint();
+    if (hdCropBitmap) {
+      hdCropBitmap.close?.();
+      hdCropBitmap = null;
+    }
+    hdCropNormRect = null;
+    if (el.btnLbHdCrop) {
+      const tf = typeof viewport.getTransform === 'function' ? viewport.getTransform() : { zoom: 1, panX: 0, panY: 0 };
+      const isOpen = Boolean(state.expanded || IS_VIEWER);
+      const show = Boolean(isOpen && Number(tf?.zoom || 1) >= 1.5);
+      el.btnLbHdCrop.classList.toggle('hidden', !show);
+      el.btnLbHdCrop.classList.remove('active', 'is-busy');
+      el.btnLbHdCrop.disabled = !Boolean(state.selected?.pid && state.selected?.windowId);
+      el.btnLbHdCrop.setAttribute('aria-pressed', 'false');
+    }
+    if (wasActive) {
+      state.lastEtag = '';
+      if (state.expanded || IS_VIEWER) {
+        viewport.scheduleRender();
+      }
+      if (resumeStream && !state.paused && (IS_VIEWER || state.previewOpen || state.expanded)) {
+        scheduleNextFrame(10);
+      }
+    }
+  }
+
+  function syncHdCropUI() {
+    if (!el.btnLbHdCrop) return;
+    const tf = typeof viewport.getTransform === 'function' ? viewport.getTransform() : { zoom: 1, panX: 0, panY: 0 };
+    const zoom = Number(tf?.zoom || 1);
+    const isOpen = Boolean(state.expanded || IS_VIEWER);
+    const hasTarget = Boolean(state.selected?.pid && state.selected?.windowId);
+    const curTargetKey = hasTarget ? `${state.selected.pid}:${state.selected.windowId}` : '';
+
+    if (
+      state.hdCropActive &&
+      (!isOpen || zoom < 1.5 || !hasTarget || (state.hdCropTargetKey && curTargetKey !== state.hdCropTargetKey))
+    ) {
+      clearHdCrop({ resumeStream: isOpen && hasTarget });
+      return;
+    }
+
+    const show = Boolean(isOpen && zoom >= 1.5);
+    el.btnLbHdCrop.classList.toggle('hidden', !show);
+    el.btnLbHdCrop.classList.toggle('active', Boolean(state.hdCropActive));
+    el.btnLbHdCrop.classList.toggle('is-busy', Boolean(state.hdCropBusy));
+    el.btnLbHdCrop.disabled = Boolean(state.hdCropBusy || !hasTarget);
+    el.btnLbHdCrop.setAttribute('aria-pressed', state.hdCropActive ? 'true' : 'false');
+    el.btnLbHdCrop.title = t('aux.lb_hd_crop_tip');
+    if (el.lbHdCropLabel) {
+      el.lbHdCropLabel.textContent = t('aux.lb_hd_crop');
+    }
+  }
+
+  async function toggleHdCrop() {
+    if (state.hdCropBusy) return;
+    if (state.hdCropActive) {
+      clearHdCrop({ resumeStream: true });
+      return;
+    }
+    if (!state.selected?.pid || !state.selected?.windowId) {
+      showToast(t('aux.lb_hd_crop_fail', { err: t('aux.stage_no_window') }), { isError: true });
+      return;
+    }
+    const crop = computeHdCropRect();
+    if (!crop) {
+      showToast(t('aux.lb_hd_crop_fail', { err: 'invalid_region' }), { isError: true });
+      return;
+    }
+
+    const { pid, windowId } = state.selected;
+    const reqSeq = ++state.hdCropReqSeq;
+    state.hdCropActive = true;
+    state.hdCropBusy = true;
+    state.hdCropTargetKey = `${pid}:${windowId}`;
+    syncHdCropUI();
+
+    try {
+      const url = `/api/frame?pid=${pid}&window_id=${windowId}&dim=1600&format=png&nocache=1&region=${crop.x},${crop.y},${crop.width},${crop.height}`;
+      const res = await apiFetch(url);
+      if (reqSeq !== state.hdCropReqSeq || !state.hdCropActive || unloaded) return;
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson?.error || `HTTP ${res.status}`);
+      }
+      const blob = await res.blob();
+      if (reqSeq !== state.hdCropReqSeq || !state.hdCropActive || unloaded) return;
+      const bitmap = await createImageBitmap(blob);
+      if (reqSeq !== state.hdCropReqSeq || !state.hdCropActive || unloaded) {
+        bitmap.close?.();
+        return;
+      }
+      if (hdCropBitmap) {
+        hdCropBitmap.close?.();
+      }
+      hdCropBitmap = bitmap;
+      hdCropNormRect = {
+        u0: crop.u0,
+        v0: crop.v0,
+        u1: crop.u1,
+        v1: crop.v1,
+        baseW: crop.origW,
+        baseH: crop.origH,
+      };
+      state.hdCropBusy = false;
+      stopFrameLoop();
+      drawHdCropToCanvas({ clear: true });
+      if (el.stageEmpty) el.stageEmpty.classList.add('hidden');
+      syncHdCropUI();
+      showToast(t('aux.lb_hd_crop_active'));
+    } catch (err) {
+      if (reqSeq !== state.hdCropReqSeq || unloaded) return;
+      clearHdCrop({ resumeStream: true });
+      showToast(t('aux.lb_hd_crop_fail', { err: err?.message || 'failed' }), { isError: true });
+    }
   }
 
   function repositionActiveVirtualCursor() {
@@ -823,6 +1149,7 @@
 
     syncRecordingUI();
     syncXrayUI();
+    syncHdCropUI();
     syncSseIndicator();
     renderMissionControl();
   }
@@ -1056,6 +1383,7 @@
           syncControlsUI,
           setTakeoverMode: (...args) => coopUiCtrl.setTakeoverMode(...args),
           clearXrayOverlay: (...args) => xrayCtrl.clearXrayOverlay(...args),
+          clearHdCrop,
           applyCoopState: (...args) => coopUiCtrl.applyCoopState(...args),
           applyGuardrailEvent: (...args) => coopUiCtrl.applyGuardrailEvent(...args),
           applyAnnotationsState: (...args) => annotationsCtrl.applyAnnotationsState(...args),
@@ -1095,6 +1423,7 @@
   function openLightbox() {
     if (IS_VIEWER || !el.lightbox) return;
     if (!state.selected && !viewport.hasFrame) return;
+    clearHdCrop({ resumeStream: false });
     state.expanded = true;
     state.lastEtag = '';
     stageCursorOverlay?.hide();
@@ -1102,6 +1431,7 @@
     viewport.resetZoom();
     syncVirtualCursors();
     syncXrayUI();
+    syncHdCropUI();
     syncTakeoverUI();
     syncAgentPauseUI();
     syncGuardrailUI();
@@ -1121,12 +1451,14 @@
     if (IS_VIEWER || !el.lightbox) return;
     state.expanded = false;
     state.lastEtag = '';
+    clearHdCrop({ resumeStream: false });
     lbCursorOverlay?.hide();
     setTakeoverMode(false, { silent: true, restoreXray: false });
     clearXrayOverlay({ disable: true });
     el.lightbox.classList.add('hidden');
     viewport.scheduleRender();
     syncVirtualCursors();
+    syncHdCropUI();
     syncAgentPauseUI();
     syncGuardrailUI();
     syncGuidedStepUI();
@@ -1543,6 +1875,7 @@
     el.btnRevokeInline?.addEventListener('click', onRevokeClick);
 
     el.lbClose?.addEventListener('click', closeLightbox);
+    el.btnLbHdCrop?.addEventListener('click', () => void toggleHdCrop());
     viewport.wireInteractions({
       lbZoomIn: el.lbZoomIn,
       lbZoomOut: el.lbZoomOut,
@@ -1652,6 +1985,7 @@
       macrosCtrl.destroy();
       recordingsCtrl.destroy();
       stopRecDurationTimer();
+      clearHdCrop({ resumeStream: false });
       toastCtrl.hide();
       clearTimeout(state.revokeTimer);
       state.revokeTimer = null;
@@ -1719,6 +2053,7 @@
 
   // Boot
   I18N?.applyDom();
+  syncHdCropUI();
   if (!IS_VIEWER) {
     syncAgentPauseUI();
     syncGuardrailUI();
@@ -1735,6 +2070,7 @@
     renderActivityTimeline();
     renderSessionsPanel();
     syncControlsUI();
+    syncHdCropUI();
     if (!IS_VIEWER) {
       syncAgentPauseUI();
       syncGuardrailUI();

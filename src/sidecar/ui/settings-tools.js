@@ -1,9 +1,138 @@
-// Tools Policy Catalog, Packed 96.6% Guide Banner, Perf Sparkline & Tool Detail Modal (`src/sidecar/ui/settings-tools.js`).
+// Tools Policy Catalog, Packed Guide Banner, Perf Sparkline + Waterfall & Tool Detail Modal (`src/sidecar/ui/settings-tools.js`).
 // Classic non-module IIFE (zero ES module imports) so it runs identically in Electron plugin://, WKWebView, and Chromium.
 (function (globalScope) {
   const DEFAULT_PACKED_CORE_TOOLS = ['apps', 'computer', 'annotate_screen', 'wait_for_user_step'];
   const DEFAULT_PACKED_BROWSER_TOOLS = ['apps', 'computer', 'browser', 'annotate_screen', 'wait_for_user_step'];
-  const PACKED_SURFACE_ORDER = ['apps', 'computer', 'browser', 'recording', 'annotate_screen', 'wait_for_user_step'];
+  const PACKED_SURFACE_ORDER = ['apps', 'computer', 'browser', 'annotate_screen', 'wait_for_user_step'];
+
+  // Exact cua-driver 0.88.2 legacy tool catalog (38 upstream tools + 2 local synthetic coaching tools).
+  const FALLBACK_TOOLS = Object.freeze([
+    // App & Window Management (7)
+    { name: 'list_apps', bytes: 820, summary: 'List running desktop applications and process IDs.', description: '', params: [] },
+    { name: 'list_windows', bytes: 1120, summary: 'List visible windows with PID, window ID, bounds, and title.', description: '', params: [] },
+    { name: 'launch_app', bytes: 980, summary: 'Launch or activate an application by name or bundle ID.', description: '', params: [] },
+    { name: 'kill_app', bytes: 760, summary: 'Terminate an application process by PID or name.', description: '', params: [] },
+    { name: 'bring_to_front', bytes: 840, summary: 'Bring a target application or window to the foreground.', description: '', params: [] },
+    { name: 'set_window_frame', bytes: 1240, summary: 'Move or resize a window to exact coordinates or display bounds.', description: '', params: [] },
+    { name: 'agent_display', bytes: 1560, summary: 'Create, inspect, or remove isolated macOS virtual displays.', description: '', params: [] },
+
+    // Observation & Perception (3)
+    { name: 'get_window_state', bytes: 2950, summary: 'Capture window screenshot and structured accessibility tree with stage timings.', description: '', params: [] },
+    { name: 'get_desktop_state', bytes: 1480, summary: 'Inspect active displays, screens, and top-level desktop windows.', description: '', params: [] },
+    { name: 'parse_visual_regions', bytes: 1640, summary: 'Detect visual UI text and icon regions using cua-perception.', description: '', params: [] },
+
+    // Batched & Direct Input + Native Menus (9)
+    { name: 'run_steps', bytes: 3200, summary: 'Execute a batch of ordered UI actions with optional observation.', description: '', params: [] },
+    { name: 'click', bytes: 1850, summary: 'Click a UI element or pixel coordinate (supports count, button, modifiers).', description: '', params: [] },
+    { name: 'hover', bytes: 1120, summary: 'Hover the pointer over a UI element or coordinate.', description: '', params: [] },
+    { name: 'drag', bytes: 1460, summary: 'Drag from a source point or element to a destination point.', description: '', params: [] },
+    { name: 'scroll', bytes: 1280, summary: 'Scroll horizontally or vertically inside a target window.', description: '', params: [] },
+    { name: 'type_text', bytes: 1160, summary: 'Type text into the focused field of a target window.', description: '', params: [] },
+    { name: 'press_key', bytes: 1240, summary: 'Press a single key or modifier key chord in a target window.', description: '', params: [] },
+    { name: 'set_value', bytes: 1180, summary: 'Set the accessibility value of an input control directly.', description: '', params: [] },
+    { name: 'invoke_menu', bytes: 1320, summary: 'Invoke a native application menu bar item by menu path.', description: '', params: [] },
+
+    // Clipboard (2)
+    { name: 'clipboard_read', bytes: 680, summary: 'Read current text content from the system clipboard.', description: '', params: [] },
+    { name: 'clipboard_write', bytes: 740, summary: 'Write text content to the system clipboard.', description: '', params: [] },
+
+    // Session & Recording (7)
+    { name: 'start_session', bytes: 1140, summary: 'Start a named background automation session.', description: '', params: [] },
+    { name: 'end_session', bytes: 820, summary: 'End an automation session and release held resources.', description: '', params: [] },
+    { name: 'get_session', bytes: 780, summary: 'Inspect metadata and status of an automation session.', description: '', params: [] },
+    { name: 'list_sessions', bytes: 720, summary: 'List active automation sessions on the current lease.', description: '', params: [] },
+    { name: 'start_recording', bytes: 1220, summary: 'Start recording a target window session to video.', description: '', params: [] },
+    { name: 'stop_recording', bytes: 840, summary: 'Stop an active session recording and finalize output.', description: '', params: [] },
+    { name: 'get_recording_state', bytes: 760, summary: 'Check whether session recording is currently active.', description: '', params: [] },
+
+    // Config, Agent Cursor & Diagnostics (7)
+    { name: 'get_config', bytes: 780, summary: 'Read persistent cua-driver runtime configuration.', description: '', params: [] },
+    { name: 'set_config', bytes: 1360, summary: 'Update persistent cua-driver runtime configuration keys.', description: '', params: [] },
+    { name: 'set_agent_cursor', bytes: 960, summary: 'Enable, disable, or configure the agent cursor overlay.', description: '', params: [] },
+    { name: 'get_agent_cursor_state', bytes: 740, summary: 'Inspect current agent cursor state and badge setting.', description: '', params: [] },
+    { name: 'check_permissions', bytes: 860, summary: 'Check Accessibility, Screen Recording, and TCC permission status.', description: '', params: [] },
+    { name: 'health_report', bytes: 920, summary: 'Collect daemon health, capture readiness, and runtime telemetry.', description: '', params: [] },
+    { name: 'check_for_update', bytes: 780, summary: 'Check whether a newer cua-driver release is available.', description: '', params: [] },
+
+    // Browser (3)
+    { name: 'browser_prepare', bytes: 1380, summary: 'Prepare a browser session or existing-profile grant for CDP control.', description: '', params: [] },
+    { name: 'get_browser_state', bytes: 1420, summary: 'Inspect open browser tabs, active URL, and page accessibility tree.', description: '', params: [] },
+    { name: 'browser_cdp', bytes: 1680, summary: 'Run structured Chrome DevTools Protocol actions on a prepared browser.', description: '', params: [] },
+
+    // Local Synthetic Guidance & Interactive Coaching (2)
+    { name: 'annotate_screen', bytes: 1126, summary: 'Draw non-blocking highlight boxes, arrows, dots, and step labels on screen without clicking.', description: '', params: [] },
+    { name: 'wait_for_user_step', bytes: 1024, summary: 'Pause for interactive user guidance step with manual Next/Skip/Cancel or automatic window-change detection.', description: '', params: [] },
+  ]);
+
+  const FALLBACK_BROWSER_TOOLS = Object.freeze(['browser_prepare', 'get_browser_state', 'browser_cdp']);
+
+  const FALLBACK_DESKTOP_TOOLS = Object.freeze([
+    'list_apps',
+    'list_windows',
+    'launch_app',
+    'kill_app',
+    'bring_to_front',
+    'set_window_frame',
+    'agent_display',
+    'get_window_state',
+    'get_desktop_state',
+    'parse_visual_regions',
+    'run_steps',
+    'click',
+    'hover',
+    'drag',
+    'scroll',
+    'type_text',
+    'press_key',
+    'set_value',
+    'invoke_menu',
+    'clipboard_read',
+    'clipboard_write',
+    'start_session',
+    'end_session',
+    'get_session',
+    'list_sessions',
+    'start_recording',
+    'stop_recording',
+    'get_recording_state',
+    'get_config',
+    'set_config',
+    'set_agent_cursor',
+    'get_agent_cursor_state',
+    'check_permissions',
+    'health_report',
+    'check_for_update',
+    'annotate_screen',
+    'wait_for_user_step',
+  ]);
+
+  const FALLBACK_PROFILE_SETS = Object.freeze({
+    packed: Object.freeze([...DEFAULT_PACKED_CORE_TOOLS]),
+    'packed+browser': Object.freeze([...DEFAULT_PACKED_BROWSER_TOOLS]),
+    minimal: Object.freeze([
+      'list_apps',
+      'list_windows',
+      'get_window_state',
+      'get_desktop_state',
+      'launch_app',
+      'bring_to_front',
+      'agent_display',
+      'set_window_frame',
+      'click',
+      'hover',
+      'drag',
+      'scroll',
+      'type_text',
+      'press_key',
+      'set_value',
+      'run_steps',
+      'annotate_screen',
+      'wait_for_user_step',
+    ]),
+    desktop: FALLBACK_DESKTOP_TOOLS,
+    'desktop+browser': Object.freeze([...FALLBACK_DESKTOP_TOOLS, ...FALLBACK_BROWSER_TOOLS]),
+  });
+
   const PACKED_TOOL_FALLBACKS = {
     apps: {
       name: 'apps',
@@ -20,10 +149,10 @@
       name: 'computer',
       bytes: 4847,
       summary: 'Live observe/act loop on the selected app: screenshot + numbered controls, up to 12 ordered actions, or stop.',
-      description: 'Live control of the app selected with apps. Observe with {} for a screenshot and numbered controls, submit up to 12 ordered actions (click, double_click, right_click, drag, scroll, type, insert, set, key, shortcut, expect) with a single-use view, or pass stop: true to end the session.',
+      description: 'Live control of the app selected with apps. Observe with {} for a screenshot and numbered controls, submit up to 12 ordered actions (click, hover, drag, scroll, type, insert, set, key, shortcut, expect) with a single-use view, or pass stop: true to end the session.',
       params: [
         { name: 'view', type: 'integer', required: false, description: 'Single-use view number required when submitting actions.' },
-        { name: 'actions', type: 'array', required: false, description: 'Up to 12 ordered actions (click, double_click, right_click, drag, scroll, type, insert, set, key, shortcut, expect).' },
+        { name: 'actions', type: 'array', required: false, description: 'Up to 12 ordered actions (click, hover, drag, scroll, type, insert, set, key, shortcut, expect).' },
         { name: 'window', type: 'integer', required: false, description: 'Window ID to select in a separate observation.' },
         { name: 'query', type: 'string', required: false, description: 'Case-insensitive substring filter (supports a|b) for returned controls and text.' },
         { name: 'image_only', type: 'boolean', required: false, description: 'Return a screenshot without accessibility rows.' },
@@ -36,48 +165,15 @@
     },
     browser: {
       name: 'browser',
-      bytes: 1204,
-      summary: 'Inspect and act on web pages via action + arguments (12 cua-driver browser tools).',
-      description: 'Inspect and act on web pages through the browser protocol. Pass action (one of 12 browser tools) and arguments holding its input object. Filtered off in the default packed profile to avoid overlapping with Antigravity built-in browser tools.',
+      bytes: 1420,
+      summary: 'Drive browser tabs and CDP steps via top-level app, pid, window_id, profile, and steps parameters.',
+      description: 'Inspect and automate Chromium/browser tabs over CDP using cua-driver 0.88+ top-level parameters (app, pid, window_id, profile, steps). Filtered off in the default packed profile to avoid overlapping with Antigravity built-in browser tools.',
       params: [
-        {
-          name: 'action',
-          type: 'string',
-          required: true,
-          enumValues: [
-            'page',
-            'get_browser_state',
-            'browser_prepare',
-            'browser_navigate',
-            'browser_motion_policy',
-            'browser_click',
-            'browser_type',
-            'browser_select',
-            'browser_dialog',
-            'browser_set_input_files',
-            'browser_download',
-            'browser_pointer',
-          ],
-          description: 'Name of the browser tool to invoke.',
-        },
-        { name: 'arguments', type: 'object', required: false, description: 'Input object for the selected browser tool.' },
-        { name: 'conversation_id', type: 'string', required: false, description: 'Antigravity conversation ID for PiP scoping (stripped before upstream).' },
-      ],
-    },
-    recording: {
-      name: 'recording',
-      bytes: 706,
-      summary: 'Record session actions and screenshots via action + arguments (filtered by default).',
-      description: 'Record this session actions and screenshots. Pass action (start_recording, stop_recording, or get_recording_state) and arguments holding its input object. Filtered off by default.',
-      params: [
-        {
-          name: 'action',
-          type: 'string',
-          required: true,
-          enumValues: ['start_recording', 'stop_recording', 'get_recording_state'],
-          description: 'Name of the recording tool to invoke.',
-        },
-        { name: 'arguments', type: 'object', required: false, description: 'Input object for the selected recording tool.' },
+        { name: 'app', type: 'string', required: false, description: 'Browser application name (e.g. Google Chrome, Arc, Brave).' },
+        { name: 'pid', type: 'integer', required: false, description: 'Browser process ID.' },
+        { name: 'window_id', type: 'integer', required: false, description: 'Target browser window ID.' },
+        { name: 'profile', type: 'string', required: false, description: 'Browser profile mode (isolated or existing-profile with grant).' },
+        { name: 'steps', type: 'array', required: false, description: 'Ordered browser CDP actions to run in one call.' },
         { name: 'conversation_id', type: 'string', required: false, description: 'Antigravity conversation ID for PiP scoping (stripped before upstream).' },
       ],
     },
@@ -113,14 +209,23 @@
   function normalizeProfileSets(raw) {
     const ps = raw && typeof raw === 'object' ? raw : {};
     return {
-      desktop: Array.isArray(ps.desktop) ? ps.desktop : [],
-      'desktop+browser': Array.isArray(ps['desktop+browser']) ? ps['desktop+browser'] : [],
-      packed: Array.isArray(ps.packed) && ps.packed.length > 0 ? ps.packed : [...DEFAULT_PACKED_CORE_TOOLS],
+      desktop: Array.isArray(ps.desktop) && ps.desktop.length > 0 ? ps.desktop : [...FALLBACK_PROFILE_SETS.desktop],
+      'desktop+browser':
+        Array.isArray(ps['desktop+browser']) && ps['desktop+browser'].length > 0
+          ? ps['desktop+browser']
+          : [...FALLBACK_PROFILE_SETS['desktop+browser']],
+      packed:
+        Array.isArray(ps.packed) && ps.packed.length > 0
+          ? ps.packed
+          : [...FALLBACK_PROFILE_SETS.packed],
       'packed+browser':
         Array.isArray(ps['packed+browser']) && ps['packed+browser'].length > 0
           ? ps['packed+browser']
-          : [...DEFAULT_PACKED_BROWSER_TOOLS],
-      minimal: Array.isArray(ps.minimal) ? ps.minimal : [],
+          : [...FALLBACK_PROFILE_SETS['packed+browser']],
+      minimal:
+        Array.isArray(ps.minimal) && ps.minimal.length > 0
+          ? ps.minimal
+          : [...FALLBACK_PROFILE_SETS.minimal],
     };
   }
 
@@ -132,34 +237,61 @@
     SHARED,
     savePatch,
   } = {}) {
+    function formatMetricLabel(key, ms) {
+      const raw = t(key, { ms });
+      return raw.includes(String(ms)) ? raw : `${raw} ${ms}ms`;
+    }
+
+    function formatCaptureReadyLabel(warmupMs) {
+      const msVal = warmupMs !== null && warmupMs !== undefined && Number.isFinite(Number(warmupMs))
+        ? Math.round(Number(warmupMs))
+        : null;
+      const raw = t('perf.card.capture_ready', {
+        ms: msVal !== null ? msVal : '--',
+        warmupMs: msVal !== null ? msVal : '--',
+        warmup: msVal !== null ? msVal : '--',
+      });
+      if (msVal !== null && !raw.includes(String(msVal))) {
+        return `${raw} · ${msVal}ms`;
+      }
+      return raw;
+    }
+
+    function formatBackendLabel(backend) {
+      const raw = t('perf.card.waterfall_backend', { backend, name: backend });
+      return raw.includes(backend) ? raw : `${raw}: ${backend}`;
+    }
+
     function getActiveToolsCatalog(settings) {
       const legacy = Array.isArray(state.toolsCatalog) ? state.toolsCatalog : [];
       if (!isPackedProfile(settings?.toolProfile)) {
-        return legacy;
+        return legacy.length > 0 ? legacy : [...FALLBACK_TOOLS];
       }
       const byName = new Map();
       for (const item of legacy) {
         if (item && typeof item.name === 'string') byName.set(item.name, item);
       }
       for (const item of Array.isArray(state.packedCatalog) ? state.packedCatalog : []) {
-        if (item && typeof item.name === 'string') byName.set(item.name, item);
+        if (item && typeof item.name === 'string' && PACKED_SURFACE_ORDER.includes(item.name)) {
+          byName.set(item.name, item);
+        }
       }
       const orderedNames = new Set(PACKED_SURFACE_ORDER);
       for (const n of state.profileSets?.packed || []) orderedNames.add(n);
       for (const n of state.profileSets?.['packed+browser'] || []) orderedNames.add(n);
-      for (const item of Array.isArray(state.packedCatalog) ? state.packedCatalog : []) {
-        if (item?.name) orderedNames.add(item.name);
-      }
+
       const result = [];
       for (const name of orderedNames) {
         const existing = byName.get(name);
         const fallback = PACKED_TOOL_FALLBACKS[name];
         if (existing && fallback) {
+          const hasExistingParams = Array.isArray(existing.params) && existing.params.length > 0;
           result.push({
             ...fallback,
             ...existing,
-            description: existing.description || fallback.description,
-            params: Array.isArray(existing.params) && existing.params.length > 0 ? existing.params : fallback.params,
+            summary: hasExistingParams && existing.summary ? existing.summary : fallback.summary,
+            description: hasExistingParams && existing.description ? existing.description : fallback.description,
+            params: hasExistingParams ? existing.params : fallback.params,
           });
         } else if (existing) {
           result.push(existing);
@@ -176,27 +308,29 @@
       if (/^(apps|list_apps|list_windows|launch_app|kill_app|bring_to_front|set_window_frame|agent_display)$/.test(name)) {
         return t('mcp.cat.windows');
       }
-      if (/^(get_window_state|get_desktop_state|verify_state|zoom|get_screen_size|get_accessibility_tree|parse_visual_regions|annotate_screen|wait_for_user_step)$/.test(name)) {
+      if (/^(get_window_state|get_desktop_state|parse_visual_regions|annotate_screen|wait_for_user_step)$/.test(name)) {
         return t('mcp.cat.observe');
       }
-      if (/^(computer|run_steps|run_script|click|double_click|right_click|drag|type_text|press_key|hotkey|set_value|scroll|invoke_menu|move_cursor|get_cursor_position)$/.test(name)) {
+      if (/^(computer|run_steps|click|hover|drag|scroll|type_text|press_key|set_value|invoke_menu)$/.test(name)) {
         return t('mcp.cat.input');
       }
-      if (/^(clipboard_|start_session|end_session|get_session|list_sessions|check_permissions|health_report|get_guide)/.test(name)) {
+      if (/^(clipboard_|start_session|end_session|get_session|list_sessions|check_permissions|health_report|check_for_update)$/.test(name)) {
         return t('mcp.cat.session');
       }
-      if (/^(browser|page|get_browser_state|browser_)/.test(name)) {
+      if (/^(browser|browser_prepare|get_browser_state|browser_cdp)$/.test(name)) {
         return t('mcp.cat.browser');
       }
-      if (/^(recording|start_recording|stop_recording|get_recording_state|replay_trajectory|install_ffmpeg)/.test(name)) {
+      if (/^(start_recording|stop_recording|get_recording_state)$/.test(name)) {
         return t('mcp.cat.recording');
       }
       return t('mcp.cat.misc');
     }
 
     function computeEffectiveToolSet(settings) {
-      const desktopSet = new Set(state.profileSets.desktop || []);
-      const desktopBrowserSet = new Set(state.profileSets['desktop+browser'] || []);
+      const desktopSet = new Set(state.profileSets.desktop || FALLBACK_PROFILE_SETS.desktop);
+      const desktopBrowserSet = new Set(
+        state.profileSets['desktop+browser'] || FALLBACK_PROFILE_SETS['desktop+browser'],
+      );
       const packedSet = new Set(
         Array.isArray(state.profileSets.packed) && state.profileSets.packed.length > 0
           ? state.profileSets.packed
@@ -207,7 +341,7 @@
           ? state.profileSets['packed+browser']
           : DEFAULT_PACKED_BROWSER_TOOLS,
       );
-      const minimalSet = new Set(state.profileSets.minimal || []);
+      const minimalSet = new Set(state.profileSets.minimal || FALLBACK_PROFILE_SETS.minimal);
       const extraSet = new Set(settings.extraTools || []);
       const disableSet = new Set(settings.disableTools || []);
 
@@ -238,21 +372,133 @@
       if (!banner) return;
       const show = Boolean(
         state.driverStatus?.available &&
-          state.driverStatus?.capabilities?.packedMcp === true &&
+          state.driverStatus?.versionSupported !== false &&
+          (state.driverStatus?.versionSupported === true || state.driverStatus?.capabilities?.packedMcp === true) &&
           state.settings &&
           !isPackedProfile(state.settings.toolProfile),
       );
       banner.classList.toggle('hidden', !show);
     }
 
-    function renderPerfSparkline(cs) {
+    function renderCaptureWaterfall(stats) {
+      const wrapEl = $('perf-waterfall-wrap');
+      const barEl = $('perf-waterfall-bar');
+      const metaEl = $('perf-waterfall-meta');
+      if (!wrapEl && !barEl && !metaEl) return;
+
+      const timings = stats?.lastTimingsMs && typeof stats.lastTimingsMs === 'object' ? stats.lastTimingsMs : null;
+      const backend =
+        typeof stats?.lastCaptureBackend === 'string' && stats.lastCaptureBackend.trim()
+          ? stats.lastCaptureBackend.trim()
+          : '';
+      const timedOut = Boolean(stats?.lastCaptureTimedOut);
+
+      if (!timings && !timedOut) {
+        wrapEl?.classList.add('hidden');
+        if (barEl) barEl.innerHTML = '';
+        if (metaEl) metaEl.innerHTML = '';
+        return;
+      }
+
+      const axMs = Math.max(
+        0,
+        Math.round((Number(timings?.ax_walk) || 0) + (Number(timings?.ax_launch_wait) || 0)),
+      );
+      const capMs = Math.max(0, Math.round(Number(timings?.capture_total) || 0));
+      const encMs = Math.max(0, Math.round(Number(timings?.encode) || 0));
+      const segSum = axMs + capMs + encMs;
+
+      wrapEl?.classList.remove('hidden');
+
+      if (barEl) {
+        barEl.innerHTML = '';
+        if (segSum > 0) {
+          const segments = [
+            { cls: 'is-ax', ms: axMs },
+            { cls: 'is-capture', ms: capMs },
+            { cls: 'is-encode', ms: encMs },
+          ];
+          for (const seg of segments) {
+            if (seg.ms <= 0) continue;
+            const segEl = document.createElement('span');
+            segEl.className = `perf-wf-seg ${seg.cls}`;
+            const pct = Math.max(4, Math.round((seg.ms / segSum) * 1000) / 10);
+            segEl.style.width = `${pct}%`;
+            barEl.append(segEl);
+          }
+        }
+      }
+
+      if (metaEl) {
+        metaEl.innerHTML = '';
+        if (timings) {
+          const items = [
+            { cls: 'is-ax', text: formatMetricLabel('perf.card.waterfall_ax', axMs) },
+            { cls: 'is-capture', text: formatMetricLabel('perf.card.waterfall_capture', capMs) },
+            { cls: 'is-encode', text: formatMetricLabel('perf.card.waterfall_encode', encMs) },
+          ];
+          for (const item of items) {
+            const chip = document.createElement('span');
+            chip.className = `perf-wf-legend ${item.cls}`;
+            const dot = document.createElement('span');
+            dot.className = 'perf-wf-dot';
+            const lbl = document.createElement('span');
+            lbl.className = 'mono';
+            lbl.textContent = item.text;
+            chip.append(dot, lbl);
+            metaEl.append(chip);
+          }
+        }
+        if (backend) {
+          const badge = document.createElement('span');
+          badge.className = 'perf-wf-badge mono';
+          badge.textContent = formatBackendLabel(backend);
+          metaEl.append(badge);
+        }
+        if (timedOut) {
+          const warnBadge = document.createElement('span');
+          warnBadge.className = 'perf-wf-badge is-warn';
+          warnBadge.textContent = t('perf.card.waterfall_timeout');
+          metaEl.append(warnBadge);
+        }
+      }
+    }
+
+    function renderPerfSparkline(cs, healthMeta = null) {
       const p50El = $('perf-p50-val');
       const p95El = $('perf-p95-val');
       const savedEl = $('perf-saved-val');
       const scEl = $('perf-scstream-val');
       const svgEl = $('perf-sparkline-svg');
       const emptyEl = $('perf-sparkline-empty');
-      if (!p50El && !svgEl) return;
+      const readyPill = $('perf-capture-ready-pill');
+      if (!p50El && !svgEl && !readyPill && !$('perf-waterfall-bar')) return;
+
+      if (readyPill) {
+        const capReady =
+          typeof healthMeta?.captureReady === 'boolean'
+            ? healthMeta.captureReady
+            : typeof state.diagnostics?.captureReady === 'boolean'
+              ? state.diagnostics.captureReady
+              : typeof state.driverStatus?.captureReady === 'boolean'
+                ? state.driverStatus.captureReady
+                : null;
+        const warmupMs =
+          healthMeta?.captureWarmupMs ??
+          state.diagnostics?.captureWarmupMs ??
+          state.driverStatus?.captureWarmupMs ??
+          null;
+        if (capReady === true) {
+          readyPill.textContent = formatCaptureReadyLabel(warmupMs);
+          readyPill.className = 'status-pill ok';
+        } else if (capReady === false) {
+          readyPill.textContent = t('perf.card.capture_warming');
+          readyPill.className = 'status-pill warn';
+        } else {
+          readyPill.className = 'status-pill hidden';
+          readyPill.textContent = '';
+        }
+      }
 
       const stats = cs && typeof cs === 'object' ? cs : {};
       const savedKb = Math.round((Number(stats.bytesSaved) || 0) / 1024);
@@ -260,6 +506,8 @@
       if (p95El) p95El.textContent = stats.p95LatencyMs ? `${stats.p95LatencyMs} ms` : '--';
       if (savedEl) savedEl.textContent = `${savedKb} KB`;
       if (scEl) scEl.textContent = String(Number(stats.nativeStreamHits || 0));
+
+      renderCaptureWaterfall(stats);
 
       if (!svgEl) return;
       const samples = Array.isArray(stats.recentLatencies)
@@ -319,7 +567,8 @@
       const activeCatalog = getActiveToolsCatalog(state.settings);
       const item =
         activeCatalog.find((x) => x.name === state.selectedToolName) ||
-        (state.toolsCatalog || []).find((x) => x.name === state.selectedToolName);
+        (state.toolsCatalog || []).find((x) => x.name === state.selectedToolName) ||
+        FALLBACK_TOOLS.find((x) => x.name === state.selectedToolName);
       if (!item) {
         closeToolModal();
         return;
@@ -494,7 +743,7 @@
       }
       const disabledCount = Math.max(0, catalog.length - enabledCount);
 
-      // Packed MCP status & < 0.77 graceful fallback banner
+      // Packed MCP status & unsupported version warning banner
       const packedBanner = $('mcp-packed-banner');
       const packedBannerTitle = $('mcp-packed-banner-title');
       const packedBannerDesc = $('mcp-packed-banner-desc');
@@ -507,7 +756,8 @@
         if (packedMode) {
           const driverCaps = state.driverStatus?.capabilities;
           const driverIncompatible = Boolean(
-            state.driverStatus?.available && driverCaps && driverCaps.packedMcp === false,
+            state.driverStatus?.available &&
+              (state.driverStatus?.versionSupported === false || (driverCaps && driverCaps.packedMcp === false)),
           );
           const fallbackProfile = s.toolProfile === 'packed+browser' ? 'desktop+browser' : 'desktop';
           packedBanner.classList.toggle('driver-banner-warn', driverIncompatible);
@@ -558,7 +808,9 @@
         $('btn-clear-overrides').disabled = overriddenCount === 0 && totalPersistedOverrides === 0;
       }
 
-      const legacyTotalBytes = (state.toolsCatalog || []).reduce((acc, it) => acc + (it?.bytes || 0), 0);
+      const legacyBaseList =
+        Array.isArray(state.toolsCatalog) && state.toolsCatalog.length > 0 ? state.toolsCatalog : FALLBACK_TOOLS;
+      const legacyTotalBytes = legacyBaseList.reduce((acc, it) => acc + (it?.bytes || 0), 0);
       const baselineBytes = packedMode
         ? legacyTotalBytes > 0
           ? Math.max(legacyTotalBytes, totalBytes)
@@ -788,6 +1040,9 @@
   }
 
   globalScope.AgyCuSettingsTools = {
+    PACKED_SURFACE_ORDER,
+    FALLBACK_TOOLS,
+    FALLBACK_PROFILE_SETS,
     createSettingsToolsController,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

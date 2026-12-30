@@ -5,7 +5,6 @@ import { PLUGIN_VERSION } from '../shared/constants.mjs';
 import { NdjsonLineFramer } from '../shared/ndjson.mjs';
 import { terminateChildProcess } from '../shared/process.mjs';
 import { CURSOR_ACTION_TOOLS, extractCursorHintFromToolArgs } from '../pip/runtime-bridge.mjs';
-import { isPackedProfile } from './profiles.mjs';
 import {
   MISSING_BINARY_INSTRUCTIONS,
   PACKED_PREVIEW_HINT,
@@ -21,17 +20,41 @@ import {
   WAIT_FOR_USER_STEP_TOOL,
 } from './synthetic-tools.mjs';
 
+export function normalizeMcpForegroundPolicy(raw) {
+  const val = String(raw || 'background').trim().toLowerCase();
+  if (val === 'allow-foreground' || val === 'foreground') return val;
+  return 'background';
+}
+
+export function shouldProbeCursorForTool(toolName, toolArgs = null) {
+  if (typeof toolName !== 'string' || !toolName) return false;
+  if (CURSOR_ACTION_TOOLS.has(toolName)) return true;
+  if (toolName === 'press_key' && toolArgs && typeof toolArgs === 'object') {
+    const hasModifiers =
+      (Array.isArray(toolArgs.modifiers) && toolArgs.modifiers.some((m) => typeof m === 'string' && m.trim())) ||
+      (typeof toolArgs.modifiers === 'string' && toolArgs.modifiers.trim().length > 0) ||
+      (Array.isArray(toolArgs.modifier) && toolArgs.modifier.some((m) => typeof m === 'string' && m.trim())) ||
+      (typeof toolArgs.modifier === 'string' && toolArgs.modifier.trim().length > 0) ||
+      (typeof toolArgs.key === 'string' && toolArgs.key.includes('+') && toolArgs.key.trim().length > 1);
+    const hasTargetPoint =
+      (toolArgs.x !== undefined && toolArgs.x !== null && toolArgs.x !== '' &&
+        toolArgs.y !== undefined && toolArgs.y !== null && toolArgs.y !== '') ||
+      (typeof toolArgs.element_token === 'string' && toolArgs.element_token.trim().length > 0);
+    return hasModifiers || hasTargetPoint;
+  }
+  return false;
+}
+
 /**
- * Create an upstream `cua-driver mcp` client controller encapsulating child process spawning,
- * stdout NDJSON framing, capability downgrade tracking (`packedDowngradedToLegacy`), automatic
- * crash re-handshake, in-flight request failure accounting, missing-binary fallback responses,
- * client/upstream JSON-RPC writes, and internal agent cursor state probes.
+ * Create an upstream `cua-driver mcp` client controller (`cua-driver >= 0.88.0`) encapsulating
+ * child process spawning, stdout NDJSON framing, automatic crash re-handshake, in-flight request
+ * failure accounting, missing-binary fallback responses, client/upstream JSON-RPC writes, and
+ * internal agent cursor state probes.
  */
 export function createUpstreamClient({
   binaryPath = null,
   resolveBinary,
   settingsStore = null,
-  effectiveProbeManifest = null,
   spawnFn,
   initTimeoutMs,
   maxLineBytes,
@@ -42,8 +65,8 @@ export function createUpstreamClient({
   logErr = () => {},
   emitActivity = () => {},
   getActivePolicy,
-  getEffectivePolicy,
   getDesiredUpstreamMode,
+  getUpstreamLaunchOptions = null,
   reqActivityMap,
   reqResumeNoteMap,
   onUpstreamReset = () => {},
@@ -51,9 +74,22 @@ export function createUpstreamClient({
 } = {}) {
   let resolvedBinary =
     binaryPath || resolveBinary({ customPath: settingsStore?.get().customDriverPath || '' });
-  let packedDowngradedToLegacy = false;
-  let loggedPackedDowngrade = false;
   let activeUpstreamMode = getDesiredUpstreamMode();
+
+  function readLaunchOptions() {
+    if (typeof getUpstreamLaunchOptions === 'function') {
+      const opts = getUpstreamLaunchOptions();
+      return {
+        foregroundPolicy: normalizeMcpForegroundPolicy(opts?.foregroundPolicy ?? opts?.mcpForegroundPolicy),
+        textOnly: Boolean(opts?.textOnly ?? opts?.mcpTextOnly),
+      };
+    }
+    const saved = settingsStore?.get?.() || null;
+    return {
+      foregroundPolicy: normalizeMcpForegroundPolicy(saved?.mcpForegroundPolicy),
+      textOnly: Boolean(saved?.mcpTextOnly),
+    };
+  }
 
   let upstream = null;
   let lastInitializeParams = null;
@@ -116,23 +152,41 @@ export function createUpstreamClient({
 
   function probeAgentCursorState({ toolName, toolArgs, pid, windowId, app, session, conversationId }) {
     if (isClosed() || !upstream || !hasToolActivityHandler) return;
-    if (!CURSOR_ACTION_TOOLS.has(toolName)) return;
+    if (!shouldProbeCursorForTool(toolName, toolArgs)) return;
     if (settingsStore && settingsStore.get().pipVirtualCursor === false) return;
     if (internalCursorProbes.size >= 8) return;
 
     const probeId = `__agy_proxy_cursor_${++cursorProbeSeq}__`;
     const fallbackHint = extractCursorHintFromToolArgs(toolName, toolArgs);
-    const pointerAction =
-      toolName === 'browser_pointer' && typeof toolArgs?.action === 'string' && toolArgs.action.trim()
-        ? toolArgs.action.trim()
-        : toolName;
+    const rawButton = typeof toolArgs?.button === 'string' ? toolArgs.button.trim().toLowerCase() : '';
     const button =
       fallbackHint?.button ||
-      (toolName === 'right_click' || pointerAction === 'right_click'
+      (toolName === 'right_click' || rawButton === 'right'
         ? 'right'
-        : typeof toolArgs?.button === 'string'
-          ? toolArgs.button
+        : rawButton === 'middle'
+          ? 'middle'
           : 'left');
+    let pointerAction = fallbackHint?.action || toolName;
+    if (!fallbackHint?.action) {
+      if (toolName === 'click') {
+        const count = Number(toolArgs?.count);
+        const hold = typeof toolArgs?.hold === 'string' ? toolArgs.hold.trim().toLowerCase() : '';
+        if (button === 'right') pointerAction = 'right_click';
+        else if (button === 'middle') pointerAction = 'middle_click';
+        else if (Number.isInteger(count) && count >= 2) pointerAction = 'double_click';
+        else if (hold === 'down') pointerAction = 'mouse_down';
+        else if (hold === 'up') pointerAction = 'mouse_up';
+        else pointerAction = 'click';
+      } else if (toolName === 'hover') {
+        pointerAction = 'move_cursor';
+      } else if (
+        toolName === 'browser_pointer' &&
+        typeof toolArgs?.action === 'string' &&
+        toolArgs.action.trim()
+      ) {
+        pointerAction = toolArgs.action.trim();
+      }
+    }
     const timer = setTimeout(() => {
       internalCursorProbes.delete(probeId);
     }, 2_500);
@@ -222,49 +276,20 @@ export function createUpstreamClient({
     }
   }
 
-  function logPackedDowngradeOnce(profileName) {
-    if (loggedPackedDowngrade) return;
-    loggedPackedDowngrade = true;
-    const fallbackName = profileName === 'packed+browser' ? 'desktop+browser' : 'desktop';
-    logErr(
-      `[agy-computer-use/mcp] [FALLBACK-FIRED] severity=warn profile "${profileName}" requested on legacy cua-driver without packed tools; downgrading to "${fallbackName}"\n`,
-    );
-  }
-
-  function resetPackedDowngrade() {
-    packedDowngradedToLegacy = false;
-    loggedPackedDowngrade = false;
-  }
-
-  function startUpstream({ emitOnDowngradeFlip = true } = {}) {
+  function startUpstream() {
     const bin = ensureBinary();
     if (!bin || upstream || isClosed()) return false;
 
     const activePolicy = getActivePolicy();
     const desiredMode = getDesiredUpstreamMode(activePolicy);
     activeUpstreamMode = desiredMode;
-    const manifest = effectiveProbeManifest ? effectiveProbeManifest(bin) : null;
-    const prevDowngraded = packedDowngradedToLegacy;
+    const { foregroundPolicy, textOnly } = readLaunchOptions();
 
-    // Derive downgrade from manifest when available, and preserve an already-detected
-    // runtime downgrade across crash/exit respawns of the same binary.
-    if (desiredMode !== 'packed') {
-      packedDowngradedToLegacy = false;
-      loggedPackedDowngrade = false;
-    } else if (manifest) {
-      packedDowngradedToLegacy = manifest.supportsPackedMcp === false;
-      if (packedDowngradedToLegacy) {
-        logPackedDowngradeOnce(activePolicy.profile);
-      } else {
-        loggedPackedDowngrade = false;
-      }
-    }
-
-    if (emitOnDowngradeFlip && packedDowngradedToLegacy !== prevDowngraded) {
-      emitToolsListChanged();
-    }
-
-    const mcpArgs = resolveCuaMcpArgs(bin, { mode: desiredMode, manifest });
+    const mcpArgs = resolveCuaMcpArgs(bin, {
+      mode: desiredMode,
+      foregroundPolicy,
+      textOnly,
+    });
 
     const child = spawnFn(bin, mcpArgs, {
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -322,17 +347,9 @@ export function createUpstreamClient({
     return true;
   }
 
-  function restartUpstream(
-    reason = 'cua-driver upstream restarting',
-    { resetDowngrade = false, suppressListChanged = false } = {},
-  ) {
+  function restartUpstream(reason = 'cua-driver upstream restarting') {
     clearInternalCursorProbes();
     onUpstreamReset();
-    const prevDowngraded = packedDowngradedToLegacy;
-    if (resetDowngrade) {
-      packedDowngradedToLegacy = false;
-      loggedPackedDowngrade = false;
-    }
     failReinit(-32000, reason);
     failAllInflight(-32000, reason);
     if (upstream) {
@@ -343,15 +360,12 @@ export function createUpstreamClient({
     }
     activeUpstreamMode = getDesiredUpstreamMode();
     if (lastInitializeParams !== null && resolvedBinary) {
-      startAutomaticReinit(null, { emitOnDowngradeFlip: false });
-    }
-    if (!suppressListChanged && packedDowngradedToLegacy !== prevDowngraded) {
-      emitToolsListChanged();
+      startAutomaticReinit(null);
     }
   }
 
-  function startAutomaticReinit(initialMsg = null, { emitOnDowngradeFlip = true } = {}) {
-    if (!startUpstream({ emitOnDowngradeFlip })) {
+  function startAutomaticReinit(initialMsg = null) {
+    if (!startUpstream()) {
       if (initialMsg) {
         emitRpcErrorFinish(reqActivityMap.get(initialMsg));
         if (hasRequestId(initialMsg)) {
@@ -471,32 +485,19 @@ export function createUpstreamClient({
       if (!msg.error && msg.result) {
         if (meta.method === 'tools/list' && Array.isArray(msg.result.tools)) {
           const activePolicy = getActivePolicy();
-          const upstreamTools = msg.result.tools;
-          const hasPackedTools = upstreamTools.some((t) => t && (t.name === 'apps' || t.name === 'computer'));
-          const hasLegacyFlatTools = upstreamTools.some(
-            (t) => t && (t.name === 'get_window_state' || t.name === 'list_windows' || t.name === 'click'),
+          const filtered = augmentToolSchemasWithConversationId(
+            activePolicy.filterTools(msg.result.tools),
           );
-
-          if (isPackedProfile(activePolicy.profile) && !hasPackedTools && hasLegacyFlatTools) {
-            packedDowngradedToLegacy = true;
-            logPackedDowngradeOnce(activePolicy.profile);
-          } else if (isPackedProfile(activePolicy.profile) && hasPackedTools) {
-            packedDowngradedToLegacy = false;
-            loggedPackedDowngrade = false;
-          }
-
-          const effectivePolicy = getEffectivePolicy();
-          const filtered = augmentToolSchemasWithConversationId(effectivePolicy.filterTools(upstreamTools));
           const localToolsToInject = [ANNOTATE_SCREEN_TOOL, WAIT_FOR_USER_STEP_TOOL];
           if (
-            Array.isArray(effectivePolicy.extraTools) &&
-            effectivePolicy.extraTools.includes(RUN_MACRO_TOOL.name)
+            Array.isArray(activePolicy.extraTools) &&
+            activePolicy.extraTools.includes(RUN_MACRO_TOOL.name)
           ) {
             localToolsToInject.push(RUN_MACRO_TOOL);
           }
           for (const localTool of localToolsToInject) {
             if (
-              effectivePolicy.isAllowed(localTool.name) &&
+              activePolicy.isAllowed(localTool.name) &&
               !filtered.some((t) => t && t.name === localTool.name)
             ) {
               filtered.push(localTool);
@@ -518,10 +519,7 @@ export function createUpstreamClient({
             existingCaps.tools && typeof existingCaps.tools === 'object'
               ? existingCaps.tools
               : {};
-          const hint =
-            activeUpstreamMode === 'packed' && !packedDowngradedToLegacy
-              ? PACKED_PREVIEW_HINT
-              : PREVIEW_HINT;
+          const hint = activeUpstreamMode === 'packed' ? PACKED_PREVIEW_HINT : PREVIEW_HINT;
           msg.result = {
             ...msg.result,
             capabilities: {
@@ -542,7 +540,7 @@ export function createUpstreamClient({
           const outcome = onToolCallResult?.({
             msg,
             meta,
-            canProbeCursor: activeUpstreamMode !== 'packed' || packedDowngradedToLegacy,
+            canProbeCursor: activeUpstreamMode !== 'packed',
           });
           if (outcome?.msgMutated) {
             msgMutated = true;
@@ -686,8 +684,6 @@ export function createUpstreamClient({
     get isUpstreamReady() {
       return Boolean(upstream && upstreamHandshaked);
     },
-    isPackedDowngraded: () => packedDowngradedToLegacy,
-    resetPackedDowngrade,
     getActiveUpstreamMode: () => activeUpstreamMode,
     ensureBinary,
     setResolvedBinary,

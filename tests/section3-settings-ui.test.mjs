@@ -421,52 +421,33 @@ function createSettingsHarness({ fetchHandler, lang = 'zh-CN' }) {
   const diagDetails = make('details', 'driver-diagnose-details', 'driver-details hidden', {}, cockpitCard);
   make('pre', 'driver-diagnose-output', 'doctor-output driver-pre', {}, diagDetails);
 
-  // Section III #11: Virtual Cursor Workshop DOM inside #tab-preview
+  // Section III #11: Driver Runtime Tuning & Cursor Badges (0.88+) DOM inside #tab-preview
   const tabPreview = doc.getElementById('tab-preview');
   const workshopCard = make('div', 'card-cursor-workshop', 'card', {}, tabPreview);
   make('span', 'cursor-workshop-status', 'status-pill hidden', {}, workshopCard);
   make('button', 'btn-cursor-reset', 'btn-secondary', {}, workshopCard);
   make('div', 'cursor-workshop-banner', 'driver-banner hidden', {}, workshopCard);
 
-  const styleGrid = make('div', 'cursor-style-grid', 'cursor-style-grid', {}, workshopCard);
-  for (const st of ['signature_arc', 'spring_settle', 'magnetic', 'comet_swoop', 'adaptive', 'classic']) {
-    make('button', '', 'cursor-style-btn', { 'data-cursor-style': st }, styleGrid);
-  }
-
-  const timingSeg = make('div', 'cursor-timing-segmented', 'compact-segmented', {}, workshopCard);
-  for (const tm of ['steady', 'native', 'fitts', 'fixed']) {
-    make('button', '', 'compact-seg-btn', { 'data-cursor-timing': tm }, timingSeg);
-  }
-
-  const effectsList = make('div', 'cursor-effects-list', 'cursor-effects-list', {}, workshopCard);
-  for (const eff of ['trail', 'glow', 'magnet', 'ripple', 'squish']) {
-    const row = make('div', '', 'cursor-effect-row', { 'data-effect-row': eff }, effectsList);
-    for (const val of ['default', 'on', 'off']) {
-      make('button', '', 'compact-seg-btn', { 'data-cursor-effect': eff, 'data-effect-val': val }, row);
-    }
-  }
+  make('input', 'tuning-cursor-enabled', '', { type: 'checkbox' }, workshopCard);
 
   const badgesSeg = make('div', 'cursor-badges-segmented', 'compact-segmented', {}, workshopCard);
   for (const b of ['minimal', 'verbose', 'off']) {
     make('button', '', 'compact-seg-btn', { 'data-cursor-badges': b }, badgesSeg);
   }
 
-  const rotateSeg = make('div', 'cursor-rotate-segmented', 'compact-segmented', {}, workshopCard);
-  for (const r of ['heading', 'lean', 'off']) {
-    make('button', '', 'compact-seg-btn', { 'data-cursor-rotate': r }, rotateSeg);
+  const imgFmtSeg = make('div', 'tuning-image-format', 'compact-segmented', {}, workshopCard);
+  for (const fmt of ['png', 'jpeg']) {
+    make('button', '', 'compact-seg-btn', { 'data-image-format': fmt }, imgFmtSeg);
   }
 
-  const floatSeg = make('div', 'cursor-float-segmented', 'compact-segmented', {}, workshopCard);
-  for (const f of ['on', 'off']) {
-    make('button', '', 'compact-seg-btn', { 'data-cursor-float': f }, floatSeg);
-  }
+  const qualityRow = make('div', 'row-tuning-image-quality', 'row-item', {}, workshopCard);
+  make('input', 'tuning-image-quality', '', { type: 'range', min: '1', max: '95', value: '85' }, qualityRow);
+  make('span', 'tuning-image-quality-val', 'mono range-val', {}, qualityRow);
 
-  const haloSeg = make('div', 'cursor-halo-segmented', 'compact-segmented', {}, workshopCard);
-  for (const h of ['on', 'off']) {
-    make('button', '', 'compact-seg-btn', { 'data-cursor-halo': h }, haloSeg);
-  }
-
-  make('div', 'cursor-themes-list', 'cursor-themes-chips', {}, workshopCard);
+  make('input', 'tuning-max-dim', 'text-input tuning-num-input mono', { type: 'number', value: '1366' }, workshopCard);
+  make('input', 'tuning-max-elements', 'text-input tuning-num-input mono', { type: 'number', value: '250' }, workshopCard);
+  make('input', 'tuning-max-depth', 'text-input tuning-num-input mono', { type: 'number', value: '25' }, workshopCard);
+  make('input', 'tuning-ax-timeout', 'text-input tuning-num-input mono', { type: 'number', value: '1000' }, workshopCard);
 
   const sandbox = {
     window: null,
@@ -955,26 +936,35 @@ test('Driver Cockpit & Virtual Cursor Workshop enter clean offline state when cu
   assert.equal(doc.getElementById('btn-driver-selftest').disabled, true);
   assert.equal(doc.getElementById('btn-driver-diagnose').disabled, true);
   assert.equal(doc.getElementById('btn-cursor-reset').disabled, true);
+  assert.equal(doc.getElementById('tuning-cursor-enabled').disabled, true);
+  assert.equal(doc.getElementById('tuning-image-quality').disabled, true);
+  assert.equal(doc.getElementById('tuning-max-dim').disabled, true);
+  assert.equal(doc.getElementById('tuning-max-elements').disabled, true);
+  assert.equal(doc.getElementById('tuning-max-depth').disabled, true);
+  assert.equal(doc.getElementById('tuning-ax-timeout').disabled, true);
   for (const btn of doc.querySelectorAll('#driver-channel-segmented .compact-seg-btn')) {
     assert.equal(btn.disabled, true);
   }
-  for (const btn of doc.querySelectorAll('#cursor-style-grid [data-cursor-style]')) {
+  for (const btn of doc.querySelectorAll('#cursor-badges-segmented [data-cursor-badges]')) {
+    assert.equal(btn.disabled, true);
+  }
+  for (const btn of doc.querySelectorAll('#tuning-image-format [data-image-format]')) {
     assert.equal(btn.disabled, true);
   }
 });
 
-test('Virtual Cursor Workshop mutates style/timing/effects/badges/rotate/float/halo, resets defaults, and rolls back fail-closed on API error', async () => {
+test('Driver Runtime Tuning & Cursor Badges mutates 0.88+ config via /api/driver/config, resets defaults, and rolls back fail-closed on API error', async () => {
   const posted = [];
   let failNext = false;
-  let cursorState = {
-    style: 'signature_arc',
-    timing: 'steady',
-    effects: { trail: 'default', glow: 'default', magnet: 'default', ripple: 'default', squish: 'default' },
-    badges: 'minimal',
-    rotate: 'heading',
-    float: 'on',
-    halo: 'on',
-  };
+  const makeDefaultTuning = () => ({
+    agentCursorEnabled: true,
+    cursorBadges: 'minimal',
+    imageFormat: 'png',
+    imageQuality: 85,
+    maxImageDimension: 1366,
+    windowState: { maxDepth: 25, maxElements: 250, timeoutMs: 1000 },
+  });
+  let tuningState = makeDefaultTuning();
 
   const { doc } = createSettingsHarness({
     fetchHandler: async (url, opts = {}) => {
@@ -1011,7 +1001,7 @@ test('Virtual Cursor Workshop mutates style/timing/effects/badges/rotate/float/h
         };
       }
       if (url.startsWith('/api/diagnostics')) {
-        return { ok: true, status: 200, json: async () => ({ ok: true, version: '0.3.19', platform: 'darwin', bridge: { binaryFound: true } }) };
+        return { ok: true, status: 200, json: async () => ({ ok: true, version: '0.8.0', platform: 'darwin', bridge: { binaryFound: true } }) };
       }
       if (url.startsWith('/api/driver/status')) {
         return {
@@ -1020,40 +1010,31 @@ test('Virtual Cursor Workshop mutates style/timing/effects/badges/rotate/float/h
           json: async () => ({
             ok: true,
             available: true,
-            version: '0.73.0',
-            update: { update_available: false, current_version: '0.73.0', latest_version: '0.73.0' },
+            version: '0.88.2',
+            versionSupported: true,
+            update: { update_available: false, current_version: '0.88.2', latest_version: '0.88.2' },
             channel: { current_channel: 'stable', selected_channel: 'stable' },
-            config: { cursor: structuredClone(cursorState) },
-            themes: ['cua.default'],
+            config: structuredClone(tuningState),
           }),
         };
       }
-      if (url === '/api/driver/cursor-config') {
+      if (url === '/api/driver/config') {
         posted.push(body);
         if (failNext) {
           failNext = false;
-          return { ok: false, status: 400, json: async () => ({ ok: false, error: 'INVALID_CURSOR_OPTION' }) };
+          return { ok: false, status: 400, json: async () => ({ ok: false, error: 'INVALID_DRIVER_CONFIG' }) };
         }
         if (body.reset) {
-          cursorState = {
-            style: 'signature_arc',
-            timing: 'steady',
-            effects: { trail: 'default', glow: 'default', magnet: 'default', ripple: 'default', squish: 'default' },
-            badges: 'minimal',
-            rotate: 'heading',
-            float: 'on',
-            halo: 'on',
-          };
+          tuningState = makeDefaultTuning();
         } else {
-          if (body.style) cursorState.style = body.style;
-          if (body.timing) cursorState.timing = body.timing;
-          if (body.effects) cursorState.effects = { ...cursorState.effects, ...body.effects };
-          if (body.badges) cursorState.badges = body.badges;
-          if (body.rotate) cursorState.rotate = body.rotate;
-          if (body.float) cursorState.float = body.float;
-          if (body.halo) cursorState.halo = body.halo;
+          if (typeof body.agentCursorEnabled === 'boolean') tuningState.agentCursorEnabled = body.agentCursorEnabled;
+          if (body.cursorBadges) tuningState.cursorBadges = body.cursorBadges;
+          if (body.imageFormat) tuningState.imageFormat = body.imageFormat;
+          if (body.imageQuality !== undefined) tuningState.imageQuality = body.imageQuality;
+          if (body.maxImageDimension !== undefined) tuningState.maxImageDimension = body.maxImageDimension;
+          if (body.windowState) tuningState.windowState = { ...tuningState.windowState, ...body.windowState };
         }
-        return { ok: true, status: 200, json: async () => ({ ok: true, config: { cursor: structuredClone(cursorState) } }) };
+        return { ok: true, status: 200, json: async () => ({ ok: true, config: structuredClone(tuningState) }) };
       }
       return { ok: true, status: 200, json: async () => ({ ok: true }) };
     },
@@ -1062,75 +1043,99 @@ test('Virtual Cursor Workshop mutates style/timing/effects/badges/rotate/float/h
   await flushMicrotasks();
   await flushMicrotasks();
 
-  // Read-only theme chip rendered
-  const themeChips = doc.querySelectorAll('#cursor-themes-list .theme-chip');
-  assert.equal(themeChips.length, 1);
-  assert.equal(themeChips[0].textContent, 'cua.default');
+  // Initial hydration: PNG disables JPEG quality slider and status pill shows format + max dimension
+  assert.equal(doc.getElementById('cursor-workshop-status').textContent, 'PNG · 1366px');
+  assert.equal(doc.getElementById('tuning-cursor-enabled').checked, true);
+  assert.equal(doc.getElementById('tuning-image-quality').disabled, true);
+  assert.equal(doc.getElementById('row-tuning-image-quality').classList.contains('row-disabled'), true);
 
-  // Style -> comet_swoop
-  const cometBtn = doc.querySelector('#cursor-style-grid [data-cursor-style="comet_swoop"]');
-  cometBtn.click();
+  // agentCursorEnabled -> false
+  const cursorToggle = doc.getElementById('tuning-cursor-enabled');
+  cursorToggle.checked = false;
+  cursorToggle.dispatchEvent('change');
   await flushMicrotasks();
-  assert.deepEqual(posted.at(-1), { style: 'comet_swoop' });
-  assert.equal(cometBtn.classList.contains('active'), true);
+  assert.deepEqual(posted.at(-1), { agentCursorEnabled: false });
+  assert.equal(cursorToggle.checked, false);
 
-  // Timing -> fitts
-  const fittsBtn = doc.querySelector('#cursor-timing-segmented [data-cursor-timing="fitts"]');
-  fittsBtn.click();
+  // cursorBadges -> verbose
+  const verboseBtn = doc.querySelector('#cursor-badges-segmented [data-cursor-badges="verbose"]');
+  verboseBtn.click();
   await flushMicrotasks();
-  assert.deepEqual(posted.at(-1), { timing: 'fitts' });
-  assert.equal(fittsBtn.classList.contains('active'), true);
+  assert.deepEqual(posted.at(-1), { cursorBadges: 'verbose' });
+  assert.equal(verboseBtn.classList.contains('active'), true);
 
-  // Effect trail -> on
-  const trailOnBtn = doc.querySelector('#cursor-effects-list [data-cursor-effect="trail"][data-effect-val="on"]');
-  trailOnBtn.click();
+  // imageFormat -> jpeg (unlocks imageQuality slider)
+  const jpegBtn = doc.querySelector('#tuning-image-format [data-image-format="jpeg"]');
+  jpegBtn.click();
   await flushMicrotasks();
-  assert.deepEqual(posted.at(-1), { effects: { trail: 'on' } });
-  assert.equal(trailOnBtn.classList.contains('active'), true);
+  assert.deepEqual(posted.at(-1), { imageFormat: 'jpeg' });
+  assert.equal(jpegBtn.classList.contains('active'), true);
+  assert.equal(doc.getElementById('tuning-image-quality').disabled, false);
+  assert.equal(doc.getElementById('row-tuning-image-quality').classList.contains('row-disabled'), false);
 
-  // Badges -> verbose, Rotate -> lean, Float -> off, Halo -> off
-  doc.querySelector('#cursor-badges-segmented [data-cursor-badges="verbose"]').click();
+  // imageQuality -> 78
+  const qualityEl = doc.getElementById('tuning-image-quality');
+  qualityEl.value = '78';
+  qualityEl.dispatchEvent('input');
+  assert.equal(doc.getElementById('tuning-image-quality-val').textContent, '78');
+  qualityEl.dispatchEvent('change');
   await flushMicrotasks();
-  assert.deepEqual(posted.at(-1), { badges: 'verbose' });
+  assert.deepEqual(posted.at(-1), { imageQuality: 78 });
 
-  doc.querySelector('#cursor-rotate-segmented [data-cursor-rotate="lean"]').click();
+  // maxImageDimension -> 1600
+  const maxDimEl = doc.getElementById('tuning-max-dim');
+  maxDimEl.value = '1600';
+  maxDimEl.dispatchEvent('change');
   await flushMicrotasks();
-  assert.deepEqual(posted.at(-1), { rotate: 'lean' });
+  assert.deepEqual(posted.at(-1), { maxImageDimension: 1600 });
+  assert.equal(doc.getElementById('cursor-workshop-status').textContent, 'JPEG · 1600px');
 
-  doc.querySelector('#cursor-float-segmented [data-cursor-float="off"]').click();
+  // windowState.maxElements / maxDepth / timeoutMs
+  const maxElemEl = doc.getElementById('tuning-max-elements');
+  maxElemEl.value = '400';
+  maxElemEl.dispatchEvent('change');
   await flushMicrotasks();
-  assert.deepEqual(posted.at(-1), { float: 'off' });
+  assert.deepEqual(posted.at(-1), { windowState: { maxElements: 400 } });
 
-  doc.querySelector('#cursor-halo-segmented [data-cursor-halo="off"]').click();
+  const maxDepthEl = doc.getElementById('tuning-max-depth');
+  maxDepthEl.value = '15';
+  maxDepthEl.dispatchEvent('change');
   await flushMicrotasks();
-  assert.deepEqual(posted.at(-1), { halo: 'off' });
+  assert.deepEqual(posted.at(-1), { windowState: { maxDepth: 15 } });
+
+  const axTimeoutEl = doc.getElementById('tuning-ax-timeout');
+  axTimeoutEl.value = '2500';
+  axTimeoutEl.dispatchEvent('change');
+  await flushMicrotasks();
+  assert.deepEqual(posted.at(-1), { windowState: { timeoutMs: 2500 } });
 
   // Fail-closed rollback when server rejects a mutation
   failNext = true;
-  const classicBtn = doc.querySelector('#cursor-style-grid [data-cursor-style="classic"]');
-  classicBtn.click();
+  const offBtn = doc.querySelector('#cursor-badges-segmented [data-cursor-badges="off"]');
+  offBtn.click();
   await flushMicrotasks();
-  assert.equal(cometBtn.classList.contains('active'), true, 'Active style must remain rolled back to comet_swoop');
-  assert.equal(classicBtn.classList.contains('active'), false);
+  assert.equal(verboseBtn.classList.contains('active'), true, 'Active cursorBadges must roll back to verbose');
+  assert.equal(offBtn.classList.contains('active'), false);
   assert.equal(doc.getElementById('toast').classList.contains('error'), true);
-  assert.match(doc.getElementById('toast').textContent, /INVALID_CURSOR_OPTION/);
+  assert.match(doc.getElementById('toast').textContent, /INVALID_DRIVER_CONFIG/);
 
   // Reset Defaults
   doc.getElementById('btn-cursor-reset').click();
   await flushMicrotasks();
   assert.deepEqual(posted.at(-1), { reset: true });
+  assert.equal(doc.getElementById('tuning-cursor-enabled').checked, true);
   assert.equal(
-    doc.querySelector('#cursor-style-grid [data-cursor-style="signature_arc"]').classList.contains('active'),
+    doc.querySelector('#cursor-badges-segmented [data-cursor-badges="minimal"]').classList.contains('active'),
     true,
   );
   assert.equal(
-    doc.querySelector('#cursor-timing-segmented [data-cursor-timing="steady"]').classList.contains('active'),
+    doc.querySelector('#tuning-image-format [data-image-format="png"]').classList.contains('active'),
     true,
   );
-  assert.equal(
-    doc.querySelector('#cursor-effects-list [data-cursor-effect="trail"][data-effect-val="default"]').classList.contains('active'),
-    true,
-  );
+  assert.equal(doc.getElementById('tuning-max-dim').value, '1366');
+  assert.equal(doc.getElementById('tuning-max-elements').value, '250');
+  assert.equal(doc.getElementById('tuning-max-depth').value, '25');
+  assert.equal(doc.getElementById('tuning-ax-timeout').value, '1000');
 });
 
 test('P2-3/P2-4 normalizeSelfTestResult classifies screen_recording/rec/capture under permissions before screen_read with fail-closed aggregation, and guards non-JSON responses', async () => {

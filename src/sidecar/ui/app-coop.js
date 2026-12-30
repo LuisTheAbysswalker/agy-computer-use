@@ -616,6 +616,9 @@
                 toNy: drag.toNy,
                 durationMs: drag.durationMs,
               };
+              if (Array.isArray(drag.path) && drag.path.length >= 3) {
+                payload.path = drag.path;
+              }
               if (Array.isArray(drag.modifiers) && drag.modifiers.length > 0) {
                 payload.modifiers = drag.modifiers;
               }

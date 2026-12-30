@@ -17,6 +17,7 @@ import {
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { CuaError, normalizeDriverConfig } from '../cua/bridge.mjs';
 import { resolveDefaultRecordingDir } from '../pip/manager.mjs';
+import { MIN_SUPPORTED_CUA_DRIVER_VERSION, isDriverVersionSupported } from '../shared/binary.mjs';
 import { generateActivityExport } from './exporter.mjs';
 import { readJsonBody, sendJson } from './http-utils.mjs';
 
@@ -168,14 +169,30 @@ export function createDriverRouteHandler({
         status = await bridge.getDriverStatus({ force });
       } else {
         const bStatus = bridge.getStatus?.() || {};
+        const fallbackVersion = bStatus.serverInfo?.version || null;
         status = {
           available: Boolean(bStatus.binaryFound),
-          version: bStatus.serverInfo?.version || null,
+          version: fallbackVersion,
+          minSupportedVersion: MIN_SUPPORTED_CUA_DRIVER_VERSION,
+          versionSupported: Boolean(bStatus.binaryFound) && isDriverVersionSupported(fallbackVersion),
           update: null,
           channel: null,
           permissions: null,
+          accessibilityScope: null,
+          captureReady: null,
+          captureWarmupMs: null,
+          daemonRunning: Boolean(bStatus.connected),
+          grants: {
+            ok: false,
+            daemonRunning: false,
+            activeGrants: [],
+            launchGrants: [],
+            permissionMode: null,
+          },
+          doctor: null,
+          doctorOk: null,
+          doctorProbes: [],
           config: normalizeDriverConfig(null),
-          themes: [],
           extensions: [],
           capabilities: {
             packedMcp: false,
@@ -563,6 +580,30 @@ export function createDriverRouteHandler({
       return true;
     }
 
+    if (pathname === '/api/driver/grants') {
+      if (!auth.isAdmin(req, url)) {
+        sendJson(res, 403, {
+          ok: false,
+          code: 'READ_ONLY_SCOPE',
+          error: 'Driver grants require sidecar admin token',
+        });
+        return true;
+      }
+      if (typeof bridge.getGrantStatus !== 'function') {
+        sendJson(res, 200, {
+          ok: true,
+          daemonRunning: false,
+          activeGrants: [],
+          launchGrants: [],
+          permissionMode: null,
+        });
+        return true;
+      }
+      const grants = await bridge.getGrantStatus();
+      sendJson(res, 200, { ok: true, ...grants });
+      return true;
+    }
+
     return false;
   }
 
@@ -716,10 +757,45 @@ export function createDriverRouteHandler({
 
     if (pathname === '/api/driver/diagnose') {
       await readJsonBody(req);
-      if (typeof bridge.diagnoseDriver !== 'function') {
+      const runDiagnose =
+        typeof bridge.runDriverDiagnose === 'function'
+          ? () => bridge.runDriverDiagnose()
+          : typeof bridge.diagnoseDriver === 'function'
+            ? () => bridge.diagnoseDriver()
+            : null;
+      if (!runDiagnose) {
         throw new CuaError('UNSUPPORTED', 'Driver diagnose runner unavailable');
       }
-      const result = await bridge.diagnoseDriver();
+      const result = await runDiagnose();
+      sendJson(res, 200, { ok: true, ...result });
+      return true;
+    }
+
+    if (pathname === '/api/driver/doctor-fix') {
+      await readJsonBody(req);
+      if (typeof bridge.runDriverDoctorFix !== 'function') {
+        throw new CuaError('UNSUPPORTED', 'Driver doctor fix runner unavailable');
+      }
+      const result = await bridge.runDriverDoctorFix();
+      invalidateDriverStatusCache();
+      discovery.invalidate?.();
+      eventHub?.broadcast('state-hint', { reason: 'driver-doctor-fix' });
+      sendJson(res, 200, { ok: true, ...result });
+      return true;
+    }
+
+    if (pathname === '/api/driver/grants/revoke') {
+      const body = await readJsonBody(req);
+      if (typeof bridge.revokeGrant !== 'function') {
+        throw new CuaError('UNSUPPORTED', 'Driver grant revocation unavailable');
+      }
+      const result = await bridge.revokeGrant({
+        scope: body.scope,
+        all: body.all,
+        browsers: body.browsers,
+      });
+      invalidateDriverStatusCache();
+      eventHub?.broadcast('state-hint', { reason: 'driver-grants' });
       sendJson(res, 200, { ok: true, ...result });
       return true;
     }
@@ -734,14 +810,24 @@ export function createDriverRouteHandler({
       return true;
     }
 
-    if (pathname === '/api/driver/cursor-config') {
+    if (
+      pathname === '/api/driver/config' ||
+      pathname === '/api/driver/cursor' ||
+      pathname === '/api/driver/cursor-config'
+    ) {
       const body = await readJsonBody(req);
-      if (typeof bridge.setCursorConfig !== 'function') {
-        throw new CuaError('UNSUPPORTED', 'Driver cursor config unavailable');
+      const applyConfig =
+        typeof bridge.setDriverConfig === 'function'
+          ? () => bridge.setDriverConfig(body)
+          : typeof bridge.setCursorConfig === 'function'
+            ? () => bridge.setCursorConfig(body)
+            : null;
+      if (!applyConfig) {
+        throw new CuaError('UNSUPPORTED', 'Driver config unavailable');
       }
-      const result = await bridge.setCursorConfig(body);
+      const result = await applyConfig();
       invalidateDriverStatusCache();
-      eventHub?.broadcast('state-hint', { reason: 'driver_cursor_config_changed' });
+      eventHub?.broadcast('state-hint', { reason: 'driver-config' });
       sendJson(res, 200, { ok: true, config: result.config });
       return true;
     }

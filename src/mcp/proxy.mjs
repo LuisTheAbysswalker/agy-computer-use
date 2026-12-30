@@ -3,7 +3,7 @@
 import { spawn } from 'node:child_process';
 import { watch } from 'node:fs';
 import { basename, dirname } from 'node:path';
-import { probeCuaDriverManifest, resolveCuaDriverBinary } from '../shared/binary.mjs';
+import { resolveCuaDriverBinary } from '../shared/binary.mjs';
 import {
   MAX_RPC_LINE_BYTES,
   RPC_INIT_TIMEOUT_MS,
@@ -11,7 +11,6 @@ import {
 import { NdjsonLineFramer } from '../shared/ndjson.mjs';
 import { parsePositiveInt, readNonEmptyString } from '../shared/parse-utils.mjs';
 import {
-  CURSOR_ACTION_TOOLS,
   GUI_ACTIVITY_TOOLS,
   extractActivityFromToolCall,
   notifySidecarActivity,
@@ -41,7 +40,11 @@ import {
   WAIT_FOR_USER_STEP_TOOL,
   createSyntheticToolHandlers,
 } from './synthetic-tools.mjs';
-import { createUpstreamClient } from './upstream-client.mjs';
+import {
+  createUpstreamClient,
+  normalizeMcpForegroundPolicy,
+  shouldProbeCursorForTool,
+} from './upstream-client.mjs';
 
 export { ANNOTATE_SCREEN_TOOL, WAIT_FOR_USER_STEP_TOOL, RUN_MACRO_TOOL };
 
@@ -61,7 +64,6 @@ export function createMcpFilterProxy({
   env = process.env,
   binaryPath = null,
   resolveBinary = resolveCuaDriverBinary,
-  probeManifest = null,
   spawnFn = spawn,
   initTimeoutMs = RPC_INIT_TIMEOUT_MS,
   maxLineBytes = MAX_RPC_LINE_BYTES,
@@ -79,12 +81,6 @@ export function createMcpFilterProxy({
   preflightTimeoutMs = 185_000,
   onClose = null,
 } = {}) {
-  const effectiveProbeManifest =
-    typeof probeManifest === 'function'
-      ? probeManifest
-      : spawnFn === spawn
-        ? probeCuaDriverManifest
-        : null;
   const staticPolicy = createToolPolicy({ profile, extraTools, disableTools, env });
   const buildPolicyFromSaved = (saved) => {
     if (!saved) return staticPolicy;
@@ -113,8 +109,21 @@ export function createMcpFilterProxy({
     return String(saved?.customDriverPath || '').trim();
   }
 
+  function getUpstreamLaunchOptions(saved = settingsStore?.get?.()) {
+    return {
+      foregroundPolicy: normalizeMcpForegroundPolicy(saved?.mcpForegroundPolicy),
+      textOnly: Boolean(saved?.mcpTextOnly),
+    };
+  }
+
+  function getUpstreamLaunchSignature(saved = settingsStore?.get?.()) {
+    const { foregroundPolicy, textOnly } = getUpstreamLaunchOptions(saved);
+    return `${foregroundPolicy}|textOnly=${textOnly ? 1 : 0}`;
+  }
+
   let lastPolicySig = getPolicySignature();
   let lastCustomDriverPath = getCustomDriverPath();
+  let lastLaunchSig = getUpstreamLaunchSignature();
   let settingsWatcher = null;
   let settingsPollTimer = null;
   let closed = false;
@@ -219,18 +228,15 @@ export function createMcpFilterProxy({
     let msgMutated = false;
     let cursorProbePayload = null;
     if (GUI_ACTIVITY_TOOLS.has(meta.toolName) && !meta.reqActivity?.ended) {
-      const nestedArgs =
-        (meta.toolName === 'browser' || meta.toolName === 'recording') &&
-        meta.toolArgs?.arguments &&
-        typeof meta.toolArgs.arguments === 'object'
-          ? meta.toolArgs.arguments
-          : null;
+      const nestedArgs = getNestedPackedArgs(meta.toolName, meta.toolArgs);
       const session =
-        typeof meta.toolArgs?.session === 'string'
+        typeof meta.toolArgs?.session === 'string' && meta.toolArgs.session
           ? meta.toolArgs.session
-          : typeof nestedArgs?.session === 'string'
+          : typeof nestedArgs?.session === 'string' && nestedArgs.session
             ? nestedArgs.session
-            : '';
+            : typeof meta.reqActivity?.session === 'string'
+              ? meta.reqActivity.session
+              : '';
       let convId = meta.reqActivity?.conversationId || '';
       const hit = !msg.result.isError
         ? extractResultTarget(msg.result, meta.toolName, {
@@ -252,27 +258,27 @@ export function createMcpFilterProxy({
       }
       const isPackedTargetTool = meta.toolName === 'apps' || meta.toolName === 'computer';
       const packedTarget = getPackedTarget(convId);
-      if (!convId && isPackedTargetTool && packedTarget.conversationId) {
+      if (!convId && (isPackedTargetTool || meta.toolName === 'browser') && packedTarget.conversationId) {
         convId = packedTarget.conversationId;
       }
       const mergedPid =
         hit?.pid ||
         meta.reqActivity?.pid ||
         prevBrowserTarget?.pid ||
-        (meta.toolName === 'computer' ? packedTarget.pid : null) ||
+        (meta.toolName === 'computer' || meta.toolName === 'browser' ? packedTarget.pid : null) ||
         null;
       const mergedWid =
         hit?.windowId ||
         meta.reqActivity?.windowId ||
         prevBrowserTarget?.windowId ||
-        (meta.toolName === 'computer' ? packedTarget.windowId : null) ||
+        (meta.toolName === 'computer' || meta.toolName === 'browser' ? packedTarget.windowId : null) ||
         null;
       const mergedApp =
         hit?.app ||
         meta.reqActivity?.app ||
         prevBrowserTarget?.app ||
         (mergedPid && packedAppsByPid.get(mergedPid)) ||
-        (meta.toolName === 'computer' ? packedTarget.app : '') ||
+        (meta.toolName === 'computer' || meta.toolName === 'browser' ? packedTarget.app : '') ||
         String(
           meta.toolArgs?.app ||
             meta.toolArgs?.app_name ||
@@ -345,11 +351,20 @@ export function createMcpFilterProxy({
         foreground: Boolean(meta.reqActivity?.foreground),
         stepSpec: meta.reqActivity?.stepSpec || null,
       };
+      if (meta.reqActivity?.browserProfile) {
+        finishPayload.browserProfile = meta.reqActivity.browserProfile;
+      }
+      if (Number.isInteger(meta.reqActivity?.stepCount)) {
+        finishPayload.stepCount = meta.reqActivity.stepCount;
+      }
+      if (meta.reqActivity?.browserSummary) {
+        finishPayload.browserSummary = meta.reqActivity.browserSummary;
+      }
       if (!isError && !hasCustomMaxDim && hit?.screenshotSize) {
         finishPayload.screenshotSize = hit.screenshotSize;
       }
       emitActivity(finishPayload);
-      if (!isError && CURSOR_ACTION_TOOLS.has(meta.toolName) && canProbeCursor) {
+      if (!isError && shouldProbeCursorForTool(meta.toolName, meta.toolArgs) && canProbeCursor) {
         cursorProbePayload = {
           toolName: meta.toolName,
           toolArgs: meta.toolArgs,
@@ -375,27 +390,10 @@ export function createMcpFilterProxy({
     return { msgMutated, cursorProbePayload };
   }
 
-  let upstreamClient = null;
-
-  function getEffectivePolicy() {
-    const active = getActivePolicy();
-    if (upstreamClient?.isPackedDowngraded() && isPackedProfile(active.profile)) {
-      const fallbackProfile = active.profile === 'packed+browser' ? 'desktop+browser' : 'desktop';
-      return createToolPolicy({
-        profile: fallbackProfile,
-        extraTools: active.extraTools,
-        disableTools: active.disableTools,
-        env,
-      });
-    }
-    return active;
-  }
-
-  upstreamClient = createUpstreamClient({
+  const upstreamClient = createUpstreamClient({
     binaryPath,
     resolveBinary,
     settingsStore,
-    effectiveProbeManifest,
     spawnFn,
     initTimeoutMs,
     maxLineBytes,
@@ -406,8 +404,8 @@ export function createMcpFilterProxy({
     logErr,
     emitActivity,
     getActivePolicy,
-    getEffectivePolicy,
     getDesiredUpstreamMode,
+    getUpstreamLaunchOptions,
     reqActivityMap,
     reqResumeNoteMap,
     onUpstreamReset: clearAllPackedTargets,
@@ -454,47 +452,41 @@ export function createMcpFilterProxy({
     if (closed || !settingsStore) return;
     let nextPolicySig;
     let nextCustomPath;
+    let nextLaunchSig;
     let nextMode;
     try {
       const saved = settingsStore.get();
       const nextPolicy = buildPolicyFromSaved(saved);
       nextPolicySig = getPolicySignature(nextPolicy);
       nextCustomPath = getCustomDriverPath(saved);
+      nextLaunchSig = getUpstreamLaunchSignature(saved);
       nextMode = getDesiredUpstreamMode(nextPolicy);
     } catch {
       return;
     }
 
     let restarted = false;
-    let notifiedListChanged = false;
     const policyChanged = nextPolicySig !== lastPolicySig;
+    const launchSigChanged = nextLaunchSig !== lastLaunchSig;
+
     if (!binaryPath && nextCustomPath !== lastCustomDriverPath) {
       lastCustomDriverPath = nextCustomPath;
+      lastLaunchSig = nextLaunchSig;
       upstreamClient.setResolvedBinary(resolveBinary({ customPath: nextCustomPath }));
-      const beforeDowngrade = upstreamClient.isPackedDowngraded();
-      upstreamClient.restartUpstream('cua-driver binary path changed', {
-        resetDowngrade: true,
-        suppressListChanged: policyChanged,
-      });
+      upstreamClient.restartUpstream('cua-driver binary path changed');
       restarted = true;
-      if (!policyChanged && upstreamClient.isPackedDowngraded() !== beforeDowngrade) {
-        notifiedListChanged = true;
-      }
+    } else if (launchSigChanged) {
+      lastLaunchSig = nextLaunchSig;
+      upstreamClient.restartUpstream('cua-driver MCP launch options changed');
+      restarted = true;
     }
 
     if (policyChanged) {
       lastPolicySig = nextPolicySig;
       if (!restarted && nextMode !== upstreamClient.getActiveUpstreamMode()) {
-        upstreamClient.restartUpstream('cua-driver MCP mode changed', {
-          resetDowngrade: true,
-          suppressListChanged: true,
-        });
-      } else if (nextMode !== 'packed') {
-        upstreamClient.resetPackedDowngrade();
+        upstreamClient.restartUpstream('cua-driver MCP mode changed');
       }
-      if (!notifiedListChanged) {
-        upstreamClient.emitToolsListChanged();
-      }
+      upstreamClient.emitToolsListChanged();
     }
   }
 
@@ -628,7 +620,7 @@ export function createMcpFilterProxy({
 
     // Fail closed on calls to tools outside the active profile (including malformed/missing names)
     if (msg.method === 'tools/call') {
-      const activePolicy = getEffectivePolicy();
+      const activePolicy = getActivePolicy();
       const toolName = msg.params?.name;
       if (!activePolicy.isAllowed(toolName)) {
         if (hasRequestId(msg)) {
@@ -850,7 +842,7 @@ export function createMcpFilterProxy({
       msg.method === 'tools/call' && msg.params?.arguments && typeof msg.params.arguments === 'object'
         ? msg.params.arguments
         : null;
-    const isAllowedToolCall = msg.method === 'tools/call' && getEffectivePolicy().isAllowed(toolName);
+    const isAllowedToolCall = msg.method === 'tools/call' && getActivePolicy().isAllowed(toolName);
     const isSyntheticWaitStep = isAllowedToolCall && toolName === 'wait_for_user_step';
     const isSyntheticAnnotate = isAllowedToolCall && toolName === 'annotate_screen';
     const isSyntheticMacro = isAllowedToolCall && toolName === 'run_macro';

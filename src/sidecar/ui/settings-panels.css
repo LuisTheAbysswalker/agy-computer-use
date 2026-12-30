@@ -110,6 +110,10 @@
   padding: 6px 20px 18px;
 }
 
+.budget-bar-wrap.budget-bar-divided {
+  border-bottom: 1px solid var(--s-border);
+}
+
 .budget-meta {
   display: flex;
   justify-content: space-between;
@@ -706,6 +710,98 @@
   color: var(--s-muted);
   text-align: center;
   padding: 0 12px;
+}
+
+/* 0.88+ Stage Timing Waterfall Bar */
+.perf-waterfall-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--s-well-border);
+  background: var(--s-well);
+}
+
+.perf-waterfall-bar {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  height: 8px;
+  border-radius: 9999px;
+  overflow: hidden;
+  background: var(--s-surface-subtle);
+}
+
+.perf-wf-seg {
+  display: block;
+  height: 100%;
+  min-width: 4px;
+  transition: width 0.2s ease;
+}
+
+.perf-wf-seg.is-ax {
+  background: var(--s-accent);
+}
+
+.perf-wf-seg.is-capture {
+  background: var(--s-live);
+}
+
+.perf-wf-seg.is-encode {
+  background: var(--s-warn);
+}
+
+.perf-waterfall-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  font-size: 11.5px;
+  color: var(--s-muted);
+}
+
+.perf-wf-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.perf-wf-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.perf-wf-legend.is-ax .perf-wf-dot {
+  background: var(--s-accent);
+}
+
+.perf-wf-legend.is-capture .perf-wf-dot {
+  background: var(--s-live);
+}
+
+.perf-wf-legend.is-encode .perf-wf-dot {
+  background: var(--s-warn);
+}
+
+.perf-wf-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 9999px;
+  border: 1px solid var(--s-border);
+  background: var(--s-card);
+  color: var(--s-text);
+  font-size: 11px;
+}
+
+.perf-wf-badge.is-warn {
+  border-color: var(--s-warn-border);
+  background: var(--s-warn-soft);
+  color: var(--s-warn);
+  font-weight: 600;
 }
 
 .guardrails-tools-grid {

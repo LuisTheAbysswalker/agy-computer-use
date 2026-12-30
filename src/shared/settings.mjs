@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, 
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
+  CAPTURE_TIMEOUT_MS,
   DEFAULT_COMPACT_DIMENSION,
   DEFAULT_EXPANDED_DIMENSION,
   DEFAULT_JPEG_QUALITY,
@@ -16,6 +17,7 @@ import {
 } from './constants.mjs';
 
 const VALID_PROFILES = new Set(['packed', 'packed+browser', 'desktop', 'desktop+browser', 'minimal', 'full']);
+const VALID_MCP_FOREGROUND_POLICIES = new Set(['background', 'allow-foreground', 'foreground']);
 const VALID_FORMATS = new Set(['jpeg', 'png']);
 const VALID_PIP_CORNERS = new Set(['top-right', 'bottom-right', 'top-left', 'bottom-left']);
 const VALID_PIP_SIZES = new Set(['compact', 'medium', 'large']);
@@ -35,10 +37,12 @@ export const DEFAULT_SETTINGS = Object.freeze({
   schemaVersion: 3,
   // UI Language ('auto' | 'zh-CN' | 'en')
   language: 'auto',
-  // MCP Tool Policy
+  // MCP Tool Policy & cua-driver 0.88+ Runtime Flags
   toolProfile: 'desktop',
   extraTools: Object.freeze([]),
   disableTools: Object.freeze([]),
+  mcpForegroundPolicy: 'background',
+  mcpTextOnly: false,
   // Floating Always-on-Top PiP (Codex-style, ON by default, top-left corner, only while Antigravity is frontmost)
   autoPip: true,
   pipOnlyWhenHostActive: true,
@@ -52,6 +56,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   jpegQuality: DEFAULT_JPEG_QUALITY,
   compactDimension: DEFAULT_COMPACT_DIMENSION,
   expandedDimension: DEFAULT_EXPANDED_DIMENSION,
+  captureTimeoutMs: CAPTURE_TIMEOUT_MS,
   autoFollow: true,
   // macOS Virtual Display defaults
   virtualDisplayWidth: DEFAULT_VIRTUAL_DISPLAY.width,
@@ -224,6 +229,13 @@ export function sanitizeSettings(patch = {}, base = DEFAULT_SETTINGS) {
     ? rawProfile
     : DEFAULT_SETTINGS.toolProfile;
 
+  const rawFgPolicy = String(input.mcpForegroundPolicy ?? current.mcpForegroundPolicy)
+    .trim()
+    .toLowerCase();
+  const mcpForegroundPolicy = VALID_MCP_FOREGROUND_POLICIES.has(rawFgPolicy)
+    ? rawFgPolicy
+    : DEFAULT_SETTINGS.mcpForegroundPolicy;
+
   const streamFormat = VALID_FORMATS.has(String(input.streamFormat ?? current.streamFormat))
     ? String(input.streamFormat ?? current.streamFormat)
     : DEFAULT_SETTINGS.streamFormat;
@@ -282,6 +294,11 @@ export function sanitizeSettings(patch = {}, base = DEFAULT_SETTINGS) {
     toolProfile,
     extraTools: cleanExtra,
     disableTools,
+    mcpForegroundPolicy,
+    mcpTextOnly:
+      typeof input.mcpTextOnly === 'boolean'
+        ? input.mcpTextOnly
+        : Boolean(current.mcpTextOnly ?? DEFAULT_SETTINGS.mcpTextOnly),
     autoPip:
       typeof input.autoPip === 'boolean'
         ? input.autoPip
@@ -316,6 +333,15 @@ export function sanitizeSettings(patch = {}, base = DEFAULT_SETTINGS) {
       640,
       MAX_FRAME_DIMENSION,
       DEFAULT_SETTINGS.expandedDimension,
+    ),
+    captureTimeoutMs: clampInt(
+      (typeof input.captureTimeoutMs === 'string' && !input.captureTimeoutMs.trim()) ||
+        typeof input.captureTimeoutMs === 'boolean'
+        ? current.captureTimeoutMs
+        : (input.captureTimeoutMs ?? current.captureTimeoutMs),
+      500,
+      30_000,
+      DEFAULT_SETTINGS.captureTimeoutMs,
     ),
     autoFollow:
       typeof input.autoFollow === 'boolean'

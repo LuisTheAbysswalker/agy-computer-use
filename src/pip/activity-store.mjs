@@ -13,12 +13,18 @@ export const SKIP_THUMBNAIL_TOOLS = new Set([
   'clipboard_write',
   'get_window_state',
   'get_desktop_state',
+  'get_agent_cursor_state',
+  'set_agent_cursor',
+  'get_config',
+  'set_config',
+  'check_permissions',
+  'health_report',
+  'check_for_update',
+  'get_recording_state',
   'screenshot',
-  'zoom',
-  'verify_state',
 ]);
 
-export function formatActionLabel(tool, app) {
+export function formatActionLabel(tool, app = '', meta = null) {
   const map = {
     launch_app: '正在启动应用',
     kill_app: '正在关闭应用',
@@ -30,6 +36,7 @@ export function formatActionLabel(tool, app) {
     run_steps: '正在批量操作',
     run_script: '正在执行脚本',
     click: '正在点击',
+    hover: '正在悬停光标',
     double_click: '正在双击',
     right_click: '正在右键',
     drag: '正在拖拽',
@@ -42,21 +49,20 @@ export function formatActionLabel(tool, app) {
     invoke_menu: '正在调用菜单',
     set_window_frame: '正在调整窗口',
     agent_display: '正在操作虚拟屏',
-    verify_state: '正在校验状态',
-    zoom: '正在放大查看',
+    set_agent_cursor: '正在设置代理光标',
+    get_agent_cursor_state: '正在读取代理光标',
+    start_recording: '正在开始录制',
+    stop_recording: '正在停止录制',
+    get_recording_state: '正在读取录制状态',
+    get_config: '正在读取配置',
+    set_config: '正在更新配置',
+    check_permissions: '正在检查权限',
+    health_report: '正在检查健康状态',
+    check_for_update: '正在检查驱动更新',
     session_active: '正在后台操控',
-    page: '正在操作页面',
     get_browser_state: '正在读取网页状态',
     browser_prepare: '正在准备浏览器',
-    browser_navigate: '正在打开网页',
-    browser_motion_policy: '正在设置动效策略',
-    browser_click: '正在点击网页',
-    browser_type: '正在输入网页文本',
-    browser_select: '正在选择网页选项',
-    browser_dialog: '正在处理网页弹窗',
-    browser_set_input_files: '正在上传网页文件',
-    browser_download: '正在下载网页文件',
-    browser_pointer: '正在移动网页指针',
+    browser_cdp: '正在执行浏览器 CDP',
     annotate_screen: '正在标注屏幕',
     wait_for_user_step: '等待你的下一步',
     apps: '正在切换应用',
@@ -65,7 +71,28 @@ export function formatActionLabel(tool, app) {
     recording: '正在控制录制',
     parse_visual_regions: '正在解析视觉区域',
   };
-  const verb = map[tool] || `正在执行 ${tool}`;
+  let verb = map[tool] || `正在执行 ${tool}`;
+  if (tool === 'browser' && meta && typeof meta === 'object') {
+    const rawProfile = String(
+      meta.browserProfile || meta.profile || meta.stepSpec?.args?.profile || '',
+    )
+      .trim()
+      .toLowerCase();
+    const isIsolated = rawProfile === 'isolated' || rawProfile.startsWith('isolated:');
+    const stepCount = Number.isInteger(meta.stepCount)
+      ? meta.stepCount
+      : Array.isArray(meta.steps)
+        ? meta.steps.length
+        : Array.isArray(meta.stepSpec?.args?.steps)
+          ? meta.stepSpec.args.steps.length
+          : 0;
+    const detailParts = [];
+    if (isIsolated) detailParts.push('隔离模式');
+    if (stepCount > 0) detailParts.push(`${stepCount}步`);
+    if (detailParts.length > 0) {
+      verb = `${verb}（${detailParts.join('·')}）`;
+    }
+  }
   return app ? `${verb} · ${app}` : verb;
 }
 
@@ -179,11 +206,23 @@ export function createActivityStore({
     durationMs: explicitDurationMs = null,
     foreground = false,
     stepSpec = null,
+    browserProfile = '',
+    stepCount = null,
+    browserSummary = '',
     now = Date.now(),
   }) {
     if (!tool && !ended) return null;
     const stepKey = `${runKey}:${tool}`;
     const cleanStepSpec = normalizeIncomingStepSpec(tool, stepSpec);
+    const cleanBrowserProfile = typeof browserProfile === 'string' ? browserProfile.trim() : '';
+    const cleanStepCount = Number.isInteger(stepCount) && stepCount >= 0 ? stepCount : null;
+    const cleanBrowserSummary = typeof browserSummary === 'string' ? browserSummary.trim().slice(0, 120) : '';
+    const attachBrowserMeta = (row) => {
+      if (cleanBrowserProfile) row.browserProfile = cleanBrowserProfile;
+      if (cleanStepCount !== null) row.stepCount = cleanStepCount;
+      if (cleanBrowserSummary) row.browserSummary = cleanBrowserSummary;
+      return row;
+    };
     const hasExplicitDur =
       explicitDurationMs !== null &&
       explicitDurationMs !== undefined &&
@@ -199,7 +238,7 @@ export function createActivityStore({
         if (oldestKey !== undefined) activeStepStarts.delete(oldestKey);
       }
       activeStepStarts.set(stepKey, now);
-      affectedRow = {
+      affectedRow = attachBrowserMeta({
         id: ++activityLogSeq,
         ts: now,
         tool: tool || 'action',
@@ -217,7 +256,7 @@ export function createActivityStore({
         foreground: Boolean(foreground),
         stepSpec: cleanStepSpec,
         thumbnailId: null,
-      };
+      });
       activityLog.push(affectedRow);
     } else if (phase === 'finish') {
       const startedAt = activeStepStarts.get(stepKey);
@@ -240,6 +279,9 @@ export function createActivityStore({
           row.errorCode = cleanErrCode;
           row.foreground = Boolean(row.foreground || foreground);
           if (!row.stepSpec && cleanStepSpec) row.stepSpec = cleanStepSpec;
+          if (!row.browserProfile && cleanBrowserProfile) row.browserProfile = cleanBrowserProfile;
+          if (row.stepCount === undefined && cleanStepCount !== null) row.stepCount = cleanStepCount;
+          if (!row.browserSummary && cleanBrowserSummary) row.browserSummary = cleanBrowserSummary;
           if (pid && !row.pid) row.pid = pid;
           if (windowId && !row.windowId) row.windowId = windowId;
           if (app && !row.app) row.app = String(app);
@@ -250,7 +292,7 @@ export function createActivityStore({
         }
       }
       if (!updated) {
-        affectedRow = {
+        affectedRow = attachBrowserMeta({
           id: ++activityLogSeq,
           ts: now,
           tool: tool || 'action',
@@ -268,11 +310,11 @@ export function createActivityStore({
           foreground: Boolean(foreground),
           stepSpec: cleanStepSpec,
           thumbnailId: null,
-        };
+        });
         activityLog.push(affectedRow);
       }
     } else {
-      affectedRow = {
+      affectedRow = attachBrowserMeta({
         id: ++activityLogSeq,
         ts: now,
         tool: ended ? 'end_session' : tool || 'action',
@@ -290,7 +332,7 @@ export function createActivityStore({
         foreground: Boolean(foreground),
         stepSpec: cleanStepSpec,
         thumbnailId: null,
-      };
+      });
       activityLog.push(affectedRow);
     }
     while (activityLog.length > MAX_ACTIVITY_LOG) {

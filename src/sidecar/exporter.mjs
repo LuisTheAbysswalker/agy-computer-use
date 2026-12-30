@@ -6,71 +6,289 @@ import { INPUT_TEXT_PLACEHOLDER, parseRunStepItem, sanitizeStepSpec } from '../p
 export const VALID_EXPORT_FORMATS = Object.freeze(['run_steps', 'run_script', 'cua_script']);
 export const MAX_EXPORT_STEPS = 64;
 
+// Canonical `cua-driver >= 0.88.0` tools emitted by `run_steps` / `run_script` exports.
 export const RUN_STEPS_ALLOWED_TOOLS = new Set([
   'click',
-  'double_click',
-  'right_click',
+  'hover',
   'set_value',
   'type_text',
   'press_key',
-  'hotkey',
   'scroll',
   'drag',
-  'move_cursor',
+  'browser',
 ]);
 
-// Exact 15-tool allowlist enforced by cua-driver 0.73.0 `run_script` sandbox (`cua.call(tool, args)`).
-// Note: `move_cursor` is intentionally disallowed inside `run_script` and emitted as an inline skipped comment.
+// Canonical `cua-driver >= 0.88.0` tools allowed inside exported `cua_script` scripts (`cua.call(tool, args)`).
 export const CUA_SCRIPT_ALLOWED_TOOLS = new Set([
   'click',
-  'double_click',
-  'right_click',
+  'hover',
   'set_value',
   'type_text',
   'press_key',
-  'hotkey',
   'scroll',
   'drag',
   'launch_app',
   'list_apps',
   'list_windows',
   'get_window_state',
-  'verify_state',
-  'zoom',
+  'get_desktop_state',
+  'browser',
 ]);
 
-const POINTER_TARGET_TOOLS = new Set(['click', 'double_click', 'right_click', 'move_cursor']);
+export const PRESS_KEY_MODIFIER_MAP = Object.freeze({
+  cmd: 'cmd',
+  command: 'cmd',
+  meta: 'cmd',
+  ctrl: 'ctrl',
+  control: 'ctrl',
+  alt: 'alt',
+  option: 'alt',
+  opt: 'alt',
+  shift: 'shift',
+  fn: 'fn',
+});
+
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const POINTER_TARGET_TOOLS = new Set(['click', 'hover']);
+const CLICK_BUTTONS = new Set(['left', 'right', 'middle']);
+const CLICK_HOLDS = new Set(['down', 'up']);
+const BROWSER_SCROLL_DIRECTIONS = new Set(['up', 'down', 'left', 'right']);
+const BROWSER_PROFILE_RE = /^(?:existing|isolated|isolated:[A-Za-z0-9_-]{1,64})$/;
 const WINDOW_SCOPED_SCRIPT_TOOLS = new Set([
   'click',
-  'double_click',
-  'right_click',
+  'hover',
   'set_value',
   'type_text',
   'press_key',
-  'hotkey',
   'scroll',
   'drag',
   'get_window_state',
-  'verify_state',
-  'zoom',
+  'browser',
 ]);
 
 const PACKED_SHORTCUT_KEYS = Object.freeze({
-  find: ['cmd', 'f'],
-  select_all: ['cmd', 'a'],
-  save: ['cmd', 's'],
-  undo: ['cmd', 'z'],
-  redo: ['cmd', 'shift', 'z'],
-  copy: ['cmd', 'c'],
-  paste: ['cmd', 'v'],
-  cut: ['cmd', 'x'],
-  new: ['cmd', 'n'],
-  open: ['cmd', 'o'],
-  close: ['cmd', 'w'],
-  print: ['cmd', 'p'],
-  refresh: ['cmd', 'r'],
-  reload: ['cmd', 'r'],
+  find: { key: 'f', modifiers: ['cmd'] },
+  select_all: { key: 'a', modifiers: ['cmd'] },
+  save: { key: 's', modifiers: ['cmd'] },
+  undo: { key: 'z', modifiers: ['cmd'] },
+  redo: { key: 'z', modifiers: ['cmd', 'shift'] },
+  copy: { key: 'c', modifiers: ['cmd'] },
+  paste: { key: 'v', modifiers: ['cmd'] },
+  cut: { key: 'x', modifiers: ['cmd'] },
+  new: { key: 'n', modifiers: ['cmd'] },
+  open: { key: 'o', modifiers: ['cmd'] },
+  close: { key: 'w', modifiers: ['cmd'] },
+  print: { key: 'p', modifiers: ['cmd'] },
+  refresh: { key: 'r', modifiers: ['cmd'] },
+  reload: { key: 'r', modifiers: ['cmd'] },
 });
+
+export function normalizePressKeyModifier(raw) {
+  if (typeof raw !== 'string') return '';
+  const lower = raw.trim().toLowerCase();
+  return Object.prototype.hasOwnProperty.call(PRESS_KEY_MODIFIER_MAP, lower)
+    ? PRESS_KEY_MODIFIER_MAP[lower]
+    : '';
+}
+
+/**
+ * Split a hotkey token list or `+`-delimited shortcut string into canonical `press_key`
+ * `{ key, modifiers }` parts for `cua-driver >= 0.88.0`.
+ */
+export function splitHotkeyTokens(rawTokens, { allowPlusSplit = true } = {}) {
+  const list = Array.isArray(rawTokens)
+    ? rawTokens
+    : typeof rawTokens === 'string'
+      ? [rawTokens]
+      : null;
+  if (!list || list.length === 0) {
+    return { ok: false, reason: 'empty', modifiers: [], nonModifiers: [], key: '', nonModifierCount: 0, totalCount: 0 };
+  }
+
+  const tokens = [];
+  for (const item of list) {
+    if (typeof item !== 'string') {
+      return { ok: false, reason: 'non_string', modifiers: [], nonModifiers: [], key: '', nonModifierCount: 0, totalCount: 0 };
+    }
+    const trimmed = item.trim();
+    if (!trimmed || trimmed.length > 32 || CONTROL_CHAR_RE.test(trimmed)) {
+      return { ok: false, reason: 'invalid_token', modifiers: [], nonModifiers: [], key: '', nonModifierCount: 0, totalCount: 0 };
+    }
+    if (allowPlusSplit && trimmed.includes('+') && trimmed.length > 1) {
+      for (const part of trimmed.split('+')) {
+        const cleanPart = part.trim();
+        if (!cleanPart || cleanPart.length > 32 || CONTROL_CHAR_RE.test(cleanPart)) {
+          return { ok: false, reason: 'invalid_token', modifiers: [], nonModifiers: [], key: '', nonModifierCount: 0, totalCount: 0 };
+        }
+        tokens.push(cleanPart);
+      }
+    } else {
+      tokens.push(trimmed);
+    }
+  }
+
+  const modifiers = [];
+  const nonModifiers = [];
+  for (const tok of tokens) {
+    const mod = normalizePressKeyModifier(tok);
+    if (mod) {
+      if (!modifiers.includes(mod)) modifiers.push(mod);
+    } else {
+      nonModifiers.push(tok.toLowerCase());
+    }
+  }
+  return {
+    ok: true,
+    modifiers,
+    nonModifiers,
+    key: nonModifiers.length > 0 ? nonModifiers[nonModifiers.length - 1] : '',
+    nonModifierCount: nonModifiers.length,
+    totalCount: modifiers.length + nonModifiers.length,
+  };
+}
+
+/**
+ * Validate and normalize a multi-point drag `path` (`[[x, y], ...]`, 2..maxPoints finite pairs).
+ * Returns `null` (fail-closed) if the array has fewer than 2 points or contains any invalid point.
+ */
+export function sanitizeDragPath(rawPath, { maxPoints = 400 } = {}) {
+  if (!Array.isArray(rawPath) || rawPath.length < 2 || rawPath.length > maxPoints) return null;
+  const out = [];
+  for (const pt of rawPath) {
+    let rawX;
+    let rawY;
+    if (Array.isArray(pt) && pt.length === 2) {
+      [rawX, rawY] = pt;
+    } else if (pt && typeof pt === 'object' && !Array.isArray(pt)) {
+      rawX = pt.x;
+      rawY = pt.y;
+    } else {
+      return null;
+    }
+    if (
+      typeof rawX !== 'number' ||
+      !Number.isFinite(rawX) ||
+      typeof rawY !== 'number' ||
+      !Number.isFinite(rawY)
+    ) {
+      return null;
+    }
+    out.push([Math.round(rawX * 100) / 100, Math.round(rawY * 100) / 100]);
+  }
+  return out;
+}
+
+/**
+ * Sanitize `cua-driver 0.88+` declarative `browser.steps` (`navigate`, `click`, `type`, `scroll`, `tab`).
+ * When `redactText: true` (export boundary), `type.text` is unconditionally replaced with `<INPUT_TEXT>`.
+ */
+export function sanitizeBrowserDeclarativeSteps(rawSteps, { redactText = true, strict = false, maxSteps = 20 } = {}) {
+  if (!Array.isArray(rawSteps)) return null;
+  if (strict && (rawSteps.length === 0 || rawSteps.length > maxSteps)) return null;
+  const out = [];
+  for (const step of rawSteps) {
+    if (out.length >= maxSteps) break;
+    if (!step || typeof step !== 'object' || Array.isArray(step)) {
+      if (strict) return null;
+      continue;
+    }
+
+    if (typeof step.navigate === 'string' && step.navigate.trim()) {
+      const url = step.navigate.trim().slice(0, 2048);
+      if (CONTROL_CHAR_RE.test(url)) {
+        if (strict) return null;
+        continue;
+      }
+      out.push({ navigate: url });
+      continue;
+    }
+
+    if (step.click && typeof step.click === 'object' && !Array.isArray(step.click)) {
+      if (typeof step.click.selector === 'string' && step.click.selector.trim()) {
+        out.push({ click: { selector: step.click.selector.trim().slice(0, 1024) } });
+        continue;
+      }
+      const cx = Number(step.click.x);
+      const cy = Number(step.click.y);
+      if (
+        step.click.x !== undefined &&
+        step.click.x !== null &&
+        step.click.x !== '' &&
+        step.click.y !== undefined &&
+        step.click.y !== null &&
+        step.click.y !== '' &&
+        Number.isFinite(cx) &&
+        Number.isFinite(cy) &&
+        cx >= 0 &&
+        cy >= 0
+      ) {
+        out.push({ click: { x: Math.round(cx * 100) / 100, y: Math.round(cy * 100) / 100 } });
+        continue;
+      }
+      if (strict) return null;
+      continue;
+    }
+
+    if (step.type && typeof step.type === 'object' && !Array.isArray(step.type)) {
+      const hasText = typeof step.type.text === 'string';
+      if (!hasText && strict) return null;
+      const typeSpec = {};
+      if (typeof step.type.selector === 'string' && step.type.selector.trim()) {
+        typeSpec.selector = step.type.selector.trim().slice(0, 1024);
+      }
+      typeSpec.text = redactText ? INPUT_TEXT_PLACEHOLDER : (hasText ? step.type.text.slice(0, 2048) : INPUT_TEXT_PLACEHOLDER);
+      if (typeof step.type.replace === 'boolean') {
+        typeSpec.replace = step.type.replace;
+      }
+      out.push({ type: typeSpec });
+      continue;
+    }
+
+    if (step.scroll && typeof step.scroll === 'object' && !Array.isArray(step.scroll)) {
+      const dir = typeof step.scroll.direction === 'string' ? step.scroll.direction.trim().toLowerCase() : '';
+      if (!BROWSER_SCROLL_DIRECTIONS.has(dir)) {
+        if (strict) return null;
+        continue;
+      }
+      const scrollSpec = { direction: dir };
+      if (step.scroll.amount !== undefined && step.scroll.amount !== null && step.scroll.amount !== '') {
+        const amt = Number(step.scroll.amount);
+        if (!Number.isFinite(amt) || amt <= 0 || amt > 50_000) {
+          if (strict) return null;
+        } else {
+          scrollSpec.amount = Math.round(amt * 100) / 100;
+        }
+      }
+      if (
+        step.scroll.x !== undefined &&
+        step.scroll.x !== null &&
+        step.scroll.x !== '' &&
+        step.scroll.y !== undefined &&
+        step.scroll.y !== null &&
+        step.scroll.y !== ''
+      ) {
+        const sx = Number(step.scroll.x);
+        const sy = Number(step.scroll.y);
+        if (Number.isFinite(sx) && Number.isFinite(sy) && sx >= 0 && sy >= 0) {
+          scrollSpec.x = Math.round(sx * 100) / 100;
+          scrollSpec.y = Math.round(sy * 100) / 100;
+        } else if (strict) {
+          return null;
+        }
+      }
+      out.push({ scroll: scrollSpec });
+      continue;
+    }
+
+    if (typeof step.tab === 'string' && step.tab.trim()) {
+      out.push({ tab: step.tab.trim().slice(0, 128) });
+      continue;
+    }
+
+    if (strict) return null;
+  }
+  return out.length > 0 ? out : null;
+}
 
 function extractPackedTargetArgs(target) {
   const args = {};
@@ -121,17 +339,21 @@ function mapPackedShortcutToStep(rawShortcut) {
   if (!trimmed) return null;
   const lower = trimmed.toLowerCase();
   if (Object.prototype.hasOwnProperty.call(PACKED_SHORTCUT_KEYS, lower)) {
-    return { tool: 'hotkey', args: { keys: [...PACKED_SHORTCUT_KEYS[lower]] } };
+    const mapped = PACKED_SHORTCUT_KEYS[lower];
+    return { tool: 'press_key', args: { key: mapped.key, modifiers: [...mapped.modifiers] } };
   }
   if (trimmed.includes('+') && trimmed.length > 1) {
-    const parts = trimmed
-      .split('+')
-      .map((p) => p.trim())
-      .filter(Boolean)
-      .slice(0, 6);
-    if (parts.length >= 2) {
-      return { tool: 'hotkey', args: { keys: parts } };
+    const parsed = splitHotkeyTokens([trimmed], { allowPlusSplit: true });
+    if (parsed.ok && parsed.nonModifierCount === 1) {
+      return {
+        tool: 'press_key',
+        args: {
+          key: parsed.key,
+          ...(parsed.modifiers.length > 0 ? { modifiers: parsed.modifiers } : {}),
+        },
+      };
     }
+    return null;
   }
   return { tool: 'press_key', args: { key: trimmed.slice(0, 32) } };
 }
@@ -163,19 +385,29 @@ function mapPackedScrollToArgs(scrollSpec) {
 }
 
 function mapPackedDragToArgs(dragSpec) {
-  if (Array.isArray(dragSpec) && dragSpec.length === 4) {
-    const nums = dragSpec.map((v) => Number(v));
-    if (nums.every((n) => Number.isFinite(n))) {
-      return {
-        from_x: Math.round(nums[0] * 100) / 100,
-        from_y: Math.round(nums[1] * 100) / 100,
-        to_x: Math.round(nums[2] * 100) / 100,
-        to_y: Math.round(nums[3] * 100) / 100,
-      };
+  if (Array.isArray(dragSpec)) {
+    if (dragSpec.length >= 2 && (Array.isArray(dragSpec[0]) || (dragSpec[0] && typeof dragSpec[0] === 'object'))) {
+      const path = sanitizeDragPath(dragSpec);
+      return path ? { path } : null;
+    }
+    if (dragSpec.length === 4) {
+      const nums = dragSpec.map((v) => Number(v));
+      if (nums.every((n) => Number.isFinite(n))) {
+        return {
+          from_x: Math.round(nums[0] * 100) / 100,
+          from_y: Math.round(nums[1] * 100) / 100,
+          to_x: Math.round(nums[2] * 100) / 100,
+          to_y: Math.round(nums[3] * 100) / 100,
+        };
+      }
     }
     return null;
   }
-  if (dragSpec && typeof dragSpec === 'object' && !Array.isArray(dragSpec)) {
+  if (dragSpec && typeof dragSpec === 'object') {
+    if (Array.isArray(dragSpec.path)) {
+      const path = sanitizeDragPath(dragSpec.path);
+      return path ? { path } : null;
+    }
     const fromX = Array.isArray(dragSpec.from) ? Number(dragSpec.from[0]) : Number(dragSpec.from_x ?? dragSpec.x1);
     const fromY = Array.isArray(dragSpec.from) ? Number(dragSpec.from[1]) : Number(dragSpec.from_y ?? dragSpec.y1);
     const toX = Array.isArray(dragSpec.to) ? Number(dragSpec.to[0]) : Number(dragSpec.to_x ?? dragSpec.x2);
@@ -192,10 +424,48 @@ function mapPackedDragToArgs(dragSpec) {
   return null;
 }
 
+function normalizeCanonicalStep(tool, rawArgs = {}) {
+  const safeTool = String(tool || '').trim();
+  const safeArgs = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? { ...rawArgs } : {};
+  if (!safeTool) return null;
+
+  if (safeTool === 'double_click') {
+    return { tool: 'click', args: { ...safeArgs, button: 'left', count: 2 } };
+  }
+  if (safeTool === 'right_click') {
+    return { tool: 'click', args: { ...safeArgs, button: 'right' } };
+  }
+  if (safeTool === 'move_cursor' || safeTool === 'move') {
+    return { tool: 'hover', args: safeArgs };
+  }
+  if (safeTool === 'hotkey' || safeTool === 'shortcut') {
+    const { keys, shortcut, ...rest } = safeArgs;
+    if (Array.isArray(keys)) {
+      const parsed = splitHotkeyTokens(keys, { allowPlusSplit: true });
+      if (!parsed.ok || parsed.nonModifierCount !== 1) return null;
+      return {
+        tool: 'press_key',
+        args: {
+          ...rest,
+          key: parsed.key,
+          ...(parsed.modifiers.length > 0 ? { modifiers: parsed.modifiers } : {}),
+        },
+      };
+    }
+    if (typeof shortcut === 'string' && shortcut.trim()) {
+      const mapped = mapPackedShortcutToStep(shortcut);
+      if (!mapped) return null;
+      return { tool: 'press_key', args: { ...rest, ...mapped.args } };
+    }
+    return null;
+  }
+  return { tool: safeTool, args: safeArgs };
+}
+
 export function mapPackedComputerAction(act) {
   if (!act || typeof act !== 'object' || Array.isArray(act)) return null;
 
-  // Flat tagged `{ type | action: 'click' | 'move' | 'drag' | ... }` format (distinct from canonical object `act.type`).
+  // Flat tagged `{ type | action: 'click' | 'hover' | 'move' | 'drag' | ... }` format (distinct from canonical object `act.type`).
   const flatKind =
     typeof act.action === 'string' && act.action.trim()
       ? act.action.trim().toLowerCase()
@@ -203,14 +473,20 @@ export function mapPackedComputerAction(act) {
         ? act.type.trim().toLowerCase()
         : '';
   if (flatKind) {
-    if (flatKind === 'click' || flatKind === 'double_click' || flatKind === 'right_click' || flatKind === 'move_cursor') {
-      return { tool: flatKind, args: extractPackedTargetArgs(act) };
+    if (flatKind === 'click') {
+      return { tool: 'click', args: extractPackedTargetArgs(act) };
     }
-    if (flatKind === 'move') {
-      return { tool: 'move_cursor', args: extractPackedTargetArgs(act) };
+    if (flatKind === 'double_click') {
+      return { tool: 'click', args: { ...extractPackedTargetArgs(act), button: 'left', count: 2 } };
+    }
+    if (flatKind === 'right_click') {
+      return { tool: 'click', args: { ...extractPackedTargetArgs(act), button: 'right' } };
+    }
+    if (flatKind === 'hover' || flatKind === 'move' || flatKind === 'move_cursor') {
+      return { tool: 'hover', args: extractPackedTargetArgs(act) };
     }
     if (flatKind === 'triple_click') {
-      return { tool: 'click', args: { ...extractPackedTargetArgs(act), count: 3 } };
+      return { tool: 'click', args: { ...extractPackedTargetArgs(act), button: 'left', count: 3 } };
     }
     if (flatKind === 'middle_click') {
       return { tool: 'click', args: { ...extractPackedTargetArgs(act), button: 'middle' } };
@@ -231,15 +507,34 @@ export function mapPackedComputerAction(act) {
     }
     if (flatKind === 'key' || flatKind === 'press_key') {
       if (typeof act.key === 'string' && act.key.trim()) {
-        const keyArgs = { key: act.key.trim().slice(0, 32) };
-        if (Array.isArray(act.modifiers) && act.modifiers.length > 0) keyArgs.modifiers = act.modifiers;
+        const trimmedKey = act.key.trim();
+        if (!Array.isArray(act.modifiers) && trimmedKey.includes('+') && trimmedKey.length > 1) {
+          return mapPackedShortcutToStep(trimmedKey);
+        }
+        const keyArgs = { key: trimmedKey.slice(0, 32) };
+        if (Array.isArray(act.modifiers) && act.modifiers.length > 0) {
+          const cleanMods = [];
+          for (const m of act.modifiers) {
+            const norm = normalizePressKeyModifier(m);
+            if (norm && !cleanMods.includes(norm)) cleanMods.push(norm);
+          }
+          if (cleanMods.length > 0) keyArgs.modifiers = cleanMods;
+        }
         return { tool: 'press_key', args: keyArgs };
       }
       return null;
     }
     if (flatKind === 'hotkey' || flatKind === 'shortcut') {
       if (Array.isArray(act.keys) && act.keys.length > 0) {
-        return { tool: 'hotkey', args: { keys: act.keys } };
+        const parsed = splitHotkeyTokens(act.keys, { allowPlusSplit: true });
+        if (!parsed.ok || parsed.nonModifierCount !== 1) return null;
+        return {
+          tool: 'press_key',
+          args: {
+            key: parsed.key,
+            ...(parsed.modifiers.length > 0 ? { modifiers: parsed.modifiers } : {}),
+          },
+        };
       }
       if (typeof act.shortcut === 'string' && act.shortcut.trim()) {
         return mapPackedShortcutToStep(act.shortcut);
@@ -249,27 +544,30 @@ export function mapPackedComputerAction(act) {
     return null;
   }
 
-  // Canonical `cua-driver 0.77+` key-discriminated actions (from `sanitizePackedComputerAction`).
+  // Canonical `cua-driver 0.88+` key-discriminated actions (from `sanitizePackedComputerAction`).
   if (act.click !== undefined && act.click !== null && typeof act.click === 'object') {
     return { tool: 'click', args: extractPackedTargetArgs(act.click) };
   }
   if (act.double_click !== undefined && act.double_click !== null && typeof act.double_click === 'object') {
-    return { tool: 'double_click', args: extractPackedTargetArgs(act.double_click) };
+    return { tool: 'click', args: { ...extractPackedTargetArgs(act.double_click), button: 'left', count: 2 } };
   }
   if (act.right_click !== undefined && act.right_click !== null && typeof act.right_click === 'object') {
-    return { tool: 'right_click', args: extractPackedTargetArgs(act.right_click) };
+    return { tool: 'click', args: { ...extractPackedTargetArgs(act.right_click), button: 'right' } };
   }
   if (act.triple_click !== undefined && act.triple_click !== null && typeof act.triple_click === 'object') {
-    return { tool: 'click', args: { ...extractPackedTargetArgs(act.triple_click), count: 3 } };
+    return { tool: 'click', args: { ...extractPackedTargetArgs(act.triple_click), button: 'left', count: 3 } };
   }
   if (act.middle_click !== undefined && act.middle_click !== null && typeof act.middle_click === 'object') {
     return { tool: 'click', args: { ...extractPackedTargetArgs(act.middle_click), button: 'middle' } };
   }
+  if (act.hover !== undefined && act.hover !== null && typeof act.hover === 'object') {
+    return { tool: 'hover', args: extractPackedTargetArgs(act.hover) };
+  }
   if (act.move !== undefined && act.move !== null && typeof act.move === 'object') {
-    return { tool: 'move_cursor', args: extractPackedTargetArgs(act.move) };
+    return { tool: 'hover', args: extractPackedTargetArgs(act.move) };
   }
   if (act.move_cursor !== undefined && act.move_cursor !== null && typeof act.move_cursor === 'object') {
-    return { tool: 'move_cursor', args: extractPackedTargetArgs(act.move_cursor) };
+    return { tool: 'hover', args: extractPackedTargetArgs(act.move_cursor) };
   }
   if (act.drag !== undefined) {
     const dragArgs = mapPackedDragToArgs(act.drag);
@@ -318,28 +616,110 @@ function formatExportTimestamp(date = new Date()) {
   );
 }
 
-function buildStepObject(tool, rawArgs, fallbackMeta = {}) {
-  const spec = sanitizeStepSpec(tool, rawArgs);
-  if (!spec || !RUN_STEPS_ALLOWED_TOOLS.has(spec.tool)) return null;
+function buildSanitizedBrowserArgs(rawArgs, fallbackMeta = {}) {
+  const cleanSteps = sanitizeBrowserDeclarativeSteps(rawArgs?.steps, { redactText: true });
+  if (!cleanSteps) return null;
+
+  const args = {};
+  if (typeof rawArgs?.profile === 'string' && BROWSER_PROFILE_RE.test(rawArgs.profile.trim())) {
+    args.profile = rawArgs.profile.trim();
+  }
+  if (typeof rawArgs?.app === 'string' && rawArgs.app.trim()) {
+    args.app = rawArgs.app.trim().slice(0, 96);
+  } else if (fallbackMeta.app && !args.profile) {
+    args.app = fallbackMeta.app;
+  }
+  if (typeof rawArgs?.tab === 'string' && rawArgs.tab.trim()) {
+    args.tab = rawArgs.tab.trim().slice(0, 128);
+  }
+  const rawPid = Number(rawArgs?.pid);
+  if (Number.isInteger(rawPid) && rawPid > 0) {
+    args.pid = rawPid;
+  } else if (fallbackMeta.pid && !args.profile) {
+    args.pid = fallbackMeta.pid;
+  }
+  const rawWid = Number(rawArgs?.window_id ?? rawArgs?.windowId);
+  if (Number.isInteger(rawWid) && rawWid > 0) {
+    args.window_id = rawWid;
+  } else if (fallbackMeta.windowId && !args.profile) {
+    args.window_id = fallbackMeta.windowId;
+  }
+  args.steps = cleanSteps;
+  return args;
+}
+
+function buildCanonicalExportArgs(tool, rawArgs, allowedSet, fallbackMeta = {}, { scopeWindowOnly = false } = {}) {
+  const canonical = normalizeCanonicalStep(tool, rawArgs);
+  if (!canonical || !allowedSet.has(canonical.tool)) return null;
+
+  if (canonical.tool === 'browser') {
+    const browserArgs = buildSanitizedBrowserArgs(canonical.args, fallbackMeta);
+    return browserArgs ? { tool: 'browser', args: browserArgs } : null;
+  }
+
+  const spec = sanitizeStepSpec(canonical.tool, canonical.args);
+  if (!spec || !allowedSet.has(spec.tool)) return null;
 
   const args = { ...(spec.args || {}) };
 
-  // Validate required target fields so exported steps are actually replayable by cua-driver `run_steps`.
+  if (spec.tool === 'click') {
+    if (typeof canonical.args.button === 'string' && CLICK_BUTTONS.has(canonical.args.button.trim().toLowerCase())) {
+      args.button = canonical.args.button.trim().toLowerCase();
+    }
+    if (Number.isInteger(canonical.args.count) && canonical.args.count >= 1 && canonical.args.count <= 3) {
+      args.count = canonical.args.count;
+    }
+    if (typeof canonical.args.hold === 'string' && CLICK_HOLDS.has(canonical.args.hold.trim().toLowerCase())) {
+      args.hold = canonical.args.hold.trim().toLowerCase();
+    }
+  }
+
+  if (spec.tool === 'press_key') {
+    if (typeof args.key !== 'string' || !args.key.trim()) return null;
+    if (Array.isArray(canonical.args.modifiers) && canonical.args.modifiers.length > 0) {
+      const cleanMods = [];
+      for (const m of canonical.args.modifiers) {
+        const norm = normalizePressKeyModifier(m);
+        if (norm && !cleanMods.includes(norm)) cleanMods.push(norm);
+      }
+      if (cleanMods.length > 0) args.modifiers = cleanMods;
+      else delete args.modifiers;
+    }
+  }
+
+  // Validate required target fields so exported steps are replayable by cua-driver >= 0.88.0.
   if (POINTER_TARGET_TOOLS.has(spec.tool)) {
     const hasCoords = Number.isFinite(args.x) && Number.isFinite(args.y);
     const hasSelector = Boolean(args.role || args.name);
     if (!hasCoords && !hasSelector) return null;
   } else if (spec.tool === 'drag') {
-    const hasAllCoords =
-      Number.isFinite(args.from_x) &&
-      Number.isFinite(args.from_y) &&
-      Number.isFinite(args.to_x) &&
-      Number.isFinite(args.to_y);
-    if (!hasAllCoords) return null;
+    const cleanPath = sanitizeDragPath(canonical.args.path);
+    if (cleanPath) {
+      args.path = cleanPath;
+      delete args.from_x;
+      delete args.from_y;
+      delete args.to_x;
+      delete args.to_y;
+    } else {
+      delete args.path;
+      const hasAllCoords =
+        Number.isFinite(args.from_x) &&
+        Number.isFinite(args.from_y) &&
+        Number.isFinite(args.to_x) &&
+        Number.isFinite(args.to_y);
+      if (!hasAllCoords) return null;
+    }
+  } else if (spec.tool === 'launch_app') {
+    if (!args.name && !args.bundle_id && fallbackMeta.app) {
+      args.name = fallbackMeta.app;
+    }
+    if (!args.name && !args.bundle_id) return null;
   }
 
-  if (fallbackMeta.pid && args.pid === undefined) args.pid = fallbackMeta.pid;
-  if (fallbackMeta.windowId && args.window_id === undefined) args.window_id = fallbackMeta.windowId;
+  if (!scopeWindowOnly || WINDOW_SCOPED_SCRIPT_TOOLS.has(spec.tool)) {
+    if (fallbackMeta.pid && args.pid === undefined) args.pid = fallbackMeta.pid;
+    if (fallbackMeta.windowId && args.window_id === undefined) args.window_id = fallbackMeta.windowId;
+  }
 
   // Enforce redaction invariants unconditionally at export boundary.
   if (spec.tool === 'type_text') {
@@ -348,11 +728,25 @@ function buildStepObject(tool, rawArgs, fallbackMeta = {}) {
     args.value = INPUT_TEXT_PLACEHOLDER;
   }
 
-  return { tool: spec.tool, ...args };
+  return { tool: spec.tool, args };
 }
 
-export function extractExportableSteps(entries = []) {
-  if (!Array.isArray(entries) || entries.length === 0) return [];
+function buildStepObject(tool, rawArgs, fallbackMeta = {}) {
+  const built = buildCanonicalExportArgs(tool, rawArgs, RUN_STEPS_ALLOWED_TOOLS, fallbackMeta);
+  if (!built) return null;
+  return { tool: built.tool, ...built.args };
+}
+
+function readEntryStepArgs(spec) {
+  const baseArgs = spec?.args && typeof spec.args === 'object' && !Array.isArray(spec.args) ? spec.args : {};
+  if (Array.isArray(spec?.steps) && !Array.isArray(baseArgs.steps)) {
+    return { ...baseArgs, steps: spec.steps };
+  }
+  return baseArgs;
+}
+
+function walkExportableEntries(entries, onStep) {
+  if (!Array.isArray(entries) || entries.length === 0) return;
 
   // Sort chronologically (oldest first) so exported steps replay in execution order.
   const ordered = [...entries].sort((a, b) => {
@@ -361,9 +755,17 @@ export function extractExportableSteps(entries = []) {
     return Number(a?.id || 0) - Number(b?.id || 0);
   });
 
-  const steps = [];
+  let emitted = 0;
+  const emit = (tool, rawArgs, fallbackMeta) => {
+    if (emitted >= MAX_EXPORT_STEPS) return false;
+    if (onStep(tool, rawArgs, fallbackMeta)) {
+      emitted += 1;
+    }
+    return emitted < MAX_EXPORT_STEPS;
+  };
+
   for (const entry of ordered) {
-    if (steps.length >= MAX_EXPORT_STEPS) break;
+    if (emitted >= MAX_EXPORT_STEPS) break;
     if (!entry || typeof entry !== 'object') continue;
     if (entry.isError === true) continue;
     // Skip incomplete in-flight rows; allow finished, instant, or legacy unit-test entries without `phase`.
@@ -381,7 +783,7 @@ export function extractExportableSteps(entries = []) {
     if (tool === 'run_steps') {
       if (Array.isArray(spec?.steps) && spec.steps.length > 0) {
         for (const nested of spec.steps) {
-          if (steps.length >= MAX_EXPORT_STEPS) break;
+          if (emitted >= MAX_EXPORT_STEPS) break;
           if (!nested || typeof nested !== 'object') continue;
           const parsed = parseRunStepItem(nested);
           const nestedTool = parsed ? parsed.tool : String(nested.tool || '').trim();
@@ -390,8 +792,7 @@ export function extractExportableSteps(entries = []) {
             : nested.args && typeof nested.args === 'object'
               ? nested.args
               : nested;
-          const stepObj = buildStepObject(nestedTool, nestedArgs, fallbackMeta);
-          if (stepObj) steps.push(stepObj);
+          emit(nestedTool, nestedArgs, fallbackMeta);
         }
       }
       // Never fall through and emit a nested `{ tool: 'run_steps' }` item.
@@ -402,142 +803,47 @@ export function extractExportableSteps(entries = []) {
       if (Array.isArray(spec?.actions) && spec.actions.length > 0) {
         const compMeta = resolvePackedComputerMeta(spec, fallbackMeta);
         for (const act of spec.actions) {
-          if (steps.length >= MAX_EXPORT_STEPS) break;
+          if (emitted >= MAX_EXPORT_STEPS) break;
           const mapped = mapPackedComputerAction(act);
           if (!mapped) continue;
-          const stepObj = buildStepObject(mapped.tool, mapped.args, compMeta);
-          if (stepObj) steps.push(stepObj);
+          emit(mapped.tool, mapped.args, compMeta);
         }
       }
       // Never fall through and emit `{ tool: 'computer' }`.
       continue;
     }
 
-    if (!RUN_STEPS_ALLOWED_TOOLS.has(tool)) continue;
-
-    const stepObj = buildStepObject(tool, spec?.args || {}, fallbackMeta);
-    if (stepObj) steps.push(stepObj);
+    emit(tool, readEntryStepArgs(spec), fallbackMeta);
   }
+}
+
+export function extractExportableSteps(entries = []) {
+  const steps = [];
+  walkExportableEntries(entries, (tool, rawArgs, fallbackMeta) => {
+    const stepObj = buildStepObject(tool, rawArgs, fallbackMeta);
+    if (!stepObj) return false;
+    steps.push(stepObj);
+    return true;
+  });
   return steps;
 }
 
 function buildCuaScriptCall(tool, rawArgs, fallbackMeta = {}) {
-  const spec = sanitizeStepSpec(tool, rawArgs);
-  if (!spec || !CUA_SCRIPT_ALLOWED_TOOLS.has(spec.tool)) return null;
-
-  const args = { ...(spec.args || {}) };
-
-  if (spec.tool === 'click' || spec.tool === 'double_click' || spec.tool === 'right_click') {
-    const hasCoords = Number.isFinite(args.x) && Number.isFinite(args.y);
-    const hasSelector = Boolean(args.role || args.name);
-    if (!hasCoords && !hasSelector) return null;
-  } else if (spec.tool === 'drag') {
-    const hasAllCoords =
-      Number.isFinite(args.from_x) &&
-      Number.isFinite(args.from_y) &&
-      Number.isFinite(args.to_x) &&
-      Number.isFinite(args.to_y);
-    if (!hasAllCoords) return null;
-  } else if (spec.tool === 'launch_app') {
-    if (!args.name && !args.bundle_id && fallbackMeta.app) {
-      args.name = fallbackMeta.app;
-    }
-    if (!args.name && !args.bundle_id) return null;
-  }
-
-  if (WINDOW_SCOPED_SCRIPT_TOOLS.has(spec.tool)) {
-    if (fallbackMeta.pid && args.pid === undefined) args.pid = fallbackMeta.pid;
-    if (fallbackMeta.windowId && args.window_id === undefined) args.window_id = fallbackMeta.windowId;
-  }
-
-  if (spec.tool === 'type_text') {
-    args.text = INPUT_TEXT_PLACEHOLDER;
-  } else if (spec.tool === 'set_value') {
-    args.value = INPUT_TEXT_PLACEHOLDER;
-  }
-
-  return { skipped: false, tool: spec.tool, args };
+  const built = buildCanonicalExportArgs(tool, rawArgs, CUA_SCRIPT_ALLOWED_TOOLS, fallbackMeta, {
+    scopeWindowOnly: true,
+  });
+  if (!built) return null;
+  return { skipped: false, tool: built.tool, args: built.args };
 }
 
 export function extractCuaScriptItems(entries = []) {
-  if (!Array.isArray(entries) || entries.length === 0) return [];
-
-  const ordered = [...entries].sort((a, b) => {
-    const dt = Number(a?.ts || 0) - Number(b?.ts || 0);
-    if (dt !== 0) return dt;
-    return Number(a?.id || 0) - Number(b?.id || 0);
-  });
-
   const items = [];
-  let emittedCalls = 0;
-
-  const pushOne = (tool, rawArgs, fallbackMeta) => {
-    if (emittedCalls >= MAX_EXPORT_STEPS) return;
-    if (tool === 'move_cursor') {
-      items.push({
-        skipped: true,
-        tool: 'move_cursor',
-        comment: '// skipped: move_cursor is disallowed inside cua-driver run_script sandbox',
-      });
-      return;
-    }
-    if (!CUA_SCRIPT_ALLOWED_TOOLS.has(tool)) return;
+  walkExportableEntries(entries, (tool, rawArgs, fallbackMeta) => {
     const call = buildCuaScriptCall(tool, rawArgs, fallbackMeta);
-    if (call) {
-      items.push(call);
-      emittedCalls += 1;
-    }
-  };
-
-  for (const entry of ordered) {
-    if (emittedCalls >= MAX_EXPORT_STEPS) break;
-    if (!entry || typeof entry !== 'object') continue;
-    if (entry.isError === true) continue;
-    if (entry.phase === 'start') continue;
-    const tool = String(entry.tool || '').trim();
-    if (!tool) continue;
-
-    const fallbackMeta = {
-      pid: Number.isInteger(Number(entry.pid)) && Number(entry.pid) > 0 ? Number(entry.pid) : null,
-      windowId: Number.isInteger(Number(entry.windowId)) && Number(entry.windowId) > 0 ? Number(entry.windowId) : null,
-      app: typeof entry.app === 'string' && entry.app.trim() ? entry.app.trim().slice(0, 96) : '',
-    };
-
-    const spec = entry.stepSpec && typeof entry.stepSpec === 'object' ? entry.stepSpec : null;
-    if (tool === 'run_steps') {
-      if (Array.isArray(spec?.steps) && spec.steps.length > 0) {
-        for (const nested of spec.steps) {
-          if (emittedCalls >= MAX_EXPORT_STEPS) break;
-          if (!nested || typeof nested !== 'object') continue;
-          const parsed = parseRunStepItem(nested);
-          const nestedTool = parsed ? parsed.tool : String(nested.tool || '').trim();
-          const nestedArgs = parsed
-            ? parsed.args
-            : nested.args && typeof nested.args === 'object'
-              ? nested.args
-              : nested;
-          pushOne(nestedTool, nestedArgs, fallbackMeta);
-        }
-      }
-      continue;
-    }
-
-    if (tool === 'computer') {
-      if (Array.isArray(spec?.actions) && spec.actions.length > 0) {
-        const compMeta = resolvePackedComputerMeta(spec, fallbackMeta);
-        for (const act of spec.actions) {
-          if (emittedCalls >= MAX_EXPORT_STEPS) break;
-          const mapped = mapPackedComputerAction(act);
-          if (!mapped) continue;
-          pushOne(mapped.tool, mapped.args, compMeta);
-        }
-      }
-      continue;
-    }
-
-    pushOne(tool, spec?.args || {}, fallbackMeta);
-  }
-
+    if (!call) return false;
+    items.push(call);
+    return true;
+  });
   return items;
 }
 
@@ -554,8 +860,8 @@ export function generateActivityExport(entries = [], { format = 'run_steps', now
     const callCount = items.filter((item) => !item.skipped).length;
     const skippedCount = items.length - callCount;
     const lines = [
-      `// AGY Computer Use exported cua-driver run_script sandbox script (${callCount} step${callCount === 1 ? '' : 's'})`,
-      '// Pass directly as the `script` argument to MCP tool `run_script` (cua-driver 0.73.0+).',
+      `// AGY Computer Use exported cua-driver canonical script (${callCount} step${callCount === 1 ? '' : 's'})`,
+      '// Uses canonical cua-driver >= 0.88.0 MCP tool invocations via `cua.call(tool, args)`.',
       `// Privacy notice: text/value inputs are redacted as "${INPUT_TEXT_PLACEHOLDER}" and clipboard contents are excluded.`,
     ];
     for (const item of items) {

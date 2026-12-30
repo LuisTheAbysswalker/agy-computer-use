@@ -8,6 +8,7 @@ import { PassThrough } from 'node:stream';
 import { CuaError, CuaMcpBridge, validateSessionId } from '../src/cua/bridge.mjs';
 import { DiscoveryService, analyzeTargets, normalizeSession } from '../src/cua/discovery.mjs';
 import {
+  BROWSER_TOOLS,
   DESKTOP_BROWSER_TOOLS,
   DESKTOP_CORE_TOOLS,
   MINIMAL_TOOLS,
@@ -21,18 +22,9 @@ import { createSettingsStore, sanitizeSettings } from '../src/shared/settings.mj
 import { createLivePaneServer } from '../src/sidecar/server.mjs';
 
 const EXPECTED_BROWSER_TOOLS = [
-  'page',
-  'get_browser_state',
   'browser_prepare',
-  'browser_navigate',
-  'browser_motion_policy',
-  'browser_click',
-  'browser_type',
-  'browser_select',
-  'browser_dialog',
-  'browser_set_input_files',
-  'browser_download',
-  'browser_pointer',
+  'get_browser_state',
+  'browser_cdp',
 ];
 
 function createFakeUpstream(onRequest) {
@@ -59,10 +51,12 @@ function createFakeUpstream(onRequest) {
   return proc;
 }
 
-test('DESKTOP_BROWSER_TOOLS composes DESKTOP_CORE_TOOLS + 12 real browser tools with zero duplicates and full policy support', () => {
+test('DESKTOP_BROWSER_TOOLS composes DESKTOP_CORE_TOOLS + 3 canonical 0.88.2 browser tools with zero duplicates and full policy support', () => {
+  assert.deepEqual(BROWSER_TOOLS, EXPECTED_BROWSER_TOOLS);
   assert.deepEqual(DESKTOP_BROWSER_TOOLS, [...DESKTOP_CORE_TOOLS, ...EXPECTED_BROWSER_TOOLS]);
   assert.equal(new Set(DESKTOP_BROWSER_TOOLS).size, DESKTOP_BROWSER_TOOLS.length);
-  assert.equal(DESKTOP_BROWSER_TOOLS.length, DESKTOP_CORE_TOOLS.length + 12);
+  assert.equal(DESKTOP_CORE_TOOLS.length, 37);
+  assert.equal(DESKTOP_BROWSER_TOOLS.length, DESKTOP_CORE_TOOLS.length + 3);
 
   assert.equal(normalizeProfile('desktop+browser'), 'desktop+browser');
   assert.equal(normalizeProfile('  DESKTOP+BROWSER '), 'desktop+browser');
@@ -80,8 +74,15 @@ test('DESKTOP_BROWSER_TOOLS composes DESKTOP_CORE_TOOLS + 12 real browser tools 
     'get_accessibility_tree',
     'replay_trajectory',
     'set_agent_cursor_motion',
-    'start_recording',
-    'set_config',
+    'zoom',
+    'move_cursor',
+    'double_click',
+    'right_click',
+    'hotkey',
+    'page',
+    'browser_navigate',
+    'browser_click',
+    'browser_pointer',
   ]) {
     assert.equal(isToolAllowed(excluded, 'desktop+browser'), false, `${excluded} must remain excluded`);
   }
@@ -89,26 +90,29 @@ test('DESKTOP_BROWSER_TOOLS composes DESKTOP_CORE_TOOLS + 12 real browser tools 
   const sample = [
     { name: 'list_windows' },
     { name: 'click' },
+    { name: 'browser_prepare' },
+    { name: 'get_browser_state' },
+    { name: 'browser_cdp' },
     { name: 'page' },
     { name: 'browser_navigate' },
-    { name: 'browser_pointer' },
     { name: 'install_ffmpeg' },
     { name: 'set_agent_cursor_motion' },
   ];
   assert.deepEqual(
     filterToolList(sample, 'desktop+browser').map((t) => t.name),
-    ['list_windows', 'click', 'page', 'browser_navigate', 'browser_pointer'],
+    ['list_windows', 'click', 'browser_prepare', 'get_browser_state', 'browser_cdp'],
   );
 
   const policy = createToolPolicy({
     profile: 'desktop+browser',
-    extraTools: 'start_recording',
-    disableTools: 'browser_download',
+    extraTools: 'run_macro',
+    disableTools: 'browser_cdp',
   });
   assert.equal(policy.profile, 'desktop+browser');
-  assert.equal(policy.isAllowed('browser_click'), true);
-  assert.equal(policy.isAllowed('browser_download'), false);
-  assert.equal(policy.isAllowed('start_recording'), true);
+  assert.equal(policy.isAllowed('browser_prepare'), true);
+  assert.equal(policy.isAllowed('get_browser_state'), true);
+  assert.equal(policy.isAllowed('browser_cdp'), false);
+  assert.equal(policy.isAllowed('run_macro'), true);
   assert.equal(policy.isAllowed('install_ffmpeg'), false);
 });
 
@@ -167,9 +171,11 @@ test('MCP proxy with desktop+browser profile allows browser tools while failing 
               result: {
                 tools: [
                   { name: 'list_windows' },
+                  { name: 'browser_prepare' },
+                  { name: 'get_browser_state' },
+                  { name: 'browser_cdp' },
                   { name: 'page' },
                   { name: 'browser_navigate' },
-                  { name: 'browser_pointer' },
                   { name: 'install_ffmpeg' },
                   { name: 'set_agent_cursor_motion' },
                 ],
@@ -219,10 +225,13 @@ test('MCP proxy with desktop+browser profile allows browser tools while failing 
     const list = await send('tools/list');
     assert.deepEqual(
       list.result.tools.map((t) => t.name),
-      ['list_windows', 'page', 'browser_navigate', 'browser_pointer', 'annotate_screen', 'wait_for_user_step'],
+      ['list_windows', 'browser_prepare', 'get_browser_state', 'browser_cdp', 'annotate_screen', 'wait_for_user_step'],
     );
 
-    const okBrowser = await send('tools/call', { name: 'browser_navigate', arguments: { url: 'https://example.com' } });
+    const okBrowser = await send('tools/call', {
+      name: 'browser_cdp',
+      arguments: { target_id: 'tgt_1', tab_id: 'tab_1', method: 'Page.navigate', params: { url: 'https://example.com' } },
+    });
     assert.equal(okBrowser.result.structuredContent.ok, true);
 
     const blocked = await send('tools/call', { name: 'install_ffmpeg', arguments: {} });
@@ -230,6 +239,14 @@ test('MCP proxy with desktop+browser profile allows browser tools while failing 
     assert.equal(blocked.result.structuredContent.code, 'tool_filtered_by_profile');
     assert.equal(
       upstreamCalls.some((c) => c.method === 'tools/call' && c.params?.name === 'install_ffmpeg'),
+      false,
+    );
+
+    const blockedLegacyBrowser = await send('tools/call', { name: 'browser_navigate', arguments: {} });
+    assert.equal(blockedLegacyBrowser.result.isError, true);
+    assert.equal(blockedLegacyBrowser.result.structuredContent.code, 'tool_filtered_by_profile');
+    assert.equal(
+      upstreamCalls.some((c) => c.method === 'tools/call' && c.params?.name === 'browser_navigate'),
       false,
     );
   } finally {
@@ -497,8 +514,8 @@ test('Sidecar HTTP server exposes desktop+browser in /api/settings + /api/diagno
     async listTools() {
       return [
         { name: 'list_windows', description: 'List windows', inputSchema: {} },
-        { name: 'browser_navigate', description: 'Navigate browser', inputSchema: {} },
-        { name: 'page', description: 'Page read', inputSchema: {} },
+        { name: 'browser_prepare', description: 'Prepare browser session', inputSchema: {} },
+        { name: 'browser_cdp', description: 'Send browser CDP command', inputSchema: {} },
         { name: 'install_ffmpeg', description: 'Deprecated', inputSchema: {} },
       ];
     },

@@ -2,7 +2,7 @@
 
 import { createServer } from 'node:http';
 import { createHostSidebarInjector } from '../cdp/injector.mjs';
-import { CuaError, CuaMcpBridge } from '../cua/bridge.mjs';
+import { CuaError, CuaMcpBridge, parseDriverStatusText } from '../cua/bridge.mjs';
 import { FrameCaptureService } from '../cua/capture.mjs';
 import { DiscoveryService } from '../cua/discovery.mjs';
 import {
@@ -54,21 +54,101 @@ import { createCoopWatchdog } from './watchdog.mjs';
 import { createMacroStore } from './macros.mjs';
 import { createWindowInspector } from './window-inspector.mjs';
 
+const MIN_DRIVER_VERSION = '0.88.0';
+
+export function parseFrameRegionParam(raw) {
+  if (typeof raw !== 'string') {
+    throw new CuaError('INVALID_ARGUMENT', 'region must be formatted as "x,y,width,height"');
+  }
+  const parts = raw.split(',');
+  if (parts.length !== 4 || parts.some((p) => p.trim() === '')) {
+    throw new CuaError('INVALID_ARGUMENT', 'region must contain 4 finite numbers: x,y,width,height');
+  }
+  const [x, y, width, height] = parts.map((p) => Number(p.trim()));
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(width) || !Number.isFinite(height)) {
+    throw new CuaError('INVALID_ARGUMENT', 'region coordinates must be finite numbers');
+  }
+  if (x < 0 || y < 0 || width < 16 || height < 16) {
+    throw new CuaError('INVALID_ARGUMENT', 'region requires x >= 0, y >= 0, width >= 16, height >= 16');
+  }
+  return { x, y, width, height };
+}
+
+function extractDriverHealthDiagnostics(snapRes, bridgeStatus, daemonStatus = null) {
+  const perms = snapRes?.permissions && typeof snapRes.permissions === 'object' ? snapRes.permissions : null;
+  const rawPerms = perms?.raw && typeof perms.raw === 'object' ? perms.raw : null;
+  const bridgeHealth = bridgeStatus?.health && typeof bridgeStatus.health === 'object' ? bridgeStatus.health : null;
+
+  let captureReady = null;
+  for (const candidate of [
+    daemonStatus?.captureReady,
+    snapRes?.captureReady,
+    perms?.captureReady,
+    rawPerms?.capture_ready,
+    bridgeStatus?.captureReady,
+    bridgeStatus?.capture_ready,
+    bridgeHealth?.capture_ready,
+    rawPerms?.screen_recording_capturable,
+  ]) {
+    if (typeof candidate === 'boolean') {
+      captureReady = candidate;
+      break;
+    }
+  }
+  if (captureReady === null && typeof rawPerms?.direct_capture_status === 'string') {
+    const dcStatus = rawPerms.direct_capture_status.trim().toLowerCase();
+    if (dcStatus === 'ready' || dcStatus === 'verified' || dcStatus === 'granted') {
+      captureReady = true;
+    } else if (dcStatus === 'denied' || dcStatus === 'failed') {
+      captureReady = false;
+    }
+  }
+
+  const rawWarmup =
+    daemonStatus?.captureWarmupMs ??
+    snapRes?.captureWarmupMs ??
+    perms?.captureWarmupMs ??
+    rawPerms?.capture_warmup_ms ??
+    bridgeStatus?.captureWarmupMs ??
+    bridgeStatus?.capture_warmup_ms ??
+    bridgeHealth?.capture_warmup_ms ??
+    null;
+  const parsedWarmup =
+    rawWarmup !== null && rawWarmup !== undefined && rawWarmup !== '' ? Number(rawWarmup) : Number.NaN;
+  const captureWarmupMs = Number.isFinite(parsedWarmup) && parsedWarmup >= 0 ? Math.round(parsedWarmup) : null;
+
+  const rawScope =
+    snapRes?.accessibilityScope ??
+    perms?.accessibilityScope ??
+    rawPerms?.accessibility_scope ??
+    bridgeStatus?.accessibilityScope ??
+    bridgeStatus?.accessibility_scope ??
+    bridgeHealth?.accessibility_scope ??
+    null;
+  const accessibilityScope = typeof rawScope === 'string' && rawScope.trim() ? rawScope.trim() : null;
+
+  return {
+    captureReady,
+    captureWarmupMs,
+    accessibilityScope,
+    minDriverVersion: MIN_DRIVER_VERSION,
+  };
+}
+
 const PACKED_TOOL_UNIVERSE = Object.freeze([
   'apps',
   'computer',
   'browser',
-  'recording',
   'annotate_screen',
   'wait_for_user_step',
 ]);
 
-// Measured from live `cua-driver 0.77.1` packed `tools/list` schemas (approximate across versions).
+// Measured from live `cua-driver 0.88.2` packed `tools/list` schemas.
 const PACKED_TOOLS_CATALOG = Object.freeze([
   Object.freeze({
     name: 'apps',
     bytes: 487,
-    summary: 'List apps with visible windows ({}), select one by PID ({select}), or launch and select ({launch}).',
+    summary: 'List apps with visible windows ({}), select one by PID ({select}), launch ({launch}), or focus ({focus}).',
   }),
   Object.freeze({
     name: 'computer',
@@ -77,13 +157,8 @@ const PACKED_TOOLS_CATALOG = Object.freeze([
   }),
   Object.freeze({
     name: 'browser',
-    bytes: 1204,
-    summary: 'Unified browser protocol dispatcher for cua-driver browser actions (page, navigate, click, type, select, dialog, pointer).',
-  }),
-  Object.freeze({
-    name: 'recording',
-    bytes: 706,
-    summary: 'Unified session trajectory recording dispatcher (start_recording, stop_recording, get_recording_state).',
+    bytes: 2180,
+    summary: 'Raw-CDP & declarative browser batch tool supporting existing/isolated profiles and navigate/click/type/scroll/eval/cdp/tab steps.',
   }),
 ]);
 
@@ -627,7 +702,28 @@ export async function createLivePaneServer(options = {}) {
           if (url.searchParams.get('compact') === '1') {
             sendJson(res, 200, {
               ok: true,
-              settings: current,
+              settings: {
+                toolProfile: current.toolProfile,
+                autoPip: current.autoPip,
+                pipCorner: current.pipCorner,
+                pipSize: current.pipSize,
+                pipAutoHideSec: current.pipAutoHideSec,
+                pipVirtualCursor: current.pipVirtualCursor,
+                defaultFps: current.defaultFps,
+                streamFormat: current.streamFormat,
+                jpegQuality: current.jpegQuality,
+                compactDimension: current.compactDimension,
+                expandedDimension: current.expandedDimension,
+                virtualDisplayWidth: current.virtualDisplayWidth,
+                virtualDisplayHeight: current.virtualDisplayHeight,
+                virtualDisplayName: current.virtualDisplayName,
+                language: current.language,
+                autoFollow: current.autoFollow,
+                recordingCodec: current.recordingCodec,
+                guardrailsEnabled: current.guardrailsEnabled,
+                doubleEscPause: current.doubleEscPause,
+                humanOverrideOnMouseMove: current.humanOverrideOnMouseMove,
+              },
               hostLanguage: detectHostLang(),
             });
             return;
@@ -682,7 +778,7 @@ export async function createLivePaneServer(options = {}) {
           }
           const current = settingsStore.get();
           const forceProbe = url.searchParams.get('force') === '1';
-          const [snapRes, catalog, telemetryRes, versionRes] = await Promise.all([
+          const [snapRes, catalog, telemetryRes, versionRes, daemonStatusRes] = await Promise.all([
             discovery.getSnapshot({ force: forceProbe }).catch(() => null),
             getToolsCatalog({ force: forceProbe }),
             typeof bridge.runCli === 'function'
@@ -690,6 +786,9 @@ export async function createLivePaneServer(options = {}) {
               : Promise.resolve(null),
             typeof bridge.runCli === 'function'
               ? bridge.runCli(['--version'], { timeoutMs: 2_500 }).catch(() => null)
+              : Promise.resolve(null),
+            typeof bridge.runCli === 'function'
+              ? bridge.runCli(['status'], { timeoutMs: 2_000, allowNonZeroExit: true }).catch(() => null)
               : Promise.resolve(null),
             process.platform === 'darwin' && typeof pipManager?.probeNativeScreenCaptureAccessAsync === 'function'
               ? pipManager.probeNativeScreenCaptureAccessAsync({ force: forceProbe }).catch(() => null)
@@ -710,6 +809,11 @@ export async function createLivePaneServer(options = {}) {
           const telemetryEnabled = telemetryRes
             ? /\benabled\b/.test(teleOut) && !/\bdisabled\b/.test(teleOut)
             : null;
+          const bridgeStatus = bridge.getStatus();
+          const daemonStatus = daemonStatusRes
+            ? parseDriverStatusText(daemonStatusRes.stdout || daemonStatusRes.stderr)
+            : null;
+          const driverHealth = extractDriverHealthDiagnostics(snapRes, bridgeStatus, daemonStatus);
           sendJson(res, 200, {
             ok: true,
             version: PLUGIN_VERSION,
@@ -717,8 +821,9 @@ export async function createLivePaneServer(options = {}) {
             settingsPath: settingsStore.filePath,
             cliVersion: versionRes?.stdout || null,
             telemetryEnabled,
-            bridge: bridge.getStatus(),
+            bridge: bridgeStatus,
             permissions: snapRes?.permissions || null,
+            ...driverHealth,
             captureStats: capture.getStats(),
             sse: {
               total: eventHub.getClientCount(),
@@ -789,8 +894,10 @@ export async function createLivePaneServer(options = {}) {
           const quality = Number(url.searchParams.get('quality')) || DEFAULT_JPEG_QUALITY;
           const bypassMicroCache = url.searchParams.get('nocache') === '1';
           const ifNoneMatch = String(req.headers['if-none-match'] || '').trim();
-
-          const frame = await capture.capture({
+          const rawRegion = url.searchParams.get('region');
+          const region = rawRegion !== null ? parseFrameRegionParam(rawRegion) : null;
+          const captureTimeoutMs = settingsStore.get().captureTimeoutMs;
+          const captureArgs = {
             pid,
             windowId,
             maxDimension: dim,
@@ -798,7 +905,14 @@ export async function createLivePaneServer(options = {}) {
             quality,
             ifNoneMatch,
             bypassMicroCache,
-          });
+            ...(region ? { region } : {}),
+            ...(captureTimeoutMs !== undefined ? { captureTimeoutMs } : {}),
+          };
+
+          const frame =
+            typeof capture.captureFrame === 'function'
+              ? await capture.captureFrame(captureArgs)
+              : await capture.capture(captureArgs);
 
           const commonHeaders = {
             ETag: frame.etag,

@@ -31,8 +31,14 @@ export function computeVirtualDisplayFrame(win, targetDisplay) {
 }
 
 export function computeMainDisplayFrame(win, screenSize) {
-  const screenW = Math.max(800, Number(screenSize?.width || 1440));
-  const screenH = Math.max(600, Number(screenSize?.height || 900));
+  const display =
+    screenSize && typeof screenSize === 'object' && screenSize.display && typeof screenSize.display === 'object'
+      ? screenSize.display
+      : screenSize;
+  const rawW = Number(display?.width ?? display?.screen_width);
+  const rawH = Number(display?.height ?? display?.screen_height);
+  const screenW = Math.max(800, Number.isFinite(rawW) && rawW > 0 ? rawW : 1440);
+  const screenH = Math.max(600, Number.isFinite(rawH) && rawH > 0 ? rawH : 900);
   const padX = 64;
   const padTop = 72;
   const maxW = Math.max(360, screenW - padX * 2);
@@ -262,7 +268,7 @@ export function createControlRouteHandler({
       }
       const [snap, screenRes] = await Promise.all([
         discovery.getSnapshot({ force: true }),
-        bridge.callTool('get_screen_size', {}).catch(() => null),
+        bridge.callTool('get_desktop_state', { metadata_only: 'display' }).catch(() => null),
       ]);
       const screenSize = extractStructuredContent(screenRes) || { width: 1440, height: 900 };
       const win = snap.windows.find((w) => w.pid === pid && w.windowId === windowId);

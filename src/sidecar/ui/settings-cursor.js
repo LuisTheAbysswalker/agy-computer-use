@@ -1,22 +1,51 @@
-// Virtual Cursor Workshop controller (`src/sidecar/ui/settings-cursor.js`).
+// Driver Runtime Tuning & Cursor Badges controller for cua-driver >= 0.88.0 (`src/sidecar/ui/settings-cursor.js`).
 // Classic non-module IIFE (zero ES module imports) so it runs identically in Electron plugin://, WKWebView, and Chromium.
 (function (globalScope) {
-  const CURSOR_STYLES = ['signature_arc', 'spring_settle', 'magnetic', 'comet_swoop', 'adaptive', 'classic'];
-  const CURSOR_TIMINGS = ['steady', 'native', 'fitts', 'fixed'];
-  const CURSOR_EFFECTS = ['trail', 'glow', 'magnet', 'ripple', 'squish'];
   const CURSOR_BADGES = ['minimal', 'verbose', 'off'];
-  const CURSOR_ROTATES = ['heading', 'lean', 'off'];
+  const IMAGE_FORMATS = ['png', 'jpeg'];
+
+  const DEFAULT_TUNING_CONFIG = Object.freeze({
+    agentCursorEnabled: true,
+    cursorBadges: 'minimal',
+    imageFormat: 'png',
+    imageQuality: 85,
+    maxImageDimension: 1366,
+    windowState: Object.freeze({
+      maxDepth: 25,
+      maxElements: 250,
+      timeoutMs: 1000,
+    }),
+  });
+
+  function parseBoundedInt(raw, fallback, predicate) {
+    if (
+      raw === null ||
+      raw === undefined ||
+      typeof raw === 'boolean' ||
+      (typeof raw === 'string' && !raw.trim())
+    ) {
+      return fallback;
+    }
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return fallback;
+    const rounded = Math.round(n);
+    return predicate(rounded) ? rounded : fallback;
+  }
 
   function cloneCursorConfig(cfg) {
-    if (!cfg) return null;
+    if (!cfg || typeof cfg !== 'object') return null;
+    const ws = cfg.windowState && typeof cfg.windowState === 'object' ? cfg.windowState : {};
     return {
-      style: cfg.style,
-      timing: cfg.timing,
-      effects: { ...(cfg.effects || {}) },
-      badges: cfg.badges,
-      rotate: cfg.rotate,
-      float: cfg.float,
-      halo: cfg.halo,
+      agentCursorEnabled: Boolean(cfg.agentCursorEnabled),
+      cursorBadges: cfg.cursorBadges,
+      imageFormat: cfg.imageFormat,
+      imageQuality: cfg.imageQuality,
+      maxImageDimension: cfg.maxImageDimension,
+      windowState: {
+        maxDepth: ws.maxDepth,
+        maxElements: ws.maxElements,
+        timeoutMs: ws.timeoutMs,
+      },
     };
   }
 
@@ -41,7 +70,6 @@
     state,
     $,
     t,
-    SHARED,
     apiFetch,
     showToast,
     flashSaved,
@@ -53,34 +81,132 @@
         : () => Boolean(state.driverStatus && state.driverStatus.available);
 
     function normalizeCursorConfig(raw) {
-      const cur = raw?.config?.cursor || raw?.cursor || raw || {};
-      const motion = cur.motion && typeof cur.motion === 'object' ? cur.motion : {};
-      const rawStyle = String(cur.style ?? motion.style ?? '').trim();
-      const style = CURSOR_STYLES.includes(rawStyle) ? rawStyle : 'signature_arc';
-      const rawTiming = String(cur.timing ?? motion.timing ?? '').trim();
-      const timing =
-        rawTiming === 'default' || !rawTiming
-          ? 'steady'
-          : CURSOR_TIMINGS.includes(rawTiming)
-            ? rawTiming
-            : 'steady';
-      const rawEffects =
-        cur.effects && typeof cur.effects === 'object'
-          ? cur.effects
-          : motion.effects && typeof motion.effects === 'object'
-            ? motion.effects
+      const src =
+        raw?.config && typeof raw.config === 'object' && !Array.isArray(raw.config)
+          ? raw.config
+          : raw && typeof raw === 'object' && !Array.isArray(raw)
+            ? raw
             : {};
-      const effects = {};
-      for (const key of CURSOR_EFFECTS) {
-        effects[key] = SHARED.normalizeTriState(rawEffects[key]);
+
+      const agentCursorObj =
+        src.agentCursor && typeof src.agentCursor === 'object'
+          ? src.agentCursor
+          : src.agent_cursor && typeof src.agent_cursor === 'object'
+            ? src.agent_cursor
+            : {};
+      const cursorObj = src.cursor && typeof src.cursor === 'object' ? src.cursor : {};
+      const imageObj = src.image && typeof src.image === 'object' ? src.image : {};
+      const wsObj =
+        src.windowState && typeof src.windowState === 'object'
+          ? src.windowState
+          : src.getWindowState && typeof src.getWindowState === 'object'
+            ? src.getWindowState
+            : src.get_window_state && typeof src.get_window_state === 'object'
+              ? src.get_window_state
+              : {};
+
+      const agentCursorEnabled =
+        typeof src.agentCursorEnabled === 'boolean'
+          ? src.agentCursorEnabled
+          : typeof agentCursorObj.enabled === 'boolean'
+            ? agentCursorObj.enabled
+            : DEFAULT_TUNING_CONFIG.agentCursorEnabled;
+
+      const rawBadges = String(src.cursorBadges ?? cursorObj.badges ?? '').trim().toLowerCase();
+      const cursorBadges = CURSOR_BADGES.includes(rawBadges)
+        ? rawBadges
+        : DEFAULT_TUNING_CONFIG.cursorBadges;
+
+      const rawFormat = String(src.imageFormat ?? imageObj.format ?? '').trim().toLowerCase();
+      const imageFormat = IMAGE_FORMATS.includes(rawFormat)
+        ? rawFormat
+        : DEFAULT_TUNING_CONFIG.imageFormat;
+
+      const imageQuality = parseBoundedInt(
+        src.imageQuality ?? imageObj.quality,
+        DEFAULT_TUNING_CONFIG.imageQuality,
+        (n) => n >= 1 && n <= 95,
+      );
+
+      const maxImageDimension = parseBoundedInt(
+        src.maxImageDimension ?? src.max_image_dimension,
+        DEFAULT_TUNING_CONFIG.maxImageDimension,
+        (n) => n >= 256 && n <= 4096,
+      );
+
+      const maxDepth = parseBoundedInt(
+        wsObj.maxDepth ?? wsObj.max_depth,
+        DEFAULT_TUNING_CONFIG.windowState.maxDepth,
+        (n) => n >= 0 && n <= 25,
+      );
+
+      const maxElements = parseBoundedInt(
+        wsObj.maxElements ?? wsObj.max_elements,
+        DEFAULT_TUNING_CONFIG.windowState.maxElements,
+        (n) => n >= 0 && n <= 5000,
+      );
+
+      const timeoutMs = parseBoundedInt(
+        wsObj.timeoutMs ?? wsObj.timeout_ms,
+        DEFAULT_TUNING_CONFIG.windowState.timeoutMs,
+        (n) => n === 0 || (n >= 100 && n <= 120000),
+      );
+
+      return {
+        agentCursorEnabled,
+        cursorBadges,
+        imageFormat,
+        imageQuality,
+        maxImageDimension,
+        windowState: {
+          maxDepth,
+          maxElements,
+          timeoutMs,
+        },
+      };
+    }
+
+    function mergeCommittedPatch(prevConfig, patch) {
+      const merged = cloneCursorConfig(prevConfig || normalizeCursorConfig({}));
+      if (!patch || typeof patch !== 'object') return normalizeCursorConfig(merged);
+
+      if (typeof patch.agentCursorEnabled === 'boolean') {
+        merged.agentCursorEnabled = patch.agentCursorEnabled;
+      } else if (patch.agentCursor && typeof patch.agentCursor.enabled === 'boolean') {
+        merged.agentCursorEnabled = patch.agentCursor.enabled;
       }
-      const rawBadges = String(cur.badges ?? '').trim();
-      const badges = CURSOR_BADGES.includes(rawBadges) ? rawBadges : 'minimal';
-      const rawRotate = String(cur.rotate ?? '').trim();
-      const rotate = CURSOR_ROTATES.includes(rawRotate) ? rawRotate : 'heading';
-      const floatMode = SHARED.normalizeOnOff(cur.float, 'on');
-      const haloMode = SHARED.normalizeOnOff(cur.halo, 'on');
-      return { style, timing, effects, badges, rotate, float: floatMode, halo: haloMode };
+
+      const nextBadges = patch.cursorBadges ?? patch.badges ?? patch.cursor?.badges;
+      if (typeof nextBadges === 'string' && CURSOR_BADGES.includes(nextBadges)) {
+        merged.cursorBadges = nextBadges;
+      }
+
+      const nextFmt = patch.imageFormat ?? patch.image?.format;
+      if (typeof nextFmt === 'string' && IMAGE_FORMATS.includes(nextFmt)) {
+        merged.imageFormat = nextFmt;
+      }
+
+      const nextQuality = patch.imageQuality ?? patch.image?.quality;
+      if (nextQuality !== undefined) {
+        merged.imageQuality = nextQuality;
+      }
+
+      const nextDim = patch.maxImageDimension ?? patch.max_image_dimension;
+      if (nextDim !== undefined) {
+        merged.maxImageDimension = nextDim;
+      }
+
+      const wsPatch = patch.windowState || patch.getWindowState || patch.get_window_state || null;
+      if (wsPatch && typeof wsPatch === 'object') {
+        if (wsPatch.maxDepth !== undefined) merged.windowState.maxDepth = wsPatch.maxDepth;
+        if (wsPatch.max_depth !== undefined) merged.windowState.maxDepth = wsPatch.max_depth;
+        if (wsPatch.maxElements !== undefined) merged.windowState.maxElements = wsPatch.maxElements;
+        if (wsPatch.max_elements !== undefined) merged.windowState.maxElements = wsPatch.max_elements;
+        if (wsPatch.timeoutMs !== undefined) merged.windowState.timeoutMs = wsPatch.timeoutMs;
+        if (wsPatch.timeout_ms !== undefined) merged.windowState.timeoutMs = wsPatch.timeout_ms;
+      }
+
+      return normalizeCursorConfig(merged);
     }
 
     function renderCursorWorkshop() {
@@ -112,7 +238,7 @@
           statusPill.textContent = t('settings.driver.status_offline');
           statusPill.className = 'status-pill warn';
         } else if (available) {
-          statusPill.textContent = cfg.style;
+          statusPill.textContent = `${cfg.imageFormat.toUpperCase()} · ${cfg.maxImageDimension}px`;
           statusPill.className = 'status-pill ok';
         } else {
           statusPill.className = 'status-pill hidden';
@@ -129,60 +255,56 @@
           : t('settings.cursor_workshop.reset');
       }
 
-      document.querySelectorAll('#cursor-style-grid [data-cursor-style]').forEach((btn) => {
-        btn.classList.toggle('active', btn.dataset.cursorStyle === cfg.style);
-        btn.disabled = disabled;
-      });
-
-      document.querySelectorAll('#cursor-timing-segmented [data-cursor-timing]').forEach((btn) => {
-        btn.classList.toggle('active', btn.dataset.cursorTiming === cfg.timing);
-        btn.disabled = disabled;
-      });
-
-      document.querySelectorAll('#cursor-effects-list [data-cursor-effect]').forEach((btn) => {
-        const eff = btn.dataset.cursorEffect;
-        const val = btn.dataset.effectVal;
-        const curVal = cfg.effects?.[eff] || 'default';
-        btn.classList.toggle('active', val === curVal);
-        btn.disabled = disabled;
-      });
+      const cursorToggle = $('tuning-cursor-enabled');
+      if (cursorToggle) {
+        cursorToggle.checked = Boolean(cfg.agentCursorEnabled);
+        cursorToggle.disabled = disabled;
+      }
 
       document.querySelectorAll('#cursor-badges-segmented [data-cursor-badges]').forEach((btn) => {
-        btn.classList.toggle('active', btn.dataset.cursorBadges === cfg.badges);
+        btn.classList.toggle('active', btn.dataset.cursorBadges === cfg.cursorBadges);
         btn.disabled = disabled;
       });
 
-      document.querySelectorAll('#cursor-rotate-segmented [data-cursor-rotate]').forEach((btn) => {
-        btn.classList.toggle('active', btn.dataset.cursorRotate === cfg.rotate);
+      document.querySelectorAll('#tuning-image-format [data-image-format]').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.imageFormat === cfg.imageFormat);
         btn.disabled = disabled;
       });
 
-      document.querySelectorAll('#cursor-float-segmented [data-cursor-float]').forEach((btn) => {
-        btn.classList.toggle('active', btn.dataset.cursorFloat === cfg.float);
-        btn.disabled = disabled;
-      });
+      const isPng = cfg.imageFormat === 'png';
+      const qualityEl = $('tuning-image-quality');
+      const qualityValEl = $('tuning-image-quality-val');
+      if (qualityEl) {
+        qualityEl.value = String(cfg.imageQuality);
+        qualityEl.disabled = disabled || isPng;
+      }
+      if (qualityValEl) {
+        qualityValEl.textContent = String(cfg.imageQuality);
+      }
+      $('row-tuning-image-quality')?.classList.toggle('row-disabled', isPng);
 
-      document.querySelectorAll('#cursor-halo-segmented [data-cursor-halo]').forEach((btn) => {
-        btn.classList.toggle('active', btn.dataset.cursorHalo === cfg.halo);
-        btn.disabled = disabled;
-      });
+      const maxDimEl = $('tuning-max-dim');
+      if (maxDimEl) {
+        maxDimEl.value = String(cfg.maxImageDimension);
+        maxDimEl.disabled = disabled;
+      }
 
-      const themesEl = $('cursor-themes-list');
-      if (themesEl) {
-        themesEl.innerHTML = '';
-        if (state.cursorThemes.length === 0) {
-          const emptyChip = document.createElement('span');
-          emptyChip.className = 'theme-chip theme-chip-muted';
-          emptyChip.textContent = t('settings.cursor_workshop.themes_empty');
-          themesEl.append(emptyChip);
-        } else {
-          for (const themeName of state.cursorThemes) {
-            const chip = document.createElement('span');
-            chip.className = 'theme-chip';
-            chip.textContent = themeName;
-            themesEl.append(chip);
-          }
-        }
+      const maxElemEl = $('tuning-max-elements');
+      if (maxElemEl) {
+        maxElemEl.value = String(cfg.windowState.maxElements);
+        maxElemEl.disabled = disabled;
+      }
+
+      const maxDepthEl = $('tuning-max-depth');
+      if (maxDepthEl) {
+        maxDepthEl.value = String(cfg.windowState.maxDepth);
+        maxDepthEl.disabled = disabled;
+      }
+
+      const axTimeoutEl = $('tuning-ax-timeout');
+      if (axTimeoutEl) {
+        axTimeoutEl.value = String(cfg.windowState.timeoutMs);
+        axTimeoutEl.disabled = disabled;
       }
     }
 
@@ -192,7 +314,7 @@
       state.cursorBusy = true;
       renderCursorWorkshop();
       try {
-        const res = await apiFetch('/api/driver/cursor-config', {
+        const res = await apiFetch('/api/driver/config', {
           method: 'POST',
           body: JSON.stringify(patch),
         });
@@ -200,25 +322,17 @@
         if (!res.ok || data?.ok === false) {
           throw new Error(data?.error || `HTTP ${res.status}`);
         }
-        if (data.config || data.cursor) {
-          state.cursorConfig = normalizeCursorConfig(data);
+        if (data.config && typeof data.config === 'object') {
+          state.cursorConfig = normalizeCursorConfig(data.config);
         } else if (isReset) {
           state.cursorConfig = normalizeCursorConfig({});
         } else {
-          const merged = cloneCursorConfig(prevConfig);
-          if (patch.style) merged.style = patch.style;
-          if (patch.timing) merged.timing = patch.timing;
-          if (patch.effects) merged.effects = { ...merged.effects, ...patch.effects };
-          if (patch.badges) merged.badges = patch.badges;
-          if (patch.rotate) merged.rotate = patch.rotate;
-          if (patch.float) merged.float = patch.float;
-          if (patch.halo) merged.halo = patch.halo;
-          state.cursorConfig = normalizeCursorConfig(merged);
+          state.cursorConfig = mergeCommittedPatch(prevConfig, patch);
         }
         flashSaved();
-        showToast(isReset ? t('settings.cursor_workshop.reset_ok') : t('settings.cursor_workshop.saved'));
+        showToast(isReset ? t('settings.tuning.reset_ok') : t('settings.tuning.saved'));
       } catch (err) {
-        // Fail-closed rollback to previous confirmed cursor config
+        // Fail-closed rollback to previous confirmed driver config
         state.cursorConfig = prevConfig;
         showToast(t('settings.cursor_workshop.save_fail', { err: err.message || 'failed' }), { error: true });
       } finally {
@@ -227,57 +341,84 @@
       }
     }
 
+    function wireNumberInput(id, { min, max, getCurrent, buildPatch }) {
+      const el = $(id);
+      if (!el) return;
+      el.addEventListener('change', (ev) => {
+        const raw = Number(ev.target.value);
+        if (!Number.isFinite(raw)) {
+          renderCursorWorkshop();
+          return;
+        }
+        const clamped = Math.max(min, Math.min(max, Math.round(raw)));
+        ev.target.value = String(clamped);
+        if (getCurrent() === clamped) return;
+        void mutateCursorConfig(buildPatch(clamped));
+      });
+    }
+
     function wireEvents() {
-      document.querySelectorAll('#cursor-style-grid [data-cursor-style]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const val = btn.dataset.cursorStyle;
-          if (!val || state.cursorConfig?.style === val) return;
-          void mutateCursorConfig({ style: val });
-        });
+      $('tuning-cursor-enabled')?.addEventListener('change', (ev) => {
+        const nextVal = Boolean(ev.target.checked);
+        if (state.cursorConfig && state.cursorConfig.agentCursorEnabled === nextVal) return;
+        void mutateCursorConfig({ agentCursorEnabled: nextVal });
       });
-      document.querySelectorAll('#cursor-timing-segmented [data-cursor-timing]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const val = btn.dataset.cursorTiming;
-          if (!val || state.cursorConfig?.timing === val) return;
-          void mutateCursorConfig({ timing: val });
-        });
-      });
-      document.querySelectorAll('#cursor-effects-list [data-cursor-effect]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const eff = btn.dataset.cursorEffect;
-          const val = btn.dataset.effectVal;
-          if (!eff || !val || state.cursorConfig?.effects?.[eff] === val) return;
-          void mutateCursorConfig({ effects: { [eff]: val } });
-        });
-      });
+
       document.querySelectorAll('#cursor-badges-segmented [data-cursor-badges]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const val = btn.dataset.cursorBadges;
-          if (!val || state.cursorConfig?.badges === val) return;
-          void mutateCursorConfig({ badges: val });
+          if (!val || state.cursorConfig?.cursorBadges === val) return;
+          void mutateCursorConfig({ cursorBadges: val });
         });
       });
-      document.querySelectorAll('#cursor-rotate-segmented [data-cursor-rotate]').forEach((btn) => {
+
+      document.querySelectorAll('#tuning-image-format [data-image-format]').forEach((btn) => {
         btn.addEventListener('click', () => {
-          const val = btn.dataset.cursorRotate;
-          if (!val || state.cursorConfig?.rotate === val) return;
-          void mutateCursorConfig({ rotate: val });
+          const val = btn.dataset.imageFormat;
+          if (!val || state.cursorConfig?.imageFormat === val) return;
+          void mutateCursorConfig({ imageFormat: val });
         });
       });
-      document.querySelectorAll('#cursor-float-segmented [data-cursor-float]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const val = btn.dataset.cursorFloat;
-          if (!val || state.cursorConfig?.float === val) return;
-          void mutateCursorConfig({ float: val });
-        });
+
+      $('tuning-image-quality')?.addEventListener('input', (ev) => {
+        const valEl = $('tuning-image-quality-val');
+        if (valEl) valEl.textContent = String(ev.target.value);
       });
-      document.querySelectorAll('#cursor-halo-segmented [data-cursor-halo]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const val = btn.dataset.cursorHalo;
-          if (!val || state.cursorConfig?.halo === val) return;
-          void mutateCursorConfig({ halo: val });
-        });
+      wireNumberInput('tuning-image-quality', {
+        min: 1,
+        max: 95,
+        getCurrent: () => state.cursorConfig?.imageQuality,
+        buildPatch: (v) => ({ imageQuality: v }),
       });
+
+      wireNumberInput('tuning-max-dim', {
+        min: 256,
+        max: 4096,
+        getCurrent: () => state.cursorConfig?.maxImageDimension,
+        buildPatch: (v) => ({ maxImageDimension: v }),
+      });
+
+      wireNumberInput('tuning-max-elements', {
+        min: 50,
+        max: 5000,
+        getCurrent: () => state.cursorConfig?.windowState?.maxElements,
+        buildPatch: (v) => ({ windowState: { maxElements: v } }),
+      });
+
+      wireNumberInput('tuning-max-depth', {
+        min: 5,
+        max: 25,
+        getCurrent: () => state.cursorConfig?.windowState?.maxDepth,
+        buildPatch: (v) => ({ windowState: { maxDepth: v } }),
+      });
+
+      wireNumberInput('tuning-ax-timeout', {
+        min: 100,
+        max: 120000,
+        getCurrent: () => state.cursorConfig?.windowState?.timeoutMs,
+        buildPatch: (v) => ({ windowState: { timeoutMs: v } }),
+      });
+
       $('btn-cursor-reset')?.addEventListener('click', () => {
         void mutateCursorConfig({ reset: true }, { isReset: true });
       });

@@ -84,6 +84,8 @@ test('profiles filter browser/deprecated/cursor tools in desktop & minimal profi
     { name: 'run_steps' },
     { name: 'agent_display' },
     { name: 'click' },
+    { name: 'invoke_menu' },
+    { name: 'browser_cdp' },
     { name: 'browser_click' },
     { name: 'get_accessibility_tree' },
     { name: 'install_ffmpeg' },
@@ -92,13 +94,15 @@ test('profiles filter browser/deprecated/cursor tools in desktop & minimal profi
 
   assert.deepEqual(
     filterToolList(sample, 'desktop').map((t) => t.name),
-    ['get_window_state', 'run_steps', 'agent_display', 'click'],
+    ['get_window_state', 'run_steps', 'agent_display', 'click', 'invoke_menu'],
   );
   assert.deepEqual(
     filterToolList(sample, 'minimal').map((t) => t.name),
-    ['get_window_state', 'run_steps', 'agent_display'],
+    ['get_window_state', 'run_steps', 'agent_display', 'click'],
   );
   assert.equal(filterToolList(sample, 'full').length, sample.length);
+  assert.equal(isToolAllowed('browser_cdp', 'desktop'), false);
+  assert.equal(isToolAllowed('browser_cdp', 'desktop+browser'), true);
   assert.equal(isToolAllowed('browser_click', 'desktop'), false);
   assert.equal(isToolAllowed('browser_click', 'full'), true);
 });

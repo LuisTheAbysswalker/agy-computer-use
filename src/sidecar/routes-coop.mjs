@@ -5,7 +5,11 @@ import { isForegroundToolCall } from '../pip/runtime-bridge.mjs';
 import { SESSION_LABEL } from '../shared/constants.mjs';
 import { parsePositiveInt } from '../shared/parse-utils.mjs';
 import { clampAnnotationDurationMs, normalizeAnnotations, normalizeKeyToken } from './coop.mjs';
-import { generateActivityExport } from './exporter.mjs';
+import {
+  generateActivityExport,
+  normalizePressKeyModifier,
+  splitHotkeyTokens,
+} from './exporter.mjs';
 import { readJsonBody, sendJson } from './http-utils.mjs';
 import { executeStepsWithPreflight } from './macros.mjs';
 
@@ -13,16 +17,15 @@ const TAKEOVER_ACTIONS = new Set([
   'click',
   'double_click',
   'right_click',
+  'hover',
   'drag',
   'scroll',
   'type_text',
   'press_key',
   'hotkey',
 ]);
-const TAKEOVER_MODIFIERS = new Set(['cmd', 'command', 'ctrl', 'control', 'alt', 'option', 'shift', 'meta', 'fn']);
 const DRAG_MODIFIERS = new Set(['cmd', 'ctrl', 'option', 'shift']);
 const DRAG_BUTTONS = new Set(['left', 'right', 'middle']);
-const HOTKEY_MODIFIERS = new Set(['cmd', 'ctrl', 'option', 'shift']);
 const SCROLL_DIRECTIONS = new Set(['up', 'down', 'left', 'right']);
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 
@@ -458,11 +461,11 @@ export function createCoopRouteHandler({
       if (!TAKEOVER_ACTIONS.has(action)) {
         throw new CuaError(
           'INVALID_ARGUMENT',
-          'action must be one of click, double_click, right_click, drag, scroll, type_text, press_key, hotkey',
+          'action must be one of click, double_click, right_click, hover, drag, scroll, type_text, press_key, hotkey',
         );
       }
 
-      const toolName = action;
+      let toolName = action;
       const toolArgs = {
         pid,
         window_id: windowId,
@@ -476,6 +479,7 @@ export function createCoopRouteHandler({
       const hasRawXY =
         (body.x !== undefined && body.x !== null && body.x !== '') ||
         (body.y !== undefined && body.y !== null && body.y !== '');
+      const hasDragPath = body.path !== undefined && body.path !== null;
       const hasDragNorm =
         (body.fromNx !== undefined && body.fromNx !== null && body.fromNx !== '') ||
         (body.fromNy !== undefined && body.fromNy !== null && body.fromNy !== '') ||
@@ -557,22 +561,97 @@ export function createCoopRouteHandler({
         };
       };
 
+      const resolveTakeoverDragPath = async ({ force = false } = {}) => {
+        if (!Array.isArray(body.path) || body.path.length < 2 || body.path.length > 200) {
+          throw new CuaError('INVALID_ARGUMENT', 'drag path must be an array of 2..200 waypoints');
+        }
+        const usesNormalized = body.path.some(
+          (pt) =>
+            pt &&
+            typeof pt === 'object' &&
+            !Array.isArray(pt) &&
+            (pt.nx !== undefined || pt.ny !== undefined),
+        );
+        let sw = 0;
+        let sh = 0;
+        if (usesNormalized) {
+          const space =
+            typeof resolveWindowCoordinateSpace === 'function'
+              ? await resolveWindowCoordinateSpace({ pid, windowId, force, groundInput: true })
+              : null;
+          sw = Number(space?.screenshotSize?.width || 0);
+          sh = Number(space?.screenshotSize?.height || 0);
+          if (!Number.isFinite(sw) || sw <= 0 || !Number.isFinite(sh) || sh <= 0) {
+            throw new CuaError(
+              'INVALID_TARGET',
+              'Unable to map normalized takeover drag path: target window screenshot dimensions unavailable',
+            );
+          }
+        } else if (force && typeof resolveWindowCoordinateSpace === 'function') {
+          await resolveWindowCoordinateSpace({ pid, windowId, force: true, groundInput: true });
+        }
+
+        const resolved = [];
+        for (let i = 0; i < body.path.length; i += 1) {
+          const pt = body.path[i];
+          if (Array.isArray(pt) && pt.length === 2) {
+            resolved.push([
+              parseTakeoverCoord(pt[0], `path[${i}][0]`),
+              parseTakeoverCoord(pt[1], `path[${i}][1]`),
+            ]);
+            continue;
+          }
+          if (pt && typeof pt === 'object' && !Array.isArray(pt)) {
+            if (pt.nx !== undefined || pt.ny !== undefined) {
+              const nx = parseNormalizedUnitCoord(pt.nx, `path[${i}].nx`);
+              const ny = parseNormalizedUnitCoord(pt.ny, `path[${i}].ny`);
+              resolved.push([
+                Math.max(0, Math.min(sw, Math.round(nx * sw))),
+                Math.max(0, Math.min(sh, Math.round(ny * sh))),
+              ]);
+              continue;
+            }
+            if (pt.x !== undefined || pt.y !== undefined) {
+              resolved.push([
+                parseTakeoverCoord(pt.x, `path[${i}].x`),
+                parseTakeoverCoord(pt.y, `path[${i}].y`),
+              ]);
+              continue;
+            }
+          }
+          throw new CuaError('INVALID_ARGUMENT', `drag path[${i}] must be { nx, ny } or [x, y]`);
+        }
+        return resolved;
+      };
+
       if (action === 'click' || action === 'double_click' || action === 'right_click') {
         const pt = await resolveTakeoverPoint();
+        toolName = 'click';
+        toolArgs.x = pt.x;
+        toolArgs.y = pt.y;
+        toolArgs.button = action === 'right_click' ? 'right' : 'left';
+        toolArgs.count = action === 'double_click' ? 2 : 1;
+      } else if (action === 'hover') {
+        const pt = await resolveTakeoverPoint();
+        toolName = 'hover';
         toolArgs.x = pt.x;
         toolArgs.y = pt.y;
       } else if (action === 'drag') {
-        if (!hasDragNorm && !hasDragRaw) {
-          throw new CuaError(
-            'INVALID_ARGUMENT',
-            'drag requires normalized (fromNx/fromNy/toNx/toNy) or raw (fromX/fromY/toX/toY) coordinates',
-          );
+        if (hasDragPath) {
+          toolArgs.path = await resolveTakeoverDragPath();
+        } else {
+          if (!hasDragNorm && !hasDragRaw) {
+            throw new CuaError(
+              'INVALID_ARGUMENT',
+              'drag requires path, normalized (fromNx/fromNy/toNx/toNy), or raw (fromX/fromY/toX/toY) coordinates',
+            );
+          }
+          const coords = await resolveTakeoverDrag();
+          toolArgs.from_x = coords.from_x;
+          toolArgs.from_y = coords.from_y;
+          toolArgs.to_x = coords.to_x;
+          toolArgs.to_y = coords.to_y;
         }
-        const coords = await resolveTakeoverDrag();
-        toolArgs.from_x = coords.from_x;
-        toolArgs.from_y = coords.from_y;
-        toolArgs.to_x = coords.to_x;
-        toolArgs.to_y = coords.to_y;
 
         if (body.button !== undefined && body.button !== null && body.button !== '') {
           const btn = typeof body.button === 'string' ? body.button.trim().toLowerCase() : '';
@@ -588,9 +667,7 @@ export function createCoopRouteHandler({
           if (!Number.isFinite(dur) || dur < 0) {
             throw new CuaError('INVALID_ARGUMENT', 'durationMs must be a finite non-negative number');
           }
-          toolArgs.duration_ms = Math.max(50, Math.min(3000, Math.round(dur)));
-        } else {
-          toolArgs.duration_ms = 320;
+          toolArgs.duration_ms = Math.max(0, Math.min(10_000, Math.round(dur)));
         }
 
         const rawMods = body.modifiers !== undefined ? body.modifiers : body.modifier;
@@ -676,18 +753,10 @@ export function createCoopRouteHandler({
           }
           const cleanMods = [];
           for (const m of body.modifiers) {
-            const norm = typeof m === 'string' ? m.trim().toLowerCase() : '';
-            if (!TAKEOVER_MODIFIERS.has(norm)) {
+            const canonical = normalizePressKeyModifier(m);
+            if (!canonical) {
               throw new CuaError('INVALID_ARGUMENT', `Invalid modifier: ${String(m)}`);
             }
-            const canonical =
-              norm === 'command' || norm === 'meta'
-                ? 'cmd'
-                : norm === 'control'
-                  ? 'ctrl'
-                  : norm === 'alt'
-                    ? 'option'
-                    : norm;
             if (!cleanMods.includes(canonical)) cleanMods.push(canonical);
           }
           if (cleanMods.length > 0) {
@@ -698,34 +767,24 @@ export function createCoopRouteHandler({
         if (!Array.isArray(body.keys) || body.keys.length < 2 || body.keys.length > 5) {
           throw new CuaError('INVALID_ARGUMENT', 'hotkey keys must be an array of 2..5 key tokens');
         }
-        const cleanKeys = [];
-        let nonModifierCount = 0;
-        for (const rawKey of body.keys) {
-          if (typeof rawKey !== 'string') {
-            throw new CuaError('INVALID_ARGUMENT', 'hotkey keys must be non-empty strings');
-          }
-          const trimmed = rawKey.trim();
-          if (!trimmed || trimmed.length > 32 || CONTROL_CHAR_RE.test(trimmed)) {
-            throw new CuaError('INVALID_ARGUMENT', 'each hotkey token must be 1..32 non-control characters');
-          }
-          const canonical = canonicalizeCuaKey(trimmed);
-          if (!canonical) {
-            throw new CuaError('INVALID_ARGUMENT', 'hotkey token cannot be empty');
-          }
-          if (HOTKEY_MODIFIERS.has(canonical)) {
-            if (!cleanKeys.includes(canonical)) cleanKeys.push(canonical);
-          } else {
-            nonModifierCount += 1;
-            cleanKeys.push(canonical);
-          }
+        const parsed = splitHotkeyTokens(body.keys, { allowPlusSplit: false });
+        if (!parsed.ok) {
+          throw new CuaError('INVALID_ARGUMENT', 'each hotkey token must be 1..32 non-control characters');
         }
-        if (cleanKeys.length < 2 || cleanKeys.length > 5 || nonModifierCount < 1) {
+        if (
+          parsed.totalCount < 2 ||
+          parsed.totalCount > 5 ||
+          parsed.nonModifierCount !== 1 ||
+          parsed.modifiers.length === 0
+        ) {
           throw new CuaError(
             'INVALID_ARGUMENT',
-            'hotkey requires 2..5 key tokens including at least one non-modifier key',
+            'hotkey requires 2..5 key tokens including modifiers and one non-modifier key',
           );
         }
-        toolArgs.keys = cleanKeys;
+        toolName = 'press_key';
+        toolArgs.key = parsed.key;
+        toolArgs.modifiers = parsed.modifiers;
         if (hasNorm || hasRawXY) {
           const pt = await resolveTakeoverPoint();
           toolArgs.x = pt.x;
@@ -737,7 +796,10 @@ export function createCoopRouteHandler({
       try {
         toolRes = await bridge.callTool(toolName, toolArgs);
       } catch (err) {
-        if (action === 'drag' && (hasDragNorm || hasDragRaw) && isScreenshotContextMissingError(err)) {
+        if (action === 'drag' && hasDragPath && isScreenshotContextMissingError(err)) {
+          toolArgs.path = await resolveTakeoverDragPath({ force: true });
+          toolRes = await bridge.callTool(toolName, toolArgs);
+        } else if (action === 'drag' && (hasDragNorm || hasDragRaw) && isScreenshotContextMissingError(err)) {
           const coords = await resolveTakeoverDrag({ force: true });
           toolArgs.from_x = coords.from_x;
           toolArgs.from_y = coords.from_y;
@@ -770,15 +832,15 @@ export function createCoopRouteHandler({
             ? { charCount: body.text.length }
             : action === 'drag'
               ? {
-                  fromX: toolArgs.from_x,
-                  fromY: toolArgs.from_y,
-                  toX: toolArgs.to_x,
-                  toY: toolArgs.to_y,
+                  fromX: hasDragPath ? toolArgs.path[0][0] : toolArgs.from_x,
+                  fromY: hasDragPath ? toolArgs.path[0][1] : toolArgs.from_y,
+                  toX: hasDragPath ? toolArgs.path[toolArgs.path.length - 1][0] : toolArgs.to_x,
+                  toY: hasDragPath ? toolArgs.path[toolArgs.path.length - 1][1] : toolArgs.to_y,
                   button: toolArgs.button,
                   modifiers: toolArgs.modifier,
                 }
               : action === 'hotkey'
-                ? { keys: toolArgs.keys }
+                ? { keys: [...toolArgs.modifiers, toolArgs.key] }
                 : action === 'press_key'
                   ? { key: toolArgs.key, modifiers: toolArgs.modifiers }
                   : action === 'scroll'

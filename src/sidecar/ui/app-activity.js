@@ -356,6 +356,22 @@
         b.textContent = t('aux.timeline.badge_kill');
         badgesEl.append(b);
       }
+      if (item.tool === 'browser') {
+        const rawProfile = String(item.browserProfile || '').trim().toLowerCase();
+        if (rawProfile === 'isolated' || rawProfile.startsWith('isolated:')) {
+          const b = document.createElement('span');
+          b.className = 'activity-badge badge-browser-isolated';
+          b.textContent = t('aux.act_browser_isolated');
+          badgesEl.append(b);
+        }
+        const stepCount = Number(item.stepCount);
+        if (Number.isFinite(stepCount) && stepCount > 0) {
+          const b = document.createElement('span');
+          b.className = 'activity-badge badge-browser-steps';
+          b.textContent = t('aux.act_browser_steps', { n: Math.round(stepCount) });
+          badgesEl.append(b);
+        }
+      }
       if (item.guardrailAudit && typeof item.guardrailAudit === 'object') {
         const b = document.createElement('span');
         const allowed = item.guardrailAudit.decision === 'allow';
@@ -388,7 +404,7 @@
       }
       const badgesEl = row.querySelector('.activity-badges');
       if (badgesEl) {
-        const badgeSig = `${langKey}|${item.isError ? 1 : 0}|${item.errorCode || ''}|${item.foreground ? 1 : 0}|${item.tool || ''}|${item.guardrailAudit?.decision || ''}`;
+        const badgeSig = `${langKey}|${item.isError ? 1 : 0}|${item.errorCode || ''}|${item.foreground ? 1 : 0}|${item.tool || ''}|${item.browserProfile || ''}|${Number(item.stepCount) || 0}|${item.guardrailAudit?.decision || ''}`;
         if (badgesEl.dataset.badgeSig !== badgeSig) {
           badgesEl.dataset.badgeSig = badgeSig;
           buildActivityBadges(badgesEl, item);

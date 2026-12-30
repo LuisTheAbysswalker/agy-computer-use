@@ -47,7 +47,6 @@ function createMockServerDeps({
     [
       ...DESKTOP_CORE_TOOLS.filter((n) => n !== 'annotate_screen' && n !== 'wait_for_user_step'),
       ...DESKTOP_BROWSER_TOOLS.filter((n) => !DESKTOP_CORE_TOOLS.includes(n)),
-      ...Array.from({ length: 17 }, (_, i) => `extra_upstream_tool_${i + 1}`),
     ].map((name) => ({
       name,
       description: `Upstream tool ${name}`,
@@ -359,25 +358,25 @@ test('2. P1-7: exporter expands packed computer.actions into replayable run_step
     },
   ];
 
-  // 2a. run_steps export
+  // 2a. run_steps export (canonical cua-driver 0.88+ click/hover/press_key consolidation)
   const steps = extractExportableSteps(entries);
   assert.equal(steps.length, 16);
   assert.equal(steps.some((s) => s.tool === 'computer'), false, 'must never emit raw computer step');
   assert.deepEqual(steps[0], { tool: 'click', x: 120, y: 240, pid: 5001, window_id: 9001 });
-  assert.deepEqual(steps[1], { tool: 'double_click', name: 'Total', pid: 5001, window_id: 9001 });
-  assert.deepEqual(steps[2], { tool: 'right_click', x: 50, y: 60, pid: 5001, window_id: 9001 });
-  assert.deepEqual(steps[3], { tool: 'click', x: 70, y: 75, count: 3, pid: 5001, window_id: 9001 });
+  assert.deepEqual(steps[1], { tool: 'click', button: 'left', count: 2, name: 'Total', pid: 5001, window_id: 9001 });
+  assert.deepEqual(steps[2], { tool: 'click', button: 'right', x: 50, y: 60, pid: 5001, window_id: 9001 });
+  assert.deepEqual(steps[3], { tool: 'click', button: 'left', x: 70, y: 75, count: 3, pid: 5001, window_id: 9001 });
   assert.deepEqual(steps[4], { tool: 'click', x: 72, y: 78, button: 'middle', pid: 5001, window_id: 9001 });
-  assert.deepEqual(steps[5], { tool: 'move_cursor', x: 14, y: 18, pid: 5001, window_id: 9001 });
+  assert.deepEqual(steps[5], { tool: 'hover', x: 14, y: 18, pid: 5001, window_id: 9001 });
   assert.deepEqual(steps[6], { tool: 'drag', from_x: 10, from_y: 20, to_x: 300, to_y: 400, pid: 5001, window_id: 9001 });
   assert.deepEqual(steps[7], { tool: 'scroll', x: 80, y: 90, direction: 'down', amount: 4, pid: 5001, window_id: 9001 });
   assert.deepEqual(steps[8], { tool: 'type_text', x: 85, y: 95, text: INPUT_TEXT_PLACEHOLDER, pid: 5001, window_id: 9001 });
   assert.deepEqual(steps[9], { tool: 'set_value', name: 'Email', value: INPUT_TEXT_PLACEHOLDER, pid: 5001, window_id: 9001 });
   assert.deepEqual(steps[10], { tool: 'type_text', text: INPUT_TEXT_PLACEHOLDER, pid: 5001, window_id: 9001 });
   assert.deepEqual(steps[11], { tool: 'press_key', key: 'Return', pid: 5001, window_id: 9001 });
-  assert.deepEqual(steps[12], { tool: 'hotkey', keys: ['cmd', 's'], pid: 5001, window_id: 9001 });
-  assert.deepEqual(steps[13], { tool: 'hotkey', keys: ['cmd', 'shift', 'p'], pid: 5001, window_id: 9001 });
-  assert.deepEqual(steps[14], { tool: 'move_cursor', x: 15, y: 25, pid: 5001, window_id: 9001 });
+  assert.deepEqual(steps[12], { tool: 'press_key', key: 's', modifiers: ['cmd'], pid: 5001, window_id: 9001 });
+  assert.deepEqual(steps[13], { tool: 'press_key', key: 'p', modifiers: ['cmd', 'shift'], pid: 5001, window_id: 9001 });
+  assert.deepEqual(steps[14], { tool: 'hover', x: 15, y: 25, pid: 5001, window_id: 9001 });
   assert.deepEqual(steps[15], { tool: 'type_text', x: 30, y: 40, text: INPUT_TEXT_PLACEHOLDER, pid: 5001, window_id: 9001 });
 
   const jsonExport = generateActivityExport(entries, { format: 'run_steps' });
@@ -387,12 +386,11 @@ test('2. P1-7: exporter expands packed computer.actions into replayable run_step
     assert.equal(jsonExport.content.includes(secret), false, `run_steps export leaked secret: ${secret}`);
   }
 
-  // 2b. cua_script export executes cleanly in sandbox with ONLY 15-tool allowlist methods
+  // 2b. cua_script export executes cleanly in sandbox with canonical 0.88+ allowlist methods (including hover)
   const scriptExport = generateActivityExport(entries, { format: 'cua_script' });
   assert.equal(scriptExport.ok, true);
-  assert.equal(scriptExport.stepCount, 14);
-  assert.equal(scriptExport.skippedCount, 2);
-  assert.ok(scriptExport.content.includes('// skipped: move_cursor is disallowed inside cua-driver run_script sandbox'));
+  assert.equal(scriptExport.stepCount, 16);
+  assert.equal(scriptExport.skippedCount, 0);
   assert.equal(scriptExport.content.includes('cua.call("computer"'), false);
   for (const secret of ['TopSecretPassword!123', 'secret@example.com', 'AnotherSecretText', 'RAW_UNREDACTED_SECRET']) {
     assert.equal(scriptExport.content.includes(secret), false, `cua_script export leaked secret: ${secret}`);
@@ -408,23 +406,25 @@ test('2. P1-7: exporter expands packed computer.actions into replayable run_step
       return { ok: true };
     },
   });
-  assert.deepEqual(ret, { ok: true, stepCount: 14 });
+  assert.deepEqual(ret, { ok: true, stepCount: 16 });
   assert.deepEqual(
     calls.map((c) => c.tool),
     [
       'click',
-      'double_click',
-      'right_click',
       'click',
       'click',
+      'click',
+      'click',
+      'hover',
       'drag',
       'scroll',
       'type_text',
       'set_value',
       'type_text',
       'press_key',
-      'hotkey',
-      'hotkey',
+      'press_key',
+      'press_key',
+      'hover',
       'type_text',
     ],
   );
@@ -757,7 +757,7 @@ test('5. P2-6 & P2-7: SSE /api/events connected includes coop for Admin only (st
     // CRITICAL SECURITY INVARIANT: Viewer connected payload MUST NEVER include coop!
     assert.equal('coop' in viewerConnected, false, 'Viewer SSE connected event MUST omit coop completely');
 
-    // P2-7: /api/diagnostics policySummary.totalCount accurately reflects PACKED_TOOL_UNIVERSE.length (6) vs desktop catalog.length (65)
+    // P2-7: /api/diagnostics policySummary.totalCount accurately reflects PACKED_TOOL_UNIVERSE.length (5) vs desktop catalog.length (40)
     settingsStore.update({ toolProfile: 'packed' });
     const diagPacked = await fetch(`${srv.origin}/api/diagnostics`, {
       headers: { 'X-Sidecar-Token': 'adm-sse-diag' },
@@ -765,7 +765,7 @@ test('5. P2-6 & P2-7: SSE /api/events connected includes coop for Admin only (st
     assert.deepEqual(diagPacked.policySummary, {
       profile: 'packed',
       enabledCount: 4,
-      totalCount: 6,
+      totalCount: 5,
     });
 
     settingsStore.update({ toolProfile: 'packed+browser' });
@@ -775,7 +775,7 @@ test('5. P2-6 & P2-7: SSE /api/events connected includes coop for Admin only (st
     assert.deepEqual(diagPackedBrowser.policySummary, {
       profile: 'packed+browser',
       enabledCount: 5,
-      totalCount: 6,
+      totalCount: 5,
     });
 
     settingsStore.update({ toolProfile: 'desktop' });
@@ -783,8 +783,8 @@ test('5. P2-6 & P2-7: SSE /api/events connected includes coop for Admin only (st
       headers: { 'X-Sidecar-Token': 'adm-sse-diag' },
     }).then((r) => r.json());
     assert.equal(diagDesktop.policySummary.profile, 'desktop');
-    assert.equal(diagDesktop.policySummary.enabledCount, 36);
-    assert.equal(diagDesktop.policySummary.totalCount, 65);
+    assert.equal(diagDesktop.policySummary.enabledCount, 37);
+    assert.equal(diagDesktop.policySummary.totalCount, 40);
   } finally {
     await Promise.all([adminSse.close(), viewerSse.close()]);
     await srv.close();

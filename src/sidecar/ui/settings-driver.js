@@ -3,10 +3,81 @@
 (function (globalScope) {
   const DRIVER_CHECK_KEYS = ['permissions', 'screen', 'pointer', 'typing'];
   const CHECK_STATUS_RANK = Object.freeze({ idle: 0, pass: 1, skip: 2, fail: 3 });
+  const GRANT_CMD_DEFAULT = 'cua-driver grant existing-profile --browser chrome --ttl 30m';
 
   function formatVersionLabel(ver) {
     const clean = String(ver || '').trim().replace(/^v/i, '');
     return clean ? `v${clean}` : '--';
+  }
+
+  function normalizeAccessibilityScope(raw) {
+    if (typeof raw !== 'string') return null;
+    const clean = raw.trim().toLowerCase();
+    return clean === 'all_apps' || clean === 'per_app' ? clean : null;
+  }
+
+  function normalizeDriverGrants(raw, fallbackDaemonRunning = false) {
+    const src = raw && typeof raw === 'object' ? raw : null;
+    const activeGrants = Array.isArray(src?.activeGrants)
+      ? src.activeGrants
+      : Array.isArray(src?.active_grants)
+        ? src.active_grants
+        : [];
+    const launchGrants = Array.isArray(src?.launchGrants)
+      ? src.launchGrants
+      : Array.isArray(src?.launch_grants)
+        ? src.launch_grants
+        : [];
+    const rawMode = src?.permissionMode ?? src?.permission_mode;
+    return {
+      ok: Boolean(src?.ok),
+      daemonRunning: Boolean(src?.daemonRunning ?? src?.daemon_running ?? fallbackDaemonRunning),
+      activeGrants,
+      launchGrants,
+      permissionMode: typeof rawMode === 'string' && rawMode.trim() ? rawMode.trim() : null,
+    };
+  }
+
+  function normalizeDoctorProbes(raw) {
+    if (!Array.isArray(raw)) return [];
+    const out = [];
+    for (const item of raw) {
+      if (!item || typeof item !== 'object') continue;
+      const label = String(item.label || item.name || item.id || '').trim();
+      if (!label) continue;
+      out.push({
+        label,
+        status: String(item.status || 'unknown').trim().toLowerCase(),
+        message: String(item.message || '').trim(),
+        detail: String(item.detail || '').trim(),
+      });
+    }
+    return out;
+  }
+
+  function classifyProbeTone(status) {
+    const s = String(status || '').toLowerCase();
+    if (s === 'pass' || s === 'passed' || s === 'ok') return 'ok';
+    if (s === 'fail' || s === 'failed' || s === 'error') return 'fail';
+    if (s === 'warn' || s === 'warning' || s === 'skip' || s === 'skipped') return 'warn';
+    return 'neutral';
+  }
+
+  function formatGrantEntry(entry) {
+    if (typeof entry === 'string') return entry.trim();
+    if (!entry || typeof entry !== 'object') return '';
+    const scope = String(entry.scope || entry.kind || entry.name || 'grant').trim();
+    const browsers = Array.isArray(entry.browsers)
+      ? entry.browsers.filter(Boolean).join(', ')
+      : String(entry.browser || '').trim();
+    const ttlSec = Number(entry.ttl_remaining_sec ?? entry.remaining_sec ?? entry.ttlSec);
+    const ttlPart =
+      Number.isFinite(ttlSec) && ttlSec > 0
+        ? `${Math.max(1, Math.ceil(ttlSec / 60))}m`
+        : typeof entry.expires_at === 'string' && entry.expires_at.trim()
+          ? entry.expires_at.trim()
+          : '';
+    return [scope, browsers, ttlPart].filter(Boolean).join(' · ');
   }
 
   function normalizeExtensions(raw) {
@@ -98,11 +169,13 @@
       data?.checks ??
       data?.result?.checks ??
       data?.result?.steps ??
+      data?.probes ??
+      data?.result?.probes ??
       data?.parsed?.checks ??
       (data?.result && typeof data.result === 'object' ? data.result : null);
     if (Array.isArray(sourceChecks)) {
       for (const item of sourceChecks) {
-        const keyRaw = String(item?.id || item?.key || item?.name || item?.check || '').toLowerCase();
+        const keyRaw = String(item?.id || item?.key || item?.name || item?.label || item?.check || '').toLowerCase();
         const st = normalizeCheckEntryStatus(item);
         const bucket = classifySelfTestKey(keyRaw);
         if (bucket) {
@@ -156,6 +229,7 @@
     flashSaved,
     syncCollapsibleCard,
     loadDiagnostics,
+    renderDiagnostics,
     cursorCtrl,
     renderToolsSection,
     renderPackedGuideBanner,
@@ -185,10 +259,19 @@
         return {
           available: false,
           version: '',
+          minSupportedVersion: '0.88.0',
+          versionSupported: null,
           update: {},
           channel: {},
           permissions: null,
-          config: null,
+          accessibilityScope: null,
+          captureReady: null,
+          captureWarmupMs: null,
+          daemonRunning: false,
+          grants: normalizeDriverGrants(null, false),
+          doctorOk: null,
+          doctorProbes: [],
+          cursor: null,
           themes: [],
           extensions: [],
           capabilities: null,
@@ -199,6 +282,8 @@
       const version = String(
         data.version || upd.current_version || upd.currentVersion || ch.current_version || ch.currentVersion || '',
       ).trim();
+      const minSupportedVersion = String(data.minSupportedVersion || '0.88.0').trim() || '0.88.0';
+      const versionSupported = typeof data.versionSupported === 'boolean' ? data.versionSupported : null;
       const available =
         data.available === false
           ? false
@@ -219,46 +304,73 @@
       const latestVersion = String(upd.latest_version || upd.latestVersion || version || '').trim();
       const hasUpdate = Boolean(upd.update_available ?? upd.hasUpdate ?? upd.updateAvailable);
       const permsRaw = data.permissions && typeof data.permissions === 'object' ? data.permissions : null;
+      const tccRaw = data.tcc && typeof data.tcc === 'object' ? data.tcc : null;
       const permSrc = permsRaw?.source && typeof permsRaw.source === 'object' ? permsRaw.source : {};
-      const permissions = permsRaw
-        ? {
-            accessibility: typeof permsRaw.accessibility === 'boolean' ? permsRaw.accessibility : null,
-            screenRecording:
-              typeof permsRaw.screenRecording === 'boolean'
-                ? permsRaw.screenRecording
-                : typeof permsRaw.screen_recording === 'boolean'
-                  ? permsRaw.screen_recording
-                  : null,
-            daemonRunning:
-              typeof permsRaw.daemonRunning === 'boolean'
-                ? permsRaw.daemonRunning
-                : typeof permsRaw.daemon_running === 'boolean'
-                  ? permsRaw.daemon_running
-                  : null,
-            inputMonitoring:
-              typeof permsRaw.inputMonitoring === 'boolean'
-                ? permsRaw.inputMonitoring
-                : typeof permsRaw.input_monitoring === 'boolean'
-                  ? permsRaw.input_monitoring
-                  : null,
-            secureEventInputEnabled:
-              typeof permsRaw.secureEventInputEnabled === 'boolean'
-                ? permsRaw.secureEventInputEnabled
-                : typeof permsRaw.secure_event_input_enabled === 'boolean'
-                  ? permsRaw.secure_event_input_enabled
-                  : null,
-            bundleId: String(
-              permSrc.bundle_id || permSrc.bundleId || permsRaw.bundleId || permsRaw.bundle_id || '',
-            ).trim(),
-            responsibleBundleId: String(
-              permSrc.responsible_bundle_id ||
-                permSrc.responsibleBundleId ||
-                permsRaw.responsibleBundleId ||
-                permsRaw.responsible_bundle_id ||
-                '',
-            ).trim(),
-          }
-        : null;
+      const accessibilityScope = normalizeAccessibilityScope(
+        data.accessibilityScope ??
+          tccRaw?.accessibilityScope ??
+          tccRaw?.accessibility_scope ??
+          permsRaw?.accessibility_scope ??
+          permsRaw?.accessibilityScope ??
+          null,
+      );
+      const permissions =
+        permsRaw || tccRaw
+          ? {
+              accessibility: typeof permsRaw?.accessibility === 'boolean' ? permsRaw.accessibility : null,
+              screenRecording:
+                typeof permsRaw?.screenRecording === 'boolean'
+                  ? permsRaw.screenRecording
+                  : typeof permsRaw?.screen_recording === 'boolean'
+                    ? permsRaw.screen_recording
+                    : null,
+              daemonRunning:
+                typeof tccRaw?.daemonRunning === 'boolean'
+                  ? tccRaw.daemonRunning
+                  : typeof permsRaw?.daemonRunning === 'boolean'
+                    ? permsRaw.daemonRunning
+                    : typeof permsRaw?.daemon_running === 'boolean'
+                      ? permsRaw.daemon_running
+                      : typeof data.daemonRunning === 'boolean'
+                        ? data.daemonRunning
+                        : null,
+              inputMonitoring:
+                typeof tccRaw?.inputMonitoring === 'boolean'
+                  ? tccRaw.inputMonitoring
+                  : typeof permsRaw?.inputMonitoring === 'boolean'
+                    ? permsRaw.inputMonitoring
+                    : typeof permsRaw?.input_monitoring === 'boolean'
+                      ? permsRaw.input_monitoring
+                      : null,
+              secureEventInputEnabled:
+                typeof tccRaw?.secureEventInputEnabled === 'boolean'
+                  ? tccRaw.secureEventInputEnabled
+                  : typeof permsRaw?.secureEventInputEnabled === 'boolean'
+                    ? permsRaw.secureEventInputEnabled
+                    : typeof permsRaw?.secure_event_input_enabled === 'boolean'
+                      ? permsRaw.secure_event_input_enabled
+                      : null,
+              bundleId: String(
+                tccRaw?.bundleId ||
+                  tccRaw?.bundle_id ||
+                  permSrc.bundle_id ||
+                  permSrc.bundleId ||
+                  permsRaw?.bundleId ||
+                  permsRaw?.bundle_id ||
+                  '',
+              ).trim(),
+              responsibleBundleId: String(
+                tccRaw?.responsibleBundleId ||
+                  tccRaw?.responsible_bundle_id ||
+                  permSrc.responsible_bundle_id ||
+                  permSrc.responsibleBundleId ||
+                  permsRaw?.responsibleBundleId ||
+                  permsRaw?.responsible_bundle_id ||
+                  '',
+              ).trim(),
+              accessibilityScope,
+            }
+          : null;
 
       const rawCap = data.capabilities && typeof data.capabilities === 'object' ? data.capabilities : null;
       const capabilities = rawCap
@@ -268,9 +380,27 @@
           }
         : null;
 
+      const captureReady = typeof data.captureReady === 'boolean' ? data.captureReady : null;
+      const rawWarmup = data.captureWarmupMs;
+      const parsedWarmup =
+        rawWarmup !== null && rawWarmup !== undefined && rawWarmup !== '' ? Number(rawWarmup) : Number.NaN;
+      const captureWarmupMs =
+        Number.isFinite(parsedWarmup) && parsedWarmup >= 0 ? Math.round(parsedWarmup) : null;
+      const daemonRunning = Boolean(data.daemonRunning || permissions?.daemonRunning);
+      const grants = normalizeDriverGrants(data.grants, daemonRunning);
+      const doctorProbes = normalizeDoctorProbes(data.doctorProbes ?? data.doctor?.probes);
+      const doctorOk =
+        typeof data.doctorOk === 'boolean'
+          ? data.doctorOk
+          : typeof data.doctor?.ok === 'boolean'
+            ? data.doctor.ok
+            : null;
+
       return {
         available,
         version,
+        minSupportedVersion,
+        versionSupported,
         update: {
           hasUpdate,
           currentVersion: String(upd.current_version || upd.currentVersion || version || '').trim(),
@@ -282,6 +412,13 @@
           selected: selectedChannel === 'nightly' ? 'nightly' : 'stable',
         },
         permissions,
+        accessibilityScope,
+        captureReady,
+        captureWarmupMs,
+        daemonRunning,
+        grants,
+        doctorOk,
+        doctorProbes,
         cursor: available ? cursor.normalizeCursorConfig(data) : null,
         themes: cursor.normalizeThemes(data.themes),
         extensions: normalizeExtensions(data.extensions),
@@ -305,6 +442,7 @@
       const versionEl = $('driver-cockpit-version');
       const pillEl = $('driver-update-pill');
       const packedCapPill = $('driver-packed-cap-pill');
+      const minVerBanner = $('driver-min-ver-banner');
       const extPillEl = $('driver-ext-status-pill');
       const extDescEl = $('driver-ext-desc');
       const extListEl = $('driver-ext-list');
@@ -317,6 +455,7 @@
       const channelDesc = $('driver-channel-desc');
       const testBtn = $('btn-driver-selftest');
       const diagBtn = $('btn-driver-diagnose');
+      const doctorFixBtn = $('btn-driver-doctor-fix');
       const diagCopyBtn = $('btn-driver-diagnose-copy');
 
       if (refreshBtn) {
@@ -331,11 +470,34 @@
         versionEl.textContent = available ? formatVersionLabel(st.version) : '--';
       }
 
+      const unsupportedVersion = Boolean(available && !loading && st?.versionSupported === false);
+      if (minVerBanner) {
+        minVerBanner.classList.toggle('hidden', !unsupportedVersion);
+        if (unsupportedVersion) {
+          const cleanVer = String(st.version || '--').replace(/^v/i, '');
+          const cleanMin = String(st.minSupportedVersion || '0.88.0').replace(/^v/i, '');
+          minVerBanner.textContent = t('settings.driver.min_ver_warn', {
+            ver: cleanVer,
+            cur: cleanVer,
+            current: cleanVer,
+            version: cleanVer,
+            min: cleanMin,
+            minVersion: cleanMin,
+            required: cleanMin,
+          });
+        }
+      }
+
       if (packedCapPill) {
-        const showPackedCap = Boolean(available && !loading && st?.capabilities?.packedMcp === true);
-        packedCapPill.classList.toggle('hidden', !showPackedCap);
-        if (showPackedCap) {
-          packedCapPill.textContent = t('settings.driver.cap_packed');
+        const showModernCap = Boolean(
+          available &&
+            !loading &&
+            !unsupportedVersion &&
+            (st?.versionSupported === true || st?.capabilities?.packedMcp === true),
+        );
+        packedCapPill.classList.toggle('hidden', !showModernCap);
+        if (showModernCap) {
+          packedCapPill.textContent = t('settings.driver.cap_modern');
         }
       }
 
@@ -366,7 +528,7 @@
       const showApply = available && (Boolean(st?.update?.hasUpdate) || channelDiffers);
 
       if (!state.driverUserToggled && !loading) {
-        state.driverCollapsed = available && !showApply && !st?.update?.error;
+        state.driverCollapsed = available && !showApply && !st?.update?.error && !unsupportedVersion;
       }
       syncCollapsibleCard('card-driver-cockpit', 'btn-driver-toggle', 'btn-driver-toggle-label', state.driverCollapsed);
 
@@ -417,6 +579,52 @@
         btn.classList.toggle('active', available && chVal === activeChannel);
         btn.disabled = !available || loading || state.driverChannelBusy || state.driverUpdateBusy;
       });
+
+      // Browser Live Grants row (0.88+)
+      const grantsPillEl = $('driver-grants-pill');
+      const grantsSummaryEl = $('driver-grants-summary');
+      const grantsCopyBtn = $('btn-driver-grants-copy');
+      const grantsRevokeBtn = $('btn-driver-grants-revoke');
+      if (grantsPillEl || grantsSummaryEl || grantsCopyBtn || grantsRevokeBtn) {
+        const grants = st?.grants || normalizeDriverGrants(null, false);
+        const activeList = Array.isArray(grants.activeGrants) ? grants.activeGrants : [];
+        const launchList = Array.isArray(grants.launchGrants) ? grants.launchGrants : [];
+        const totalGrants = activeList.length + launchList.length;
+        if (grantsPillEl) {
+          if (loading) {
+            grantsPillEl.textContent = t('settings.driver.status_loading');
+            grantsPillEl.className = 'status-pill';
+          } else if (!available) {
+            grantsPillEl.textContent = t('settings.driver.status_offline');
+            grantsPillEl.className = 'status-pill warn';
+          } else if (totalGrants > 0) {
+            grantsPillEl.textContent = t('settings.driver.grants_active', {
+              count: totalGrants,
+              n: totalGrants,
+              active: activeList.length,
+              launch: launchList.length,
+            });
+            grantsPillEl.className = 'status-pill ok';
+          } else {
+            grantsPillEl.textContent = t('settings.driver.grants_none');
+            grantsPillEl.className = 'status-pill';
+          }
+        }
+        if (grantsSummaryEl) {
+          if (available && !loading && totalGrants > 0) {
+            const parts = [...activeList, ...launchList].map(formatGrantEntry).filter(Boolean);
+            grantsSummaryEl.textContent = parts.length > 0 ? parts.join(' / ') : t('settings.driver.grants_desc');
+          } else {
+            grantsSummaryEl.textContent = t('settings.driver.grants_desc');
+          }
+        }
+        if (grantsCopyBtn) {
+          grantsCopyBtn.disabled = loading;
+        }
+        if (grantsRevokeBtn) {
+          grantsRevokeBtn.disabled = !available || loading || Boolean(state.driverGrantsBusy) || totalGrants === 0;
+        }
+      }
 
       // Optional Extensions (read-only cua-perception status)
       if (extPillEl || extDescEl || extListEl) {
@@ -593,6 +801,61 @@
           : t('settings.driver.diagnose_run');
       }
 
+      if (doctorFixBtn) {
+        const platform =
+          state.diagnostics?.platform ||
+          (typeof globalScope !== 'undefined' ? globalScope.__AGY_CU_BOOT__?.platform : '') ||
+          '';
+        const isNonDarwin = Boolean(platform && platform !== 'darwin');
+        doctorFixBtn.classList.toggle('hidden', isNonDarwin);
+        doctorFixBtn.disabled = isNonDarwin || !available || loading || Boolean(state.driverDoctorFixBusy);
+      }
+
+      // Structured doctorProbes[] chips (0.88+)
+      const probesWrap = $('driver-probes-wrap');
+      const probesSummaryEl = $('driver-probes-summary');
+      const probesListEl = $('driver-probes-list');
+      if (probesWrap || probesListEl) {
+        const probes = available && !loading && Array.isArray(st?.doctorProbes) ? st.doctorProbes : [];
+        if (probesWrap) probesWrap.classList.toggle('hidden', probes.length === 0);
+        if (probesListEl) probesListEl.innerHTML = '';
+        if (probes.length > 0) {
+          let okCount = 0;
+          let warnCount = 0;
+          let failCount = 0;
+          for (const probe of probes) {
+            const tone = classifyProbeTone(probe.status);
+            if (tone === 'ok') okCount += 1;
+            else if (tone === 'fail') failCount += 1;
+            else if (tone === 'warn') warnCount += 1;
+            if (probesListEl) {
+              const chip = document.createElement('span');
+              chip.className = `driver-probe-chip is-${tone}`;
+              const tip = [probe.message, probe.detail].filter(Boolean).join(' — ');
+              if (tip) chip.title = tip;
+              const dot = document.createElement('span');
+              dot.className = 'probe-dot';
+              const lbl = document.createElement('span');
+              lbl.className = 'probe-label';
+              lbl.textContent = probe.label;
+              chip.append(dot, lbl);
+              probesListEl.append(chip);
+            }
+          }
+          if (probesSummaryEl) {
+            probesSummaryEl.textContent = t('settings.driver.probes_summary', {
+              ok: okCount,
+              passed: okCount,
+              pass: okCount,
+              total: probes.length,
+              count: probes.length,
+              fail: failCount,
+              warn: warnCount,
+            });
+          }
+        }
+      }
+
       const hasDiagText = Boolean(state.driverDiagnoseText);
       if (diagCopyBtn) {
         diagCopyBtn.classList.toggle('hidden', !hasDiagText);
@@ -658,6 +921,7 @@
           renderDriverCockpit();
           cursor.renderCursorWorkshop();
           if (state.settings) renderToolsSection?.();
+          if (state.diagnostics) renderDiagnostics?.();
         }
       }
     }
@@ -804,6 +1068,10 @@
           (typeof data.text === 'string' && data.text.trim()) ||
           [data.stdout, data.stderr].filter((s) => typeof s === 'string' && s.trim()).join('\n').trim() ||
           'OK';
+        if (state.driverStatus && Array.isArray(data.probes)) {
+          state.driverStatus.doctorProbes = normalizeDoctorProbes(data.probes);
+          if (typeof data.doctorOk === 'boolean') state.driverStatus.doctorOk = data.doctorOk;
+        }
         state.driverDiagnoseText = text;
         renderDriverCockpit();
         const detailsEl = $('driver-diagnose-details');
@@ -812,6 +1080,76 @@
         showToast(t('settings.driver.diagnose_fail', { err: err.message || 'failed' }), { error: true });
       } finally {
         state.driverDiagnoseBusy = false;
+        renderDriverCockpit();
+      }
+    }
+
+    async function revokeBrowserGrants() {
+      if (!isDriverAvailable() || state.driverGrantsBusy) return;
+      state.driverGrantsBusy = true;
+      renderDriverCockpit();
+      try {
+        const res = await apiFetch('/api/driver/grants/revoke', {
+          method: 'POST',
+          body: JSON.stringify({ scope: 'existing-profile' }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data?.ok === false) {
+          throw new Error(data?.error || `HTTP ${res.status}`);
+        }
+        if (state.driverStatus) {
+          const nextGrants = data.grants && typeof data.grants === 'object' ? data.grants : data;
+          state.driverStatus.grants = normalizeDriverGrants(nextGrants, state.driverStatus.daemonRunning);
+        }
+        flashSaved();
+        showToast(t('settings.driver.grants_revoked'));
+      } catch (err) {
+        showToast(t('settings.driver.grants_revoke_fail', { err: err.message || 'failed' }), { error: true });
+      } finally {
+        state.driverGrantsBusy = false;
+        renderDriverCockpit();
+      }
+    }
+
+    async function runDriverDoctorFix() {
+      if (!isDriverAvailable() || state.driverDoctorFixBusy) return;
+      state.driverDoctorFixBusy = true;
+      renderDriverCockpit();
+      try {
+        const res = await apiFetch('/api/driver/doctor-fix', {
+          method: 'POST',
+          body: '{}',
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data?.ok === false) {
+          throw new Error(data?.error || `HTTP ${res.status}`);
+        }
+        const nextProbes = Array.isArray(data.probes)
+          ? data.probes
+          : Array.isArray(data.doctor?.probes)
+            ? data.doctor.probes
+            : Array.isArray(data.result?.probes)
+              ? data.result.probes
+              : null;
+        if (state.driverStatus && nextProbes) {
+          state.driverStatus.doctorProbes = normalizeDoctorProbes(nextProbes);
+          if (typeof data.doctorOk === 'boolean') state.driverStatus.doctorOk = data.doctorOk;
+          else if (typeof data.doctor?.ok === 'boolean') state.driverStatus.doctorOk = data.doctor.ok;
+        }
+        const outEl = $('doctor-output');
+        const text = [data.stdout, data.stderr].filter((s) => typeof s === 'string' && s.trim()).join('\n').trim();
+        if (outEl && text) {
+          outEl.textContent = text;
+          outEl.classList.toggle('warn', data.passed === false || data.doctorOk === false);
+          outEl.classList.remove('hidden');
+        }
+        showToast(t('settings.driver.doctor_fix_ok'));
+        void loadDriverStatus({ force: true, silent: true });
+        void loadDiagnostics?.({ force: true });
+      } catch (err) {
+        showToast(t('settings.driver.doctor_fix_fail', { err: err.message || 'failed' }), { error: true });
+      } finally {
+        state.driverDoctorFixBusy = false;
         renderDriverCockpit();
       }
     }
@@ -837,6 +1175,20 @@
       });
       $('btn-driver-diagnose')?.addEventListener('click', () => {
         void runDriverDiagnose();
+      });
+      $('btn-driver-doctor-fix')?.addEventListener('click', () => {
+        void runDriverDoctorFix();
+      });
+      $('btn-driver-grants-copy')?.addEventListener('click', async () => {
+        const copied = await SHARED.copyTextToClipboard(GRANT_CMD_DEFAULT);
+        if (copied) {
+          showToast(t('settings.driver.grants_copied'));
+        } else {
+          showToast(t('toast.copy_failed'), { error: true });
+        }
+      });
+      $('btn-driver-grants-revoke')?.addEventListener('click', () => {
+        void revokeBrowserGrants();
       });
       $('btn-driver-diagnose-copy')?.addEventListener('click', async () => {
         if (!state.driverDiagnoseText) return;
@@ -923,6 +1275,8 @@
       triggerDriverApplyUpdate,
       runDriverSelfTest,
       runDriverDiagnose,
+      runDriverDoctorFix,
+      revokeBrowserGrants,
       mutateCursorConfig: cursor.mutateCursorConfig,
       wireEvents,
     };

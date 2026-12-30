@@ -41,6 +41,7 @@
     syncControlsUI,
     setTakeoverMode,
     clearXrayOverlay,
+    clearHdCrop = null,
     applyCoopState,
     applyGuardrailEvent,
     applyAnnotationsState,
@@ -203,6 +204,11 @@
           state.selected = { ...nextTarget };
           state.lastEtag = '';
           state.frameSize = null;
+          state.lastFrameWidth = 0;
+          state.lastFrameHeight = 0;
+          state.lastFrameOriginalWidth = 0;
+          state.lastFrameOriginalHeight = 0;
+          clearHdCrop?.({ resumeStream: false });
           hideAllVirtualCursors({ resetSeq: true });
           setTakeoverMode(false, { silent: true, restoreXray: false });
           clearXrayOverlay({ disable: true });
@@ -543,6 +549,11 @@
             state.selected = { ...autoTarget };
             state.lastEtag = '';
             state.frameSize = null;
+            state.lastFrameWidth = 0;
+            state.lastFrameHeight = 0;
+            state.lastFrameOriginalWidth = 0;
+            state.lastFrameOriginalHeight = 0;
+            clearHdCrop?.({ resumeStream: false });
             hideAllVirtualCursors({ resetSeq: true });
             setTakeoverMode(false, { silent: true, restoreXray: false });
             clearXrayOverlay({ disable: true });
@@ -552,6 +563,11 @@
           state.selected = autoTarget ? { ...autoTarget } : null;
           state.lastEtag = '';
           state.frameSize = null;
+          state.lastFrameWidth = 0;
+          state.lastFrameHeight = 0;
+          state.lastFrameOriginalWidth = 0;
+          state.lastFrameOriginalHeight = 0;
+          clearHdCrop?.({ resumeStream: false });
           hideAllVirtualCursors({ resetSeq: true });
           setTakeoverMode(false, { silent: true, restoreXray: false });
           clearXrayOverlay({ disable: true });
@@ -570,6 +586,11 @@
         if (!state.selected) {
           viewport.clearBitmap();
           state.frameSize = null;
+          state.lastFrameWidth = 0;
+          state.lastFrameHeight = 0;
+          state.lastFrameOriginalWidth = 0;
+          state.lastFrameOriginalHeight = 0;
+          clearHdCrop?.({ resumeStream: false });
           hideAllVirtualCursors({ resetSeq: true });
           if (el.stageEmpty) el.stageEmpty.classList.remove('hidden');
           if (el.stageEmptyText) el.stageEmptyText.textContent = t('aux.stage_empty_none');
@@ -608,7 +629,7 @@
       clearTimeout(frameTimer);
       frameTimer = null;
       // Zero timer churn while collapsed in standby mode or unloaded!
-      if (isUnloaded() || (!isViewer && !state.previewOpen)) return;
+      if (isUnloaded() || (!isViewer && !state.previewOpen && !state.expanded)) return;
       const intervalMs =
         delayOverride !== null
           ? Math.max(0, Math.round(delayOverride))
@@ -617,7 +638,11 @@
     }
 
     async function fetchFrameTick() {
-      if (!isViewer && !state.previewOpen) return;
+      if (!isViewer && !state.previewOpen && !state.expanded) return;
+      if (state.hdCropActive) {
+        scheduleNextFrame(500);
+        return;
+      }
       if (state.paused || document.hidden) {
         setPill('paused', document.hidden ? 'HIDDEN' : 'PAUSED');
         if (!document.hidden) scheduleNextFrame(600);
@@ -645,7 +670,7 @@
           { headers, signal: controller.signal },
         );
 
-        if (seq !== captureSeq) return;
+        if (seq !== captureSeq || state.hdCropActive) return;
 
         if (res.status === 404) {
           state.lastEtag = '';
@@ -657,6 +682,16 @@
         const latencyMs = Number(res.headers.get('X-Frame-Latency-Ms') || 0);
         const frameW = Number(res.headers.get('X-Frame-Width') || 0);
         const frameH = Number(res.headers.get('X-Frame-Height') || 0);
+        const origW = Number(res.headers.get('X-Frame-Original-Width') || 0);
+        const origH = Number(res.headers.get('X-Frame-Original-Height') || 0);
+        if (frameW > 0 && frameH > 0) {
+          state.lastFrameWidth = frameW;
+          state.lastFrameHeight = frameH;
+        }
+        if (origW > 0 && origH > 0) {
+          state.lastFrameOriginalWidth = origW;
+          state.lastFrameOriginalHeight = origH;
+        }
         state.lastLatencyMs = latencyMs;
 
         const elapsed = performance.now() - startedAt;
@@ -690,7 +725,7 @@
         const blob = await res.blob();
         const bitmap = await createImageBitmap(blob);
 
-        if (seq !== captureSeq) {
+        if (seq !== captureSeq || state.hdCropActive) {
           bitmap.close?.();
           return;
         }
@@ -698,6 +733,10 @@
         state.lastEtag = etag;
         state.frameSize =
           bitmap.width > 16 && bitmap.height > 16 ? { width: bitmap.width, height: bitmap.height } : null;
+        if (bitmap.width > 0 && bitmap.height > 0) {
+          state.lastFrameWidth = bitmap.width;
+          state.lastFrameHeight = bitmap.height;
+        }
         viewport.setBitmap(bitmap);
         repositionActiveVirtualCursor();
         if (el.stageEmpty) el.stageEmpty.classList.add('hidden');

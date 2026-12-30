@@ -7,6 +7,7 @@ import {
   extractCursorStepsFromToolArgs,
   GUI_ACTIVITY_TOOLS,
   MAX_CURSOR_STEPS,
+  parseDragPathPoints,
   parseElementTokenRow,
   parseFiniteCoord,
   parsePackedDragCoords,
@@ -23,6 +24,7 @@ export {
 };
 
 export const INPUT_TEXT_PLACEHOLDER = '<INPUT_TEXT>';
+export const EVAL_SCRIPT_PLACEHOLDER = '<EVAL_SCRIPT>';
 
 const STRUCTURAL_NUMERIC_KEYS = Object.freeze([
   'pid',
@@ -44,6 +46,7 @@ const STRUCTURAL_STRING_KEYS = Object.freeze([
   'app',
   'window',
   'button',
+  'hold',
   'role',
   'name',
   'key',
@@ -84,6 +87,16 @@ function sanitizeStructuralArgs(args) {
   for (const key of STRUCTURAL_ARRAY_KEYS) {
     const raw = args[key];
     if (Array.isArray(raw)) {
+      if (key === 'path' && raw.length >= 2 && (Array.isArray(raw[0]) || (raw[0] && typeof raw[0] === 'object'))) {
+        const pts = parseDragPathPoints(raw);
+        if (pts.length >= 2) {
+          out.path = pts.slice(0, 64).map((p) => [
+            Math.round(p.x * 100) / 100,
+            Math.round(p.y * 100) / 100,
+          ]);
+        }
+        continue;
+      }
       const cleaned = raw
         .filter((item) => typeof item === 'string' && item.trim())
         .slice(0, 12)
@@ -150,11 +163,21 @@ function sanitizePackedComputerAction(act) {
   if (act.middle_click !== undefined && act.middle_click !== null && typeof act.middle_click === 'object') {
     return { middle_click: sanitizePackedTargetSpec(act.middle_click) };
   }
+  if (act.hover !== undefined && act.hover !== null && typeof act.hover === 'object') {
+    return { hover: sanitizePackedTargetSpec(act.hover) };
+  }
   if (act.move !== undefined && act.move !== null && typeof act.move === 'object') {
     return { move: sanitizePackedTargetSpec(act.move) };
   }
   if (act.move_cursor !== undefined && act.move_cursor !== null && typeof act.move_cursor === 'object') {
     return { move: sanitizePackedTargetSpec(act.move_cursor) };
+  }
+  if (Array.isArray(act.menu)) {
+    const cleanMenu = act.menu
+      .filter((item) => typeof item === 'string' && item.trim())
+      .slice(0, 16)
+      .map((item) => item.trim().slice(0, 64));
+    if (cleanMenu.length > 0) return { menu: cleanMenu };
   }
   if (act.drag !== undefined && act.drag !== null) {
     const d = parsePackedDragCoords(act.drag);
@@ -219,6 +242,9 @@ function sanitizePackedComputerAction(act) {
     ) {
       return { [flatKind]: sanitizePackedTargetSpec(act) };
     }
+    if (flatKind === 'hover') {
+      return { hover: sanitizePackedTargetSpec(act) };
+    }
     if (flatKind === 'move' || flatKind === 'move_cursor') {
       return { move: sanitizePackedTargetSpec(act) };
     }
@@ -246,6 +272,108 @@ function sanitizePackedComputerAction(act) {
     }
   }
   return null;
+}
+
+function normalizeBrowserProfile(rawProfile) {
+  const clean = typeof rawProfile === 'string' ? rawProfile.trim().toLowerCase() : '';
+  return clean === 'isolated' || clean.startsWith('isolated:') ? 'isolated' : 'existing';
+}
+
+function sanitizeUrlForActivity(rawUrl) {
+  if (typeof rawUrl !== 'string') return '';
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      const path = parsed.pathname && parsed.pathname !== '/' ? parsed.pathname : '';
+      return `${parsed.protocol}//${parsed.host}${path}`.slice(0, 160);
+    }
+    return `${parsed.protocol}//`.slice(0, 64);
+  } catch {
+    const noQuery = trimmed.split(/[?#]/)[0];
+    return noQuery.slice(0, 128);
+  }
+}
+
+function sanitizePackedBrowserStep(step) {
+  if (!step || typeof step !== 'object' || Array.isArray(step)) return null;
+  if (typeof step.navigate === 'string' && step.navigate.trim()) {
+    return { navigate: sanitizeUrlForActivity(step.navigate) };
+  }
+  if (step.click && typeof step.click === 'object' && !Array.isArray(step.click)) {
+    if (typeof step.click.selector === 'string' && step.click.selector.trim()) {
+      return { click: { selector: step.click.selector.trim().slice(0, 96) } };
+    }
+    const x = parseFiniteCoord(step.click.x);
+    const y = parseFiniteCoord(step.click.y);
+    if (x !== null && y !== null) {
+      return { click: { x: Math.round(x * 100) / 100, y: Math.round(y * 100) / 100 } };
+    }
+    return { click: {} };
+  }
+  if (step.type && typeof step.type === 'object' && !Array.isArray(step.type)) {
+    // Privacy invariant: NEVER store typed text in activity logs.
+    const out = { text: INPUT_TEXT_PLACEHOLDER };
+    if (typeof step.type.selector === 'string' && step.type.selector.trim()) {
+      out.selector = step.type.selector.trim().slice(0, 96);
+    }
+    if (typeof step.type.replace === 'boolean') {
+      out.replace = step.type.replace;
+    }
+    return { type: out };
+  }
+  if (step.scroll && typeof step.scroll === 'object' && !Array.isArray(step.scroll)) {
+    const out = {};
+    if (typeof step.scroll.direction === 'string' && step.scroll.direction.trim()) {
+      out.direction = step.scroll.direction.trim().slice(0, 16);
+    }
+    const amt = Number(step.scroll.amount);
+    if (Number.isFinite(amt) && amt > 0) out.amount = Math.round(amt * 100) / 100;
+    const x = parseFiniteCoord(step.scroll.x);
+    const y = parseFiniteCoord(step.scroll.y);
+    if (x !== null) out.x = Math.round(x * 100) / 100;
+    if (y !== null) out.y = Math.round(y * 100) / 100;
+    return { scroll: out };
+  }
+  if (typeof step.tab === 'string' && step.tab.trim()) {
+    return { tab: step.tab.trim().slice(0, 64) };
+  }
+  if (typeof step.eval === 'string' && step.eval.trim()) {
+    // Privacy invariant: redact raw JS eval body.
+    return { eval: EVAL_SCRIPT_PLACEHOLDER };
+  }
+  if (typeof step.cdp === 'string' && step.cdp.trim()) {
+    // Privacy invariant: retain CDP method name only, never raw params.
+    return { cdp: step.cdp.trim().slice(0, 96) };
+  }
+  return null;
+}
+
+function summarizePackedBrowserCall(args = {}) {
+  const browserProfile = normalizeBrowserProfile(args?.profile);
+  const steps = Array.isArray(args?.steps) ? args.steps : [];
+  const stepCount = steps.length;
+  const verbs = [];
+  for (const step of steps) {
+    if (verbs.length >= 4) break;
+    if (!step || typeof step !== 'object' || Array.isArray(step)) continue;
+    if (typeof step.navigate === 'string') verbs.push('navigate');
+    else if (step.click !== undefined) verbs.push('click');
+    else if (step.type !== undefined) verbs.push('type');
+    else if (step.scroll !== undefined) verbs.push('scroll');
+    else if (typeof step.eval === 'string') verbs.push('eval');
+    else if (typeof step.cdp === 'string') verbs.push(`cdp:${step.cdp.trim().slice(0, 32)}`);
+    else if (typeof step.tab === 'string') verbs.push('tab');
+  }
+  const parts = [];
+  if (browserProfile === 'isolated') parts.push('isolated');
+  if (stepCount > 0) {
+    const label = `${stepCount} ${stepCount === 1 ? 'step' : 'steps'}`;
+    parts.push(verbs.length > 0 ? `${label} (${verbs.join(', ')})` : label);
+  }
+  const browserSummary = parts.length > 0 ? parts.join(' · ') : 'observe';
+  return { browserProfile, stepCount, browserSummary };
 }
 
 export function sanitizeStepSpec(toolName, args = {}, optionsOrDepth = {}) {
@@ -301,22 +429,60 @@ export function sanitizeStepSpec(toolName, args = {}, optionsOrDepth = {}) {
     if (typeof args?.launch === 'string' && args.launch.trim()) {
       packedArgs.launch = args.launch.trim().slice(0, 96);
     }
+    if (args?.focus === true) packedArgs.focus = true;
     return { tool: 'apps', args: packedArgs };
   }
 
+  if (cleanTool === 'browser_cdp') {
+    const cdpArgs = { ...cleanArgs };
+    const method =
+      typeof args?.method === 'string' && args.method.trim()
+        ? args.method.trim().slice(0, 96)
+        : typeof args?.cdp === 'string' && args.cdp.trim()
+          ? args.cdp.trim().slice(0, 96)
+          : '';
+    if (method) cdpArgs.method = method;
+    if (typeof args?.tab_id === 'string' && args.tab_id.trim()) {
+      cdpArgs.tab_id = args.tab_id.trim().slice(0, 64);
+    }
+    if (typeof args?.target_id === 'string' && args.target_id.trim()) {
+      cdpArgs.target_id = args.target_id.trim().slice(0, 64);
+    }
+    return { tool: 'browser_cdp', args: cdpArgs };
+  }
+
   if (cleanTool === 'browser' && depth === 0) {
+    // Legacy wrapped shape `{ action, arguments }` kept safe if invoked.
     const innerAction = typeof args?.action === 'string' ? args.action.trim().slice(0, 64) : '';
-    const innerArgs =
-      args?.arguments && typeof args.arguments === 'object' && !Array.isArray(args.arguments)
-        ? args.arguments
-        : {};
-    const innerSpec = innerAction
-      ? sanitizeStepSpec(innerAction, innerArgs, { depth: depth + 1, resolveElement })
-      : null;
-    return {
-      tool: 'browser',
-      args: innerAction ? { action: innerAction, ...(innerSpec?.args ? { arguments: innerSpec.args } : {}) } : {},
-    };
+    if (innerAction) {
+      const innerArgs =
+        args?.arguments && typeof args.arguments === 'object' && !Array.isArray(args.arguments)
+          ? args.arguments
+          : {};
+      const innerSpec = sanitizeStepSpec(innerAction, innerArgs, { depth: depth + 1, resolveElement });
+      return {
+        tool: 'browser',
+        args: { action: innerAction, ...(innerSpec?.args ? { arguments: innerSpec.args } : {}) },
+      };
+    }
+    // cua-driver >= 0.88.0 declarative packed `browser({ app, pid, window_id, profile, tab, steps })`.
+    const browserArgs = { ...cleanArgs };
+    if (typeof args?.profile === 'string' && args.profile.trim()) {
+      browserArgs.profile = args.profile.trim().slice(0, 73);
+    }
+    if (typeof args?.tab === 'string' && args.tab.trim()) {
+      browserArgs.tab = args.tab.trim().slice(0, 64);
+    }
+    if (Array.isArray(args?.steps)) {
+      const cleanSteps = [];
+      for (const step of args.steps) {
+        if (cleanSteps.length >= MAX_CURSOR_STEPS) break;
+        const sanitized = sanitizePackedBrowserStep(step);
+        if (sanitized) cleanSteps.push(sanitized);
+      }
+      if (cleanSteps.length > 0) browserArgs.steps = cleanSteps;
+    }
+    return { tool: 'browser', args: browserArgs };
   }
 
   if (cleanTool === 'recording' && depth === 0) {
@@ -362,6 +528,24 @@ export function isForegroundToolCall(toolName, args = {}, depth = 0) {
   if (toolName === 'bring_to_front') return true;
   if (args && typeof args === 'object') {
     if (args.delivery_mode === 'foreground' || args.foreground === true) return true;
+    if (toolName === 'apps' && args.focus === true) return true;
+    if (toolName === 'click') {
+      const hasModifier =
+        (Array.isArray(args.modifier) && args.modifier.some((m) => typeof m === 'string' && m.trim())) ||
+        (typeof args.modifier === 'string' && args.modifier.trim().length > 0) ||
+        (Array.isArray(args.modifiers) && args.modifiers.some((m) => typeof m === 'string' && m.trim())) ||
+        (typeof args.modifiers === 'string' && args.modifiers.trim().length > 0);
+      if (hasModifier) return true;
+    }
+    if (toolName === 'computer' && Array.isArray(args.actions)) {
+      for (const act of args.actions) {
+        if (act && typeof act === 'object' && !Array.isArray(act)) {
+          if (act.hover !== undefined || String(act.action || '').trim().toLowerCase() === 'hover') {
+            return true;
+          }
+        }
+      }
+    }
     if (toolName === 'browser' && args.arguments && typeof args.arguments === 'object') {
       if (args.arguments.delivery_mode === 'foreground' || args.arguments.foreground === true) {
         return true;
@@ -592,6 +776,12 @@ export function extractActivityFromToolCall(
     foreground,
     stepSpec,
   };
+  if (toolName === 'browser') {
+    const { browserProfile, stepCount, browserSummary } = summarizePackedBrowserCall(args);
+    activity.browserProfile = browserProfile;
+    activity.stepCount = stepCount;
+    activity.browserSummary = browserSummary;
+  }
   if (cursorHint) {
     activity.cursor = cursorHint;
   }

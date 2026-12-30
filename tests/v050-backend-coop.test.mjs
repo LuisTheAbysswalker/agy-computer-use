@@ -142,7 +142,6 @@ function createMockServerDeps({
     [
       ...DESKTOP_CORE_TOOLS.filter((n) => n !== 'annotate_screen' && n !== 'wait_for_user_step'),
       ...DESKTOP_BROWSER_TOOLS.filter((n) => !DESKTOP_CORE_TOOLS.includes(n)),
-      ...Array.from({ length: 17 }, (_, i) => `extra_upstream_tool_${i + 1}`),
     ].map((name) => ({
       name,
       description: `Upstream tool ${name}`,
@@ -206,9 +205,9 @@ function createMockServerDeps({
   };
 }
 
-test('1. v0.5.0+ profiles (36/48/18/65), Watchdog settings bounds, version lockstep & strict Viewer isolation', async () => {
-  assert.equal(DESKTOP_CORE_TOOLS.length, 36);
-  assert.equal(DESKTOP_BROWSER_TOOLS.length, 48);
+test('1. v0.8.0+ profiles (37/40/18), Watchdog settings bounds, version lockstep & strict Viewer isolation', async () => {
+  assert.equal(DESKTOP_CORE_TOOLS.length, 37);
+  assert.equal(DESKTOP_BROWSER_TOOLS.length, 40);
   assert.equal(MINIMAL_TOOLS.length, 18);
   assert.ok(DESKTOP_CORE_TOOLS.includes('wait_for_user_step'));
   assert.ok(DESKTOP_BROWSER_TOOLS.includes('wait_for_user_step'));
@@ -256,19 +255,19 @@ test('1. v0.5.0+ profiles (36/48/18/65), Watchdog settings bounds, version locks
     assert.equal(high.watchdogEnabled, true);
     assert.equal(high.watchdogStallSec, 120);
 
-    // Admin /api/settings + /api/diagnostics -> 65 tools total, 35 desktop enabled
+    // Admin /api/settings + /api/diagnostics -> 40 tools total (38 upstream + 2 synthetic), 37 desktop enabled
     const adminSet = await fetch(`${srv.origin}/api/settings`, {
       headers: { 'X-Sidecar-Token': 'adm-v050' },
     }).then((r) => r.json());
-    assert.equal(adminSet.toolsCatalog.length, 65);
+    assert.equal(adminSet.toolsCatalog.length, 40);
     assert.ok(adminSet.toolsCatalog.some((t) => t.name === 'annotate_screen'));
     assert.ok(adminSet.toolsCatalog.some((t) => t.name === 'wait_for_user_step'));
 
     const diag = await fetch(`${srv.origin}/api/diagnostics`, {
       headers: { 'X-Sidecar-Token': 'adm-v050' },
     }).then((r) => r.json());
-    assert.equal(diag.policySummary.totalCount, 65);
-    assert.equal(diag.policySummary.enabledCount, 36);
+    assert.equal(diag.policySummary.totalCount, 40);
+    assert.equal(diag.policySummary.enabledCount, 37);
 
     // Viewer isolation: /api/settings strips watchdog fields, /api/state omits coop
     const viewerSet = await fetch(`${srv.origin}/api/settings`, {
@@ -1096,7 +1095,7 @@ test('5. M3 Takeover drag (grounding + screenshot_context_missing retry + modifi
     assert.equal(lastDrag.delivery_mode, 'background');
     assert.equal(lastDrag.session, SESSION_LABEL);
 
-    // 5b. Takeover hotkey canonicalization + optional nx/ny grounding
+    // 5b. Takeover hotkey canonicalization (consolidated into 0.88+ press_key) + optional nx/ny grounding
     const hotkeyRes = await fetch(`${srv.origin}/api/takeover/input`, {
       method: 'POST',
       headers: { 'X-Sidecar-Token': 'adm-m3', 'Content-Type': 'application/json' },
@@ -1110,8 +1109,10 @@ test('5. M3 Takeover drag (grounding + screenshot_context_missing retry + modifi
       }),
     }).then((r) => r.json());
     assert.equal(hotkeyRes.ok, true);
-    const hotkeyCall = deps.bridgeCalls.find((c) => c.name === 'hotkey');
-    assert.deepEqual(hotkeyCall.args.keys, ['cmd', 'option', 'k']);
+    const hotkeyCall = deps.bridgeCalls.find((c) => c.name === 'press_key');
+    assert.ok(hotkeyCall, 'Takeover hotkey must dispatch via canonical 0.88+ press_key');
+    assert.equal(hotkeyCall.args.key, 'k');
+    assert.deepEqual(hotkeyCall.args.modifiers, ['cmd', 'alt']);
     assert.equal(hotkeyCall.args.x, 683);
     assert.equal(hotkeyCall.args.y, 397);
     assert.equal(hotkeyCall.args.delivery_mode, 'background');

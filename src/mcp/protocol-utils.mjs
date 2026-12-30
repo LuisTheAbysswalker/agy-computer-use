@@ -12,14 +12,14 @@ export const PREVIEW_HINT =
   `\nLive Preview & Fast Execution: an always-on-top floating PiP window opens automatically when auto-PiP is enabled (or falls back to [${SIDECAR_URI}](${SIDECAR_URI})). Always pass \`conversation_id\` (from <user_information>) and a short unique \`session\` label on Computer Use calls for strict multi-chat PiP isolation. For "show me / guide me" requests where the user wants visual pointers instead of clicks, call \`annotate_screen\` directly and pair with \`wait_for_user_step\` for interactive step-by-step coaching. For fastest execution: pass \`include_screenshot: false\` on \`get_window_state\`, batch multi-step clicks in one \`run_steps\` call with \`delay_ms: 0\` and \`post_action_wait: "none"\` on intermediate steps (keeping default wait only on the final step or \`observe: { include_screenshot: false }\`), and disambiguate button targets with \`role: "AXButton"\` when clicking by \`name\`.`;
 
 export const PACKED_PREVIEW_HINT =
-  `\nLive Preview & Packed Surface: an always-on-top floating PiP window opens automatically when auto-PiP is enabled (or falls back to [${SIDECAR_URI}](${SIDECAR_URI})). Always pass \`conversation_id\` (from <user_information>) on \`apps\` and \`computer\` calls for strict multi-chat PiP isolation (stripped before forwarding to cua-driver; do not pass top-level \`session\`). Select an app with \`apps({ select: PID })\` or \`apps({ launch: "App" })\`, observe with \`computer({})\`, submit up to 12 batched actions with \`computer({ view, actions: [...] })\`, and end with \`computer({ stop: true })\`. For "show me / guide me" requests where the user wants visual pointers instead of clicks, call \`annotate_screen\` directly and pair with \`wait_for_user_step\` for interactive step-by-step coaching.`;
+  `\nLive Preview & Packed Surface: an always-on-top floating PiP window opens automatically when auto-PiP is enabled (or falls back to [${SIDECAR_URI}](${SIDECAR_URI})). Always pass \`conversation_id\` (from <user_information>) on \`apps\`, \`computer\`, and \`browser\` calls for strict multi-chat PiP isolation (stripped before forwarding to cua-driver; do not pass top-level \`session\`). Select an app with \`apps({ select: PID })\` or \`apps({ launch: "App" })\`, observe with \`computer({})\`, submit up to 12 batched actions with \`computer({ view, actions: [...] })\`, drive browsers with \`browser({ app, pid, window_id, profile, steps })\`, and end with \`computer({ stop: true })\`. For "show me / guide me" requests where the user wants visual pointers instead of clicks, call \`annotate_screen\` directly and pair with \`wait_for_user_step\` for interactive step-by-step coaching.`;
 
 export const MISSING_BINARY_INSTRUCTIONS =
   process.platform === 'win32'
     ? 'Open-source cua-driver (https://github.com/trycua/cua) runtime is not installed yet. Install it in PowerShell via: irm https://cua.ai/driver/install.ps1 | iex'
     : 'Open-source cua-driver (https://github.com/trycua/cua) runtime is not installed yet. Install it via: /bin/bash -c "$(curl -fsSL https://cua.ai/driver/install.sh)" -- --no-connect, then on macOS grant Accessibility & Screen Recording permissions via ~/.local/bin/cua-driver permissions grant.';
 
-export const PACKED_STRICT_TOOLS = new Set(['apps', 'computer', 'browser', 'recording']);
+export const PACKED_STRICT_TOOLS = new Set(['apps', 'computer', 'browser']);
 
 // Non-tool control/read-only MCP methods that MUST bypass per-shard tool queueing so a blocked
 // `wait_for_user_step` or paused/guardrail preflight never causes Head-of-Line blocking for host RPCs.
@@ -71,6 +71,8 @@ export function augmentToolSchemasWithConversationId(tools) {
 }
 
 export function getNestedPackedArgs(toolName, args) {
+  // In cua-driver >= 0.88.0, `apps`, `computer`, and `browser` all use top-level parameters
+  // (no nested `arguments` wrapper). Return nested `arguments` only if an older caller passed one.
   if (!PACKED_STRICT_TOOLS.has(toolName)) return null;
   const nested = args?.arguments;
   return nested && typeof nested === 'object' && !Array.isArray(nested) ? nested : null;
@@ -211,15 +213,22 @@ export function extractResultTarget(result, toolName = '', { onDiscoveredApp = n
     }
   }
 
-  // Parse packed `apps` & `computer` text/meta outputs from cua-driver 0.77.1+
+  // Parse packed `apps`, `computer`, and `browser` text/meta outputs from cua-driver >= 0.88.0.
   let packedPid = null;
   let packedWid = null;
   let packedApp = '';
-  if (toolName === 'apps' || toolName === 'computer' || toolName === 'browser' || toolName === 'recording') {
+  if (toolName === 'apps' || toolName === 'computer' || toolName === 'browser') {
     const liveMeta = result?._meta?.['ai.cua/live'];
-    const metaWid = Number(liveMeta?.window);
+    const metaWid = Number(liveMeta?.window ?? liveMeta?.window_id);
     if (Number.isInteger(metaWid) && metaWid > 0) {
       packedWid = metaWid;
+    }
+    const metaPid = Number(liveMeta?.pid);
+    if (Number.isInteger(metaPid) && metaPid > 0) {
+      packedPid = metaPid;
+    }
+    if (typeof liveMeta?.app === 'string' && liveMeta.app.trim()) {
+      packedApp = liveMeta.app.trim();
     }
     if (toolName === 'apps' && combinedText) {
       // Parse frontmost app list JSON array embedded in `apps({})` response text.
@@ -243,13 +252,20 @@ export function extractResultTarget(result, toolName = '', { onDiscoveredApp = n
     }
     if (combinedText) {
       const selectedMatch = combinedText.match(
-        /(?:Selected|Launched(?:\s+and\s+selected)?)\s+(.+?)\s*\(pid\s+(\d+)\)/i,
+        /(?:Selected|Launched(?:\s+and\s+selected)?|Attached(?:\s+to)?|Prepared)\s+(.+?)\s*\(pid\s+(\d+)\)/i,
       );
       if (selectedMatch) {
         const p = Number(selectedMatch[2]);
         if (Number.isInteger(p) && p > 0) packedPid = p;
         const a = String(selectedMatch[1] || '').trim();
         if (a) packedApp = a;
+      }
+      if (!packedPid && toolName === 'browser') {
+        const browserPidMatch = combinedText.match(/\(pid\s+(\d+)\)/i);
+        if (browserPidMatch) {
+          const p = Number(browserPidMatch[1]);
+          if (Number.isInteger(p) && p > 0) packedPid = p;
+        }
       }
       const widEqMatch = combinedText.match(/\bwindow_id\s*=\s*(\d+)/i);
       if (!packedWid && widEqMatch) {

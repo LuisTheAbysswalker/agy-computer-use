@@ -497,6 +497,7 @@
       'pip.act.run_steps': '正在批量操作',
       'pip.act.run_script': '正在执行脚本',
       'pip.act.click': '正在点击',
+      'pip.act.hover': '正在悬停光标',
       'pip.act.double_click': '正在双击',
       'pip.act.right_click': '正在右键',
       'pip.act.drag': '正在拖拽',
@@ -509,9 +510,12 @@
       'pip.act.invoke_menu': '正在调用菜单',
       'pip.act.set_window_frame': '正在调整窗口',
       'pip.act.agent_display': '正在操作虚拟屏',
+      'pip.act.set_agent_cursor': '正在设置代理光标',
+      'pip.act.get_agent_cursor_state': '正在读取代理光标',
       'pip.act.verify_state': '正在校验状态',
       'pip.act.annotate_screen': '正在标注指引',
       'pip.act.wait_for_user_step': '等待你的下一步',
+      'pip.act.run_macro': '正在执行宏',
       'pip.act.apps': '正在切换应用',
       'pip.act.computer': '正在操控窗口',
       'pip.act.browser': '正在操控浏览器',
@@ -520,6 +524,7 @@
       'pip.act.page': '正在管理标签页',
       'pip.act.get_browser_state': '正在读取网页状态',
       'pip.act.browser_prepare': '正在准备浏览器',
+      'pip.act.browser_cdp': '正在执行浏览器 CDP',
       'pip.act.browser_navigate': '正在打开网页',
       'pip.act.browser_motion_policy': '正在配置动态策略',
       'pip.act.browser_click': '正在点击网页元素',
@@ -899,6 +904,63 @@
       'aux.mission.attention': '待处理',
       'aux.mission.running': '执行中',
       'aux.mission.idle': '待命',
+
+      // v0.8.0 cua-driver >= 0.88.0 MCP Flags, Live Grants, Runtime Tuning, Timing Waterfall & HD Crop
+      'settings.mcp.fg_policy_label': 'MCP 前台权限策略',
+      'settings.mcp.fg_policy_desc': '控制 Agent 可否切窗或接管前台键鼠（修改后自动热重启 MCP 上游）。',
+      'settings.mcp.fg_background': '仅后台（默认）',
+      'settings.mcp.fg_allow': '允许切前台 (--allow-foreground)',
+      'settings.mcp.fg_full': '全前台 (--foreground)',
+      'settings.mcp.text_only_label': '纯文本无图模式 (--text-only)',
+      'settings.mcp.text_only_desc': '禁止 MCP 向模型回传截图，仅返回 AX 树与文本结果以极致省 Token。',
+      'settings.mcp.capture_timeout_label': '抓帧超时上限 (capture_timeout_ms)',
+      'settings.mcp.capture_timeout_desc': 'macOS 窗口截屏硬截止时间（500–30000 ms），防止冷启动卡死。',
+      'settings.driver.min_ver_warn': '当前驱动 {cur} 低于最低要求 {min}，请点击上方升级至 cua-driver >= {min}。',
+      'settings.driver.cap_modern': '0.88+ 协议就绪',
+      'settings.driver.grants_title': 'Browser 限时登录态授权 (existing-profile)',
+      'settings.driver.grants_none': '未激活（隔离沙箱浏览器默认可用）',
+      'settings.driver.grants_active': '已激活 {n} 项',
+      'settings.driver.grants_desc': '登录态授权需在本机终端经 Touch ID 确认；撤销可在此一键秒断连接。',
+      'settings.driver.grants_copy_cmd': '复制授权命令',
+      'settings.driver.grants_copied': '已复制 Touch ID 授权命令',
+      'settings.driver.grants_revoke': '一键吊销授权',
+      'settings.driver.grants_revoked': '已立即吊销登录态浏览器授权并断开连接',
+      'settings.driver.grants_revoke_fail': '吊销失败：{err}',
+      'settings.driver.doctor_fix': '修复重复注册 (--fix)',
+      'settings.driver.doctor_fix_ok': 'LaunchServices 重复注册清理完成',
+      'settings.driver.doctor_fix_fail': '修复失败：{err}',
+      'settings.driver.probes_summary': 'Doctor 探针：{ok}/{total} 正常',
+      'settings.tuning.title': '驱动运行调优与光标徽章 (0.88+)',
+      'settings.tuning.subtitle': '持久化到 cua-driver config 的截屏格式、AX 遍历预算与实时光标徽章',
+      'settings.tuning.cursor_enabled': '启用 Agent 虚拟光标叠加',
+      'settings.tuning.cursor_badges': '光标徽章样式',
+      'settings.tuning.badge_minimal': '精简',
+      'settings.tuning.badge_verbose': '详细（含会话名）',
+      'settings.tuning.badge_off': '关闭',
+      'settings.tuning.image_format': '默认截屏格式',
+      'settings.tuning.image_quality': 'JPEG 质量 (1–95)',
+      'settings.tuning.max_dim': '最大图像边长 (px)',
+      'settings.tuning.max_elements': 'AX 树最大节点数',
+      'settings.tuning.max_depth': 'AX 树最大深度',
+      'settings.tuning.ax_timeout': 'AX 遍历超时 (ms)',
+      'settings.tuning.saved': '驱动配置已保存',
+      'settings.tuning.reset_ok': '驱动配置已恢复默认',
+      'settings.perm.scope_all': '全部应用',
+      'settings.perm.scope_per_app': '仅限指定应用 (per-app)',
+      'settings.perm.scope_per_app_hint': 'macOS 27.3+ 当前仅对部分应用开放辅助功能，未勾选应用将返回 kAXErrorAPIDisabled；请在「系统与应用保护覆盖 → 选择应用」中添加。',
+      'perf.card.capture_ready': 'SCK 已预热 ({ms} ms)',
+      'perf.card.capture_warming': 'SCK 预热中',
+      'perf.card.waterfall_ax': 'AX',
+      'perf.card.waterfall_capture': '抓帧',
+      'perf.card.waterfall_encode': '编码',
+      'perf.card.waterfall_backend': '后端：{backend}',
+      'perf.card.waterfall_timeout': '最近一次抓帧触发超时',
+      'aux.lb_hd_crop': '高清局部',
+      'aux.lb_hd_crop_tip': '按当前放大视口拉取原生无缩略局部高清图 (cua-driver region)',
+      'aux.lb_hd_crop_active': '已切至原生高清裁切（点击恢复全图）',
+      'aux.lb_hd_crop_fail': '高清局部抓帧失败：{err}',
+      'aux.act_browser_isolated': '隔离配置',
+      'aux.act_browser_steps': '{n} 步',
     },
 
     en: {
@@ -1396,6 +1458,7 @@
       'pip.act.run_steps': 'Running steps',
       'pip.act.run_script': 'Running script',
       'pip.act.click': 'Clicking',
+      'pip.act.hover': 'Hovering pointer',
       'pip.act.double_click': 'Double-clicking',
       'pip.act.right_click': 'Right-clicking',
       'pip.act.drag': 'Dragging',
@@ -1408,9 +1471,12 @@
       'pip.act.invoke_menu': 'Opening menu',
       'pip.act.set_window_frame': 'Moving window',
       'pip.act.agent_display': 'Managing virtual display',
+      'pip.act.set_agent_cursor': 'Updating agent cursor',
+      'pip.act.get_agent_cursor_state': 'Reading agent cursor',
       'pip.act.verify_state': 'Verifying state',
       'pip.act.annotate_screen': 'Annotating screen',
       'pip.act.wait_for_user_step': 'Waiting for your step',
+      'pip.act.run_macro': 'Running macro',
       'pip.act.apps': 'Managing apps',
       'pip.act.computer': 'Operating window',
       'pip.act.browser': 'Operating browser',
@@ -1419,6 +1485,7 @@
       'pip.act.page': 'Managing browser tab',
       'pip.act.get_browser_state': 'Reading page state',
       'pip.act.browser_prepare': 'Preparing browser',
+      'pip.act.browser_cdp': 'Running browser CDP',
       'pip.act.browser_navigate': 'Navigating page',
       'pip.act.browser_motion_policy': 'Setting motion policy',
       'pip.act.browser_click': 'Clicking page element',
@@ -1798,6 +1865,63 @@
       'aux.mission.attention': 'Needs Attention',
       'aux.mission.running': 'Running',
       'aux.mission.idle': 'Idle',
+
+      // v0.8.0 cua-driver >= 0.88.0 MCP Flags, Live Grants, Runtime Tuning, Timing Waterfall & HD Crop
+      'settings.mcp.fg_policy_label': 'MCP foreground policy',
+      'settings.mcp.fg_policy_desc': 'Control whether MCP calls can focus windows or use foreground input (hot-restarts upstream MCP).',
+      'settings.mcp.fg_background': 'Background only',
+      'settings.mcp.fg_allow': 'Allow focus (--allow-foreground)',
+      'settings.mcp.fg_full': 'Full foreground (--foreground)',
+      'settings.mcp.text_only_label': 'Text-only mode (--text-only)',
+      'settings.mcp.text_only_desc': 'Suppresses image blocks in MCP responses so only AX trees and text reach the model.',
+      'settings.mcp.capture_timeout_label': 'Capture timeout (capture_timeout_ms)',
+      'settings.mcp.capture_timeout_desc': 'Hard per-capture deadline (500–30000 ms) preventing stalled cold captures.',
+      'settings.driver.min_ver_warn': 'Driver {cur} is below required {min}; upgrade to cua-driver >= {min}.',
+      'settings.driver.cap_modern': '0.88+ Ready',
+      'settings.driver.grants_title': 'Browser Live Grants (existing-profile)',
+      'settings.driver.grants_none': 'None active (isolated browsers always work)',
+      'settings.driver.grants_active': '{n} active',
+      'settings.driver.grants_desc': 'Existing-profile grants require local Touch ID confirmation in terminal; revocation is instant here.',
+      'settings.driver.grants_copy_cmd': 'Copy grant CLI',
+      'settings.driver.grants_copied': 'Copied Touch ID grant command',
+      'settings.driver.grants_revoke': 'Revoke grants',
+      'settings.driver.grants_revoked': 'Browser grants revoked and connections closed',
+      'settings.driver.grants_revoke_fail': 'Revoke failed: {err}',
+      'settings.driver.doctor_fix': 'Fix LaunchServices (--fix)',
+      'settings.driver.doctor_fix_ok': 'LaunchServices cleanup complete',
+      'settings.driver.doctor_fix_fail': 'Fix failed: {err}',
+      'settings.driver.probes_summary': 'Doctor probes: {ok}/{total} OK',
+      'settings.tuning.title': 'Driver Runtime Tuning & Cursor Badges (0.88+)',
+      'settings.tuning.subtitle': 'Persisted cua-driver config for screenshot encoding, AX tree budgets & cursor badges',
+      'settings.tuning.cursor_enabled': 'Enable Agent cursor overlay',
+      'settings.tuning.cursor_badges': 'Cursor badge style',
+      'settings.tuning.badge_minimal': 'Minimal',
+      'settings.tuning.badge_verbose': 'Verbose',
+      'settings.tuning.badge_off': 'Off',
+      'settings.tuning.image_format': 'Default image format',
+      'settings.tuning.image_quality': 'JPEG quality (1–95)',
+      'settings.tuning.max_dim': 'Max image dimension (px)',
+      'settings.tuning.max_elements': 'AX max elements',
+      'settings.tuning.max_depth': 'AX max depth',
+      'settings.tuning.ax_timeout': 'AX walk timeout (ms)',
+      'settings.tuning.saved': 'Driver config saved',
+      'settings.tuning.reset_ok': 'Driver config reset to defaults',
+      'settings.perm.scope_all': 'All apps',
+      'settings.perm.scope_per_app': 'Selected apps only (per-app)',
+      'settings.perm.scope_per_app_hint': 'macOS 27.3+ Accessibility is scoped to selected apps only; unselected apps return kAXErrorAPIDisabled. Add apps under System & App Protection Override -> Choose Apps.',
+      'perf.card.capture_ready': 'SCK ready ({ms} ms)',
+      'perf.card.capture_warming': 'SCK warming',
+      'perf.card.waterfall_ax': 'AX',
+      'perf.card.waterfall_capture': 'Capture',
+      'perf.card.waterfall_encode': 'Encode',
+      'perf.card.waterfall_backend': 'Backend: {backend}',
+      'perf.card.waterfall_timeout': 'Last capture timed out',
+      'aux.lb_hd_crop': 'HD Crop',
+      'aux.lb_hd_crop_tip': 'Fetch unscaled native pixel crop for the zoomed viewport (cua-driver region)',
+      'aux.lb_hd_crop_active': 'Showing native HD crop (click to restore full frame)',
+      'aux.lb_hd_crop_fail': 'HD crop failed: {err}',
+      'aux.act_browser_isolated': 'Isolated',
+      'aux.act_browser_steps': '{n} steps',
     },
   };
 
@@ -1920,12 +2044,33 @@
     return String(upstreamDesc || '').trim() || zhParams[paramName] || '';
   }
 
-  function formatActionLabel(tool, app, ended) {
+  function formatActionLabel(tool, app, ended, meta) {
     if (ended) return t('pip.ui.done');
     if (!tool) return '';
     const key = `pip.act.${tool}`;
     const table = DICT[activeLang] || DICT['zh-CN'];
-    const verb = table[key] ? t(key) : t('pip.act.fallback', { tool });
+    let verb = table[key] ? t(key) : t('pip.act.fallback', { tool });
+    if (tool === 'browser' && meta && typeof meta === 'object') {
+      const rawProfile = String(
+        meta.browserProfile || meta.profile || meta.stepSpec?.args?.profile || '',
+      )
+        .trim()
+        .toLowerCase();
+      const isIsolated = rawProfile === 'isolated' || rawProfile.startsWith('isolated:');
+      const stepCount = Number.isInteger(meta.stepCount)
+        ? meta.stepCount
+        : Array.isArray(meta.steps)
+          ? meta.steps.length
+          : Array.isArray(meta.stepSpec?.args?.steps)
+            ? meta.stepSpec.args.steps.length
+            : 0;
+      const parts = [];
+      if (isIsolated) parts.push(t('aux.act_browser_isolated'));
+      if (stepCount > 0) parts.push(t('aux.act_browser_steps', { n: stepCount }));
+      if (parts.length > 0) {
+        verb = activeLang === 'zh-CN' ? `${verb}（${parts.join('·')}）` : `${verb} (${parts.join(' · ')})`;
+      }
+    }
     return app ? `${verb} · ${app}` : verb;
   }
 

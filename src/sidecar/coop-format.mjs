@@ -169,11 +169,19 @@ export function normalizeAnnotations(rawAnnotations, { windowBounds = null, scre
 export function formatActionBubbleLabel(toolName, args = {}) {
   const cleanTool = String(toolName || '').trim();
   if (cleanTool === 'hotkey') {
-    const keys = Array.isArray(args?.keys) ? args.keys.join('+') : '';
+    const keys = Array.isArray(args?.keys)
+      ? args.keys.map((k) => cleanText(String(k), 12)).filter(Boolean).join('+')
+      : '';
     return keys ? `Hotkey: ${keys}` : 'Hotkey';
   }
   if (cleanTool === 'press_key') {
-    const key = typeof args?.key === 'string' ? args.key.trim() : '';
+    const key = cleanText(args?.key || '', 24);
+    const mods = Array.isArray(args?.modifiers)
+      ? args.modifiers.map((m) => cleanText(String(m), 12)).filter(Boolean)
+      : [];
+    if (mods.length > 0 && key) {
+      return `Key: ${[...mods, key].join('+')}`;
+    }
     return key ? `Key: ${key}` : 'Press key';
   }
   if (cleanTool === 'type_text' || cleanTool === 'browser_type') {
@@ -181,15 +189,52 @@ export function formatActionBubbleLabel(toolName, args = {}) {
   }
   if (cleanTool === 'click' || cleanTool === 'browser_click') {
     const target = cleanText(args?.name || args?.role, 32);
+    const hold = typeof args?.hold === 'string' ? args.hold.trim().toLowerCase() : '';
+    const button = typeof args?.button === 'string' ? args.button.trim().toLowerCase() : '';
+    const count = Number(args?.count);
+    if (hold === 'down') return target ? `Hold down: ${target}` : 'Hold down';
+    if (hold === 'up') return target ? `Release hold: ${target}` : 'Release hold';
+    if (button === 'right') return target ? `Right click: ${target}` : 'Right click';
+    if (button === 'middle') return target ? `Middle click: ${target}` : 'Middle click';
+    if (count === 2) return target ? `Double click: ${target}` : 'Double click';
+    if (count === 3) return target ? `Triple click: ${target}` : 'Triple click';
     return target ? `Click: ${target}` : 'Click';
   }
   if (cleanTool === 'double_click') return 'Double click';
   if (cleanTool === 'right_click') return 'Right click';
+  if (cleanTool === 'hover' || cleanTool === 'move_cursor') {
+    const target = cleanText(args?.name || args?.role, 32);
+    return target ? `Hover: ${target}` : 'Hover';
+  }
   if (cleanTool === 'scroll') {
     const dir = cleanText(args?.direction, 12);
     return dir ? `Scroll ${dir}` : 'Scroll';
   }
-  if (cleanTool === 'drag') return 'Drag';
+  if (cleanTool === 'drag') {
+    if (Array.isArray(args?.path) && args.path.length >= 2) {
+      return `Drag (${args.path.length} pts)`;
+    }
+    return 'Drag';
+  }
+  if (cleanTool === 'set_agent_cursor') {
+    if (args?.enabled === false) return 'Hide cursor';
+    if (args?.enabled === true) return 'Show cursor';
+    if (args?.badge && typeof args.badge === 'object') {
+      if (args.badge.show_session_label === false) return 'Cursor badge off';
+      if (args.badge.show_session_label === true) return 'Cursor badge on';
+    }
+    return 'Agent cursor';
+  }
+  if (cleanTool === 'browser_cdp') {
+    const method = cleanText(args?.method || '', 40);
+    return method ? `CDP: ${method}` : 'Browser CDP';
+  }
+  if (cleanTool === 'get_browser_state') {
+    if (args?.include_screenshot === true) return 'Browser snapshot';
+    const query = cleanText(args?.query || '', 28);
+    if (query) return `Browser query: ${query}`;
+    return 'Browser state';
+  }
   if (cleanTool === 'apps') {
     if (typeof args?.launch === 'string' && args.launch.trim()) {
       return `Launch: ${cleanText(args.launch, 32)}`;
@@ -210,7 +255,13 @@ export function formatActionBubbleLabel(toolName, args = {}) {
       }
       if (act.double_click) return 'Double click';
       if (act.right_click) return 'Right click';
-      if (act.drag) return 'Drag';
+      if (act.hover) return 'Hover';
+      if (act.drag) {
+        if (Array.isArray(act.drag?.path) && act.drag.path.length >= 2) {
+          return `Drag (${act.drag.path.length} pts)`;
+        }
+        return 'Drag';
+      }
       if (act.scroll) {
         const dir = cleanText(act.scroll.direction, 12);
         return dir ? `Scroll ${dir}` : 'Scroll';
@@ -225,8 +276,22 @@ export function formatActionBubbleLabel(toolName, args = {}) {
     if (actions.length > 0) return `Run ${actions.length} actions`;
     return 'Observe window';
   }
-  if (cleanTool === 'browser' && typeof args?.action === 'string' && args.action.trim()) {
-    return formatActionBubbleLabel(args.action, args.arguments || {});
+  if (cleanTool === 'browser') {
+    if (typeof args?.action === 'string' && args.action.trim()) {
+      return formatActionBubbleLabel(args.action, args.arguments || {});
+    }
+    const profile = cleanText(args?.profile || '', 32);
+    const stepCount = Array.isArray(args?.steps) ? args.steps.length : 0;
+    if (profile && stepCount > 0) {
+      return `Browser (${profile}, ${stepCount} step${stepCount === 1 ? '' : 's'})`;
+    }
+    if (stepCount > 0) {
+      return `Browser (${stepCount} step${stepCount === 1 ? '' : 's'})`;
+    }
+    if (profile) {
+      return `Browser (${profile})`;
+    }
+    return 'Browser';
   }
   if (cleanTool === 'run_steps') {
     const n = Array.isArray(args?.steps) ? args.steps.length : 0;

@@ -6,16 +6,44 @@ import { join } from 'node:path';
 import { CuaError } from '../cua/bridge.mjs';
 import { INPUT_TEXT_PLACEHOLDER } from '../pip/runtime-bridge.mjs';
 import { atomicWriteJson, resolvePluginDataDir } from '../shared/settings.mjs';
-import { RUN_STEPS_ALLOWED_TOOLS } from './exporter.mjs';
+import {
+  normalizePressKeyModifier,
+  sanitizeBrowserDeclarativeSteps,
+  sanitizeDragPath,
+  splitHotkeyTokens,
+} from './exporter.mjs';
 
 export const MAX_SAVED_MACROS = 64;
 export const MAX_MACRO_STEPS = 32;
+
+// Canonical `cua-driver >= 0.88.0` tools permitted inside saved macros and replay batches.
+export const ALLOWED_MACRO_TOOLS = new Set([
+  'click',
+  'hover',
+  'drag',
+  'scroll',
+  'type_text',
+  'set_value',
+  'press_key',
+  'invoke_menu',
+  'bring_to_front',
+  'launch_app',
+  'browser',
+]);
+
+const CLICK_BUTTONS = new Set(['left', 'right', 'middle']);
+const CLICK_HOLDS = new Set(['down', 'up']);
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/g;
 const TEMPLATE_PARAM_RE = /\{\{([a-zA-Z0-9_.-]{1,40})\}\}/g;
 
 function cleanLabel(raw, maxLen = 80) {
   if (typeof raw !== 'string') return '';
   return raw.replace(CONTROL_CHAR_RE, ' ').trim().slice(0, maxLen);
+}
+
+function cloneStepArgs(args) {
+  if (!args || typeof args !== 'object') return {};
+  return structuredClone(args);
 }
 
 function validateRequiredStepArgs(tool, args) {
@@ -29,17 +57,33 @@ function validateRequiredStepArgs(tool, args) {
     hasNum('element_index') ||
     hasNum('index');
 
-  if (tool === 'click' || tool === 'double_click' || tool === 'right_click') {
+  if (tool === 'click') {
     if (!(hasNum('x') && hasNum('y')) && !hasTargetRef()) {
-      return `${tool} requires numeric (x, y) or a target element reference`;
+      return 'click requires numeric (x, y) or a target element reference';
+    }
+    if (args.button !== undefined && !CLICK_BUTTONS.has(String(args.button).trim().toLowerCase())) {
+      return 'click button must be one of left, right, middle';
+    }
+    if (args.count !== undefined && (!Number.isInteger(args.count) || args.count < 1 || args.count > 3)) {
+      return 'click count must be an integer between 1 and 3';
+    }
+    if (args.hold !== undefined && !CLICK_HOLDS.has(String(args.hold).trim().toLowerCase())) {
+      return 'click hold must be "down" or "up"';
+    }
+    return '';
+  }
+  if (tool === 'hover') {
+    if (!(hasNum('x') && hasNum('y'))) {
+      return 'hover requires numeric (x, y) coordinates';
     }
     return '';
   }
   if (tool === 'drag') {
     const hasCoords = hasNum('from_x') && hasNum('from_y') && hasNum('to_x') && hasNum('to_y');
+    const hasPath = Array.isArray(args.path) && args.path.length >= 2;
     const hasElems = hasStr('from_element') && hasStr('to_element');
-    if (!hasCoords && !hasElems) {
-      return 'drag requires numeric (from_x, from_y, to_x, to_y) or (from_element, to_element)';
+    if (!hasCoords && !hasPath && !hasElems) {
+      return 'drag requires numeric (from_x, from_y, to_x, to_y), path (>= 2 [x, y] pairs), or (from_element, to_element)';
     }
     return '';
   }
@@ -53,11 +97,8 @@ function validateRequiredStepArgs(tool, args) {
     if (!hasStr('key')) {
       return 'press_key requires a non-empty key string';
     }
-    return '';
-  }
-  if (tool === 'hotkey') {
-    if (!Array.isArray(args.keys) || args.keys.length === 0) {
-      return 'hotkey requires a non-empty keys array';
+    if (args.modifiers !== undefined && !Array.isArray(args.modifiers)) {
+      return 'press_key modifiers must be an array of modifier names';
     }
     return '';
   }
@@ -85,17 +126,69 @@ function validateRequiredStepArgs(tool, args) {
       hasStr('path') ||
       hasStr('menu') ||
       hasStr('item') ||
-      (Array.isArray(args.path) && args.path.length > 0);
+      (Array.isArray(args.path) && args.path.length > 0) ||
+      (Array.isArray(args.menu_path) && args.menu_path.length > 0);
     if (!hasMenu) {
       return 'invoke_menu requires a menu path or item';
+    }
+    return '';
+  }
+  if (tool === 'launch_app') {
+    if (!hasStr('name') && !hasStr('bundle_id') && !hasStr('app')) {
+      return 'launch_app requires a name, bundle_id, or app string';
+    }
+    return '';
+  }
+  if (tool === 'browser') {
+    if (!Array.isArray(args.steps) || args.steps.length === 0) {
+      return 'browser requires a non-empty steps array';
     }
     return '';
   }
   return '';
 }
 
+function normalizeLegacyMacroStep(rawTool, rawArgs, index, strict) {
+  if (rawTool === 'double_click') {
+    return { tool: 'click', rawArgs: { ...rawArgs, button: 'left', count: 2 } };
+  }
+  if (rawTool === 'right_click') {
+    return { tool: 'click', rawArgs: { ...rawArgs, button: 'right' } };
+  }
+  if (rawTool === 'move_cursor') {
+    return { tool: 'hover', rawArgs: { ...rawArgs } };
+  }
+  if (rawTool === 'hotkey') {
+    if (!Array.isArray(rawArgs.keys) || rawArgs.keys.length === 0) {
+      if (strict) throw new CuaError('INVALID_ARGUMENT', `steps[${index}]: hotkey requires a non-empty keys array`);
+      return null;
+    }
+    const parsed = splitHotkeyTokens(rawArgs.keys, { allowPlusSplit: true });
+    if (!parsed.ok || parsed.nonModifierCount !== 1) {
+      if (strict) {
+        throw new CuaError(
+          'INVALID_ARGUMENT',
+          `steps[${index}]: hotkey requires valid modifier tokens and one main non-modifier key`,
+        );
+      }
+      return null;
+    }
+    const { keys: _omittedKeys, ...rest } = rawArgs;
+    return {
+      tool: 'press_key',
+      rawArgs: {
+        ...rest,
+        key: parsed.key,
+        ...(parsed.modifiers.length > 0 ? { modifiers: parsed.modifiers } : {}),
+      },
+    };
+  }
+  return { tool: rawTool, rawArgs };
+}
+
 /**
- * Validate and normalize an array of `run_steps`-compatible replay steps.
+ * Validate and normalize an array of canonical `cua-driver >= 0.88.0` macro/replay steps.
+ * Legacy steps (`double_click`, `right_click`, `hotkey`, `move_cursor`) are normalized seamlessly.
  * When `strict: true` (for caller-provided batches), any malformed step, disallowed tool,
  * missing required argument, or batch > MAX_MACRO_STEPS throws fail-closed instead of silently skipping.
  */
@@ -117,20 +210,68 @@ export function sanitizeMacroSteps(rawSteps, { strict = false } = {}) {
       if (strict) throw new CuaError('INVALID_ARGUMENT', `steps[${i}] must be a step object`);
       continue;
     }
-    const tool = typeof item.tool === 'string' ? item.tool.trim() : '';
-    if (!tool || !RUN_STEPS_ALLOWED_TOOLS.has(tool)) {
-      if (strict) {
-        throw new CuaError('INVALID_ARGUMENT', `steps[${i}].tool "${tool || '(empty)'}" is not an allowed replay tool`);
-      }
-      continue;
-    }
+    const rawTool = typeof item.tool === 'string' ? item.tool.trim() : '';
     if (strict && item.args !== undefined && (!item.args || typeof item.args !== 'object' || Array.isArray(item.args))) {
       throw new CuaError('INVALID_ARGUMENT', `steps[${i}].args must be an object`);
     }
-    const rawArgs = item.args && typeof item.args === 'object' && !Array.isArray(item.args) ? item.args : {};
+    const baseRawArgs = item.args && typeof item.args === 'object' && !Array.isArray(item.args) ? item.args : {};
+    const normalized = normalizeLegacyMacroStep(rawTool, baseRawArgs, i, strict);
+    if (!normalized) continue;
+
+    const { tool, rawArgs } = normalized;
+    if (!tool || !ALLOWED_MACRO_TOOLS.has(tool)) {
+      if (strict) {
+        throw new CuaError('INVALID_ARGUMENT', `steps[${i}].tool "${rawTool || '(empty)'}" is not an allowed replay tool`);
+      }
+      continue;
+    }
+
     const args = {};
     for (const [k, v] of Object.entries(rawArgs)) {
       if (v === undefined) continue;
+      if (tool === 'drag' && k === 'path') {
+        const cleanPath = sanitizeDragPath(v);
+        if (!cleanPath) {
+          if (strict) {
+            throw new CuaError('INVALID_ARGUMENT', `steps[${i}].args.path must be an array of >= 2 finite [x, y] pairs`);
+          }
+          continue;
+        }
+        args.path = cleanPath;
+        continue;
+      }
+      if (tool === 'browser' && k === 'steps') {
+        const cleanBrowserSteps = sanitizeBrowserDeclarativeSteps(v, { redactText: false, strict });
+        if (!cleanBrowserSteps) {
+          if (strict) {
+            throw new CuaError('INVALID_ARGUMENT', `steps[${i}].args.steps must be a non-empty array of valid browser steps`);
+          }
+          continue;
+        }
+        args.steps = cleanBrowserSteps;
+        continue;
+      }
+      if (tool === 'press_key' && k === 'modifiers') {
+        if (!Array.isArray(v) || v.length > 4) {
+          if (strict) {
+            throw new CuaError('INVALID_ARGUMENT', `steps[${i}].args.modifiers must be an array of up to 4 modifiers`);
+          }
+          continue;
+        }
+        const cleanMods = [];
+        for (const m of v) {
+          const norm = normalizePressKeyModifier(m);
+          if (!norm) {
+            if (strict) {
+              throw new CuaError('INVALID_ARGUMENT', `steps[${i}].args.modifiers contains invalid modifier "${String(m)}"`);
+            }
+            continue;
+          }
+          if (!cleanMods.includes(norm)) cleanMods.push(norm);
+        }
+        if (cleanMods.length > 0) args.modifiers = cleanMods;
+        continue;
+      }
       if (typeof v === 'string') {
         args[k] = v.slice(0, 512);
       } else if (typeof v === 'number' && Number.isFinite(v)) {
@@ -145,6 +286,12 @@ export function sanitizeMacroSteps(rawSteps, { strict = false } = {}) {
         throw new CuaError('INVALID_ARGUMENT', `steps[${i}].args.${k} has unsupported value type`);
       }
     }
+
+    if (tool === 'click') {
+      if (typeof args.button === 'string') args.button = args.button.trim().toLowerCase();
+      if (typeof args.hold === 'string') args.hold = args.hold.trim().toLowerCase();
+    }
+
     const reqErr = validateRequiredStepArgs(tool, args);
     if (reqErr) {
       if (strict) throw new CuaError('INVALID_ARGUMENT', `steps[${i}]: ${reqErr}`);
@@ -204,11 +351,21 @@ export function extractMacroParams(steps = []) {
     }
   };
 
+  const visitValue = (val, stepIdx, key) => {
+    if (typeof val === 'string') {
+      visitString(val, stepIdx, key);
+    } else if (Array.isArray(val)) {
+      for (const el of val) visitValue(el, stepIdx, key);
+    } else if (val && typeof val === 'object') {
+      for (const [ck, cv] of Object.entries(val)) visitValue(cv, stepIdx, ck);
+    }
+  };
+
   for (let i = 0; i < steps.length; i += 1) {
     const args = steps[i]?.args;
     if (!args || typeof args !== 'object') continue;
     for (const [k, v] of Object.entries(args)) {
-      if (typeof v === 'string') visitString(v, i, k);
+      visitValue(v, i, k);
     }
   }
   return params;
@@ -221,34 +378,43 @@ export function applyMacroParams(steps = [], paramValues = {}) {
   const values = paramValues && typeof paramValues === 'object' && !Array.isArray(paramValues) ? paramValues : {};
   let inputCounter = 0;
 
-  return steps.map((step) => {
-    const nextArgs = {};
-    for (const [k, v] of Object.entries(step.args || {})) {
-      if (typeof v !== 'string') {
-        nextArgs[k] = Array.isArray(v) ? [...v] : v;
-        continue;
-      }
-      let out = v;
-      if (out.includes(INPUT_TEXT_PLACEHOLDER)) {
-        inputCounter += 1;
-        const indexedKey = inputCounter === 1 ? 'input_text' : `input_text_${inputCounter}`;
-        const replacement =
-          values[indexedKey] !== undefined
-            ? String(values[indexedKey])
-            : values[INPUT_TEXT_PLACEHOLDER] !== undefined
-              ? String(values[INPUT_TEXT_PLACEHOLDER])
-              : values.input_text !== undefined
-                ? String(values.input_text)
-                : '';
-        out = out.split(INPUT_TEXT_PLACEHOLDER).join(replacement);
-      }
-      out = out.replace(TEMPLATE_PARAM_RE, (full, name) =>
-        values[name] !== undefined ? String(values[name]) : full,
-      );
-      nextArgs[k] = out;
+  const replaceString = (v) => {
+    let out = v;
+    if (out.includes(INPUT_TEXT_PLACEHOLDER)) {
+      inputCounter += 1;
+      const indexedKey = inputCounter === 1 ? 'input_text' : `input_text_${inputCounter}`;
+      const replacement =
+        values[indexedKey] !== undefined
+          ? String(values[indexedKey])
+          : values[INPUT_TEXT_PLACEHOLDER] !== undefined
+            ? String(values[INPUT_TEXT_PLACEHOLDER])
+            : values.input_text !== undefined
+              ? String(values.input_text)
+              : '';
+      out = out.split(INPUT_TEXT_PLACEHOLDER).join(replacement);
     }
-    return { ...step, args: nextArgs };
-  });
+    return out.replace(TEMPLATE_PARAM_RE, (full, name) =>
+      values[name] !== undefined ? String(values[name]) : full,
+    );
+  };
+
+  const hydrateValue = (v) => {
+    if (typeof v === 'string') return replaceString(v);
+    if (Array.isArray(v)) return v.map((el) => hydrateValue(el));
+    if (v && typeof v === 'object') {
+      const next = {};
+      for (const [ck, cv] of Object.entries(v)) {
+        next[ck] = hydrateValue(cv);
+      }
+      return next;
+    }
+    return v;
+  };
+
+  return steps.map((step) => ({
+    ...step,
+    args: hydrateValue(step.args || {}),
+  }));
 }
 
 export function createMacroStore({ filePath = null, dataDir = null } = {}) {
@@ -301,7 +467,7 @@ export function createMacroStore({ filePath = null, dataDir = null } = {}) {
   function list() {
     return macros.map((m) => ({
       ...m,
-      steps: m.steps.map((s) => ({ ...s, args: { ...s.args } })),
+      steps: m.steps.map((s) => ({ ...s, args: cloneStepArgs(s.args) })),
       params: m.params.map((p) => ({ ...p })),
     }));
   }
@@ -313,7 +479,7 @@ export function createMacroStore({ filePath = null, dataDir = null } = {}) {
     if (!hit) return null;
     return {
       ...hit,
-      steps: hit.steps.map((s) => ({ ...s, args: { ...s.args } })),
+      steps: hit.steps.map((s) => ({ ...s, args: cloneStepArgs(s.args) })),
       params: hit.params.map((p) => ({ ...p })),
     };
   }
@@ -452,10 +618,14 @@ export async function executeStepsWithPreflight({
     }
 
     const step = hydratedSteps[i];
-    const stepArgs = { ...step.args };
-    if (pid && !stepArgs.pid) stepArgs.pid = pid;
-    if (windowId && !stepArgs.window_id) stepArgs.window_id = windowId;
-    if (session && !stepArgs.session) stepArgs.session = session;
+    const stepArgs = cloneStepArgs(step.args);
+    const isIsolatedBrowser =
+      step.tool === 'browser' &&
+      typeof stepArgs.profile === 'string' &&
+      stepArgs.profile.startsWith('isolated');
+    if (pid && !stepArgs.pid && step.tool !== 'launch_app' && !isIsolatedBrowser) stepArgs.pid = pid;
+    if (windowId && !stepArgs.window_id && step.tool !== 'launch_app' && !isIsolatedBrowser) stepArgs.window_id = windowId;
+    if (session && !stepArgs.session && step.tool !== 'browser') stepArgs.session = session;
 
     if (coop && typeof coop.preflight === 'function') {
       const pre = await coop.preflight({

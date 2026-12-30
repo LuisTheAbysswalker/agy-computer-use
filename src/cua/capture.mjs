@@ -15,6 +15,9 @@ import {
 } from '../shared/constants.mjs';
 import { CuaError, extractStructuredContent } from './bridge.mjs';
 
+export const MIN_CAPTURE_TIMEOUT_MS = 500;
+export const MAX_CAPTURE_TIMEOUT_MS = 30_000;
+
 export function clampDimension(value, fallback = DEFAULT_COMPACT_DIMENSION) {
   const n = Number(value);
   if (!Number.isFinite(n) || n <= 0) return fallback;
@@ -33,12 +36,52 @@ export function clampJpegQuality(value, fallback = DEFAULT_JPEG_QUALITY) {
   return Math.max(MIN_JPEG_QUALITY, Math.min(MAX_JPEG_QUALITY, Math.round(n)));
 }
 
+export function clampCaptureTimeoutMs(value, fallback = CAPTURE_TIMEOUT_MS) {
+  if (
+    value === null ||
+    value === undefined ||
+    typeof value === 'boolean' ||
+    (typeof value === 'string' && !value.trim())
+  ) {
+    return fallback;
+  }
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.max(MIN_CAPTURE_TIMEOUT_MS, Math.min(MAX_CAPTURE_TIMEOUT_MS, Math.round(n)));
+}
+
+export function normalizeCaptureRegion(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const fields = [raw.x, raw.y, raw.width, raw.height];
+  for (const v of fields) {
+    if (v === null || v === undefined || typeof v === 'boolean' || (typeof v === 'string' && !v.trim())) {
+      return null;
+    }
+  }
+  const x = Number(raw.x);
+  const y = Number(raw.y);
+  const width = Number(raw.width);
+  const height = Number(raw.height);
+  if (
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    x < 0 ||
+    y < 0 ||
+    width <= 0 ||
+    height <= 0
+  ) {
+    return null;
+  }
+  return { x, y, width, height };
+}
+
 export class FrameCaptureService {
   #bridge;
   #timeoutMs;
   #microCacheTtlMs;
   #nativeFrameProvider = null;
-  #legacyCaptureSchema = false;
   #cacheGen = 0;
   #inFlight = new Map();
   #cache = new Map();
@@ -52,6 +95,9 @@ export class FrameCaptureService {
     bytesSaved: 0,
     lastLatencyMs: 0,
     latencySamples: [],
+    lastTimingsMs: null,
+    lastCaptureBackend: null,
+    lastCaptureTimedOut: false,
   };
 
   constructor(
@@ -59,7 +105,7 @@ export class FrameCaptureService {
     { timeoutMs = CAPTURE_TIMEOUT_MS, microCacheTtlMs = FRAME_MICRO_CACHE_TTL_MS, nativeFrameProvider = null } = {},
   ) {
     this.#bridge = bridge;
-    this.#timeoutMs = timeoutMs;
+    this.#timeoutMs = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0 ? Math.round(Number(timeoutMs)) : CAPTURE_TIMEOUT_MS;
     this.#microCacheTtlMs = Math.max(0, Number(microCacheTtlMs) || 0);
     this.#nativeFrameProvider = typeof nativeFrameProvider === 'function' ? nativeFrameProvider : null;
   }
@@ -75,12 +121,10 @@ export class FrameCaptureService {
   }
 
   /**
-   * Reset detected driver capture schema compatibility (call only when bridge reconnects
-   * or the cua-driver binary changes, not on routine frame cache invalidation).
+   * Retained as a no-op compatibility hook for bridge reconnect listeners
+   * (`cua-driver >= 0.88.0` always uses the modern `max_image_dimension` schema).
    */
-  resetDriverSchema() {
-    this.#legacyCaptureSchema = false;
-  }
+  resetDriverSchema() {}
 
   getStats() {
     const samples = this.#stats.latencySamples;
@@ -108,15 +152,19 @@ export class FrameCaptureService {
       p50LatencyMs,
       p95LatencyMs,
       recentLatencies: samples.map((x) => Math.round(x)),
+      lastTimingsMs: this.#stats.lastTimingsMs ? structuredClone(this.#stats.lastTimingsMs) : null,
+      lastCaptureBackend: this.#stats.lastCaptureBackend,
+      lastCaptureTimedOut: this.#stats.lastCaptureTimedOut,
     };
   }
 
   /**
-   * Capture a window frame using `display_only: true` and `include_accessibility_tree: false`.
+   * Capture a window frame using `cua-driver >= 0.88.0` `get_window_state` (`display_only: true`,
+   * `include_accessibility_tree: false`, `max_image_dimension`, `screenshot_format`, `capture_timeout_ms`,
+   * and optional pre-resize native `region` crop).
    * - Defaults to JPEG (3.5x-4.3x smaller payloads for smooth live streaming) and supports lossless PNG for snapshots.
-   * - Sends `max_image_dimension` on modern cua-driver (0.77+/0.82+, where legacy `max_dimension` was removed),
-   *   falling back cleanly to legacy `max_dimension` only on older cua-driver builds.
-   * - Coalesces concurrent requests + micro-caches fresh frames across Aux Pane and Pop-out viewers.
+   * - Coalesces concurrent requests + micro-caches fresh full-window frames across Aux Pane and Pop-out viewers.
+   * - Bypasses micro-cache and Tier-0 SCStream when `region` is provided so native pre-resize crop runs cleanly.
    * - Returns `notModified: true` when the frame SHA-1 ETag matches `ifNoneMatch`.
    */
   async capture({
@@ -127,6 +175,8 @@ export class FrameCaptureService {
     quality = DEFAULT_JPEG_QUALITY,
     ifNoneMatch = '',
     bypassMicroCache = false,
+    region = null,
+    captureTimeoutMs = null,
   }) {
     const numPid = Number(pid);
     const numWid = Number(windowId);
@@ -137,11 +187,21 @@ export class FrameCaptureService {
     const dim = clampDimension(maxDimension);
     const fmt = normalizeFrameFormat(format);
     const safeQuality = fmt === 'jpeg' ? clampJpegQuality(quality) : 0;
-    const key = `${numPid}:${numWid}:${dim}:${fmt}:${safeQuality}`;
+    const validRegion = normalizeCaptureRegion(region);
+    const defaultCaptureTimeout = clampCaptureTimeoutMs(this.#timeoutMs, CAPTURE_TIMEOUT_MS);
+    const effectiveCaptureTimeoutMs =
+      captureTimeoutMs !== undefined && captureTimeoutMs !== null
+        ? clampCaptureTimeoutMs(captureTimeoutMs, defaultCaptureTimeout)
+        : defaultCaptureTimeout;
+    const regionSuffix = validRegion
+      ? `:r:${validRegion.x},${validRegion.y},${validRegion.width},${validRegion.height}`
+      : '';
+    const key = `${numPid}:${numWid}:${dim}:${fmt}:${safeQuality}${regionSuffix}`;
     this.#stats.totalRequests += 1;
 
+    const useMicroCache = !bypassMicroCache && !validRegion && this.#microCacheTtlMs > 0;
     let frame;
-    const cached = !bypassMicroCache && this.#microCacheTtlMs > 0 ? this.#cache.get(key) : null;
+    const cached = useMicroCache ? this.#cache.get(key) : null;
     if (cached && Date.now() - cached.capturedAt <= this.#microCacheTtlMs) {
       this.#stats.microCacheHits += 1;
       frame = cached;
@@ -151,7 +211,17 @@ export class FrameCaptureService {
         this.#stats.coalescedHits += 1;
       } else {
         const captureGen = this.#cacheGen;
-        capturePromise = this.#performCapture(numPid, numWid, dim, fmt, safeQuality, key, captureGen).finally(() => {
+        capturePromise = this.#performCapture({
+          pid: numPid,
+          windowId: numWid,
+          maxDimension: dim,
+          format: fmt,
+          quality: safeQuality,
+          validRegion,
+          captureTimeoutMs: effectiveCaptureTimeoutMs,
+          cacheKey: key,
+          captureGen,
+        }).finally(() => {
           if (this.#inFlight.get(key) === capturePromise) {
             this.#inFlight.delete(key);
           }
@@ -174,6 +244,9 @@ export class FrameCaptureService {
         source: frame.source || 'driver',
         latencyMs: frame.latencyMs,
         capturedAt: frame.capturedAt,
+        timingsMs: frame.timingsMs ?? null,
+        captureBackend: frame.captureBackend ?? null,
+        captureTimedOut: Boolean(frame.captureTimedOut),
       };
     }
 
@@ -183,12 +256,27 @@ export class FrameCaptureService {
     };
   }
 
-  async #performCapture(pid, windowId, maxDimension, format, quality, cacheKey, captureGen) {
+  captureFrame(opts) {
+    return this.capture(opts);
+  }
+
+  async #performCapture({
+    pid,
+    windowId,
+    maxDimension,
+    format,
+    quality,
+    validRegion,
+    captureTimeoutMs,
+    cacheKey,
+    captureGen,
+  }) {
     const startedAt = performance.now();
 
     // Tier-0 fast path (macOS SCStream hardware JPEG bridge): <10ms zero-cua-driver-RPC capture
     // when the native PiP helper is actively streaming this exact windowId.
-    if (format === 'jpeg' && typeof this.#nativeFrameProvider === 'function') {
+    // Bypassed when `region` is provided so native driver pre-resize pixel crop runs cleanly.
+    if (!validRegion && format === 'jpeg' && typeof this.#nativeFrameProvider === 'function') {
       try {
         const native = await this.#nativeFrameProvider({ pid, windowId, maxDimension, quality });
         if (native && Buffer.isBuffer(native.buffer) && native.buffer.length > 0) {
@@ -198,6 +286,9 @@ export class FrameCaptureService {
           this.#stats.totalCaptures += 1;
           this.#stats.nativeStreamHits += 1;
           this.#stats.lastLatencyMs = latencyMs;
+          this.#stats.lastCaptureBackend = 'scstream';
+          this.#stats.lastCaptureTimedOut = false;
+          this.#stats.lastTimingsMs = null;
           this.#stats.latencySamples.push(latencyMs);
           if (this.#stats.latencySamples.length > 24) {
             this.#stats.latencySamples.shift();
@@ -212,6 +303,9 @@ export class FrameCaptureService {
             height: Number(native.height || 0),
             latencyMs: Math.round(latencyMs),
             capturedAt: Date.now(),
+            timingsMs: null,
+            captureBackend: 'scstream',
+            captureTimedOut: false,
           };
           if (this.#microCacheTtlMs > 0 && captureGen === this.#cacheGen) {
             this.#cache.delete(cacheKey);
@@ -228,58 +322,57 @@ export class FrameCaptureService {
       }
     }
 
-    const commonArgs = {
+    const args = {
       pid,
       window_id: windowId,
       include_accessibility_tree: false,
       include_screenshot: true,
       display_only: true,
-    };
-    const legacyArgs = {
-      ...commonArgs,
-      max_dimension: maxDimension,
+      max_image_dimension: maxDimension,
+      screenshot_format: format,
+      ...(format === 'jpeg' ? { screenshot_quality: quality } : {}),
+      capture_timeout_ms: captureTimeoutMs,
+      ...(validRegion ? { region: validRegion } : {}),
     };
 
-    let res;
-    if (this.#legacyCaptureSchema) {
-      res = await this.#bridge.callTool('get_window_state', legacyArgs, { timeoutMs: this.#timeoutMs });
-    } else {
-      const modernArgs = {
-        ...commonArgs,
-        max_image_dimension: maxDimension,
-        screenshot_format: format,
-      };
-      if (format === 'jpeg') {
-        modernArgs.screenshot_quality = quality;
-      }
-      try {
-        res = await this.#bridge.callTool('get_window_state', modernArgs, { timeoutMs: this.#timeoutMs });
-      } catch (err) {
-        if (!isUnsupportedCaptureSchemaError(err)) throw err;
-        // Older cua-driver releases reject modern screenshot_format/max_image_dimension fields; fall back cleanly.
-        if (captureGen === this.#cacheGen) {
-          this.#legacyCaptureSchema = true;
-        }
-        res = await this.#bridge.callTool('get_window_state', legacyArgs, { timeoutMs: this.#timeoutMs });
-      }
-    }
+    const rpcTimeoutMs = Math.max(this.#timeoutMs, captureTimeoutMs + 1_500);
+    const res = await this.#bridge.callTool('get_window_state', args, { timeoutMs: rpcTimeoutMs });
     const latencyMs = performance.now() - startedAt;
 
     const imgBlock = (res?.content || []).find((c) => c.type === 'image' && c.data);
     const meta = extractStructuredContent(res) || {};
+    const timingsMs =
+      meta.timings_ms && typeof meta.timings_ms === 'object' && !Array.isArray(meta.timings_ms)
+        ? meta.timings_ms
+        : null;
+    const captureBackend =
+      typeof meta.capture_backend === 'string' && meta.capture_backend.trim()
+        ? meta.capture_backend.trim()
+        : null;
+    const captureTimedOut = Boolean(meta.capture_timed_out);
+
+    this.#stats.lastTimingsMs = timingsMs;
+    this.#stats.lastCaptureBackend = captureBackend;
+    this.#stats.lastCaptureTimedOut = captureTimedOut;
+
     const b64 = imgBlock?.data || meta.screenshot_png_b64 || '';
     if (!b64) {
-      throw new CuaError(
-        'EMPTY_FRAME',
-        'cua-driver returned no image payload (check Screen Recording permission or window visibility)',
-      );
+      const message = captureTimedOut
+        ? `cua-driver screenshot capture timed out after ${captureTimeoutMs}ms`
+        : 'cua-driver returned no image payload (check Screen Recording permission or window visibility)';
+      throw new CuaError('EMPTY_FRAME', message, {
+        captureTimedOut,
+        captureBackend,
+        timingsMs,
+        screenshotError: meta.screenshot_error || null,
+      });
     }
 
     const buffer = Buffer.from(b64, 'base64');
     const mimeType =
       imgBlock?.mimeType ||
       meta.screenshot_mime_type ||
-      (this.#legacyCaptureSchema || format === 'png' ? 'image/png' : 'image/jpeg');
+      (format === 'png' ? 'image/png' : 'image/jpeg');
     const actualFormat = mimeType.toLowerCase().includes('png') ? 'png' : 'jpeg';
     const digest = createHash('sha1').update(buffer).digest('hex').slice(0, 16);
     const etag = `"sha1:${digest}"`;
@@ -301,9 +394,15 @@ export class FrameCaptureService {
       height: Number(meta.screenshot_height || 0),
       latencyMs: Math.round(latencyMs),
       capturedAt: Date.now(),
+      timingsMs,
+      captureBackend,
+      captureTimedOut,
+      ...(meta.screenshot_region && typeof meta.screenshot_region === 'object'
+        ? { region: meta.screenshot_region }
+        : {}),
     };
 
-    if (this.#microCacheTtlMs > 0 && captureGen === this.#cacheGen) {
+    if (!validRegion && this.#microCacheTtlMs > 0 && captureGen === this.#cacheGen) {
       this.#cache.delete(cacheKey);
       this.#cache.set(cacheKey, frame);
       while (this.#cache.size > MAX_FRAME_CACHE_ENTRIES) {
@@ -314,23 +413,6 @@ export class FrameCaptureService {
 
     return frame;
   }
-}
-
-function isUnsupportedCaptureSchemaError(err) {
-  if (!(err instanceof CuaError)) return false;
-  const isValidationCode =
-    err.code === 'INVALID_ARGUMENT' ||
-    (err.code === 'RPC_ERROR' && err.details?.rpcCode === -32602);
-  if (!isValidationCode) return false;
-  const text = `${err.message || ''} ${JSON.stringify(err.details || '')}`.toLowerCase();
-  return (
-    text.includes('additionalproperties') ||
-    text.includes('unknown field') ||
-    text.includes('unexpected property') ||
-    text.includes('screenshot_format') ||
-    text.includes('screenshot_quality') ||
-    text.includes('max_image_dimension')
-  );
 }
 
 function normalizeEtag(headerVal) {

@@ -7,6 +7,58 @@ import { delimiter, join, resolve } from 'node:path';
 
 const MAX_MANIFEST_CACHE_ENTRIES = 16;
 const manifestCachesByExec = new WeakMap();
+const SEMVER_RE = /(?:^|[^0-9.])v?(\d+)\.(\d+)\.(\d+)(?=$|[^0-9.])/;
+
+export const MIN_SUPPORTED_CUA_DRIVER_VERSION = '0.88.0';
+
+/**
+ * Parse a SemVer major.minor.patch tuple from version strings such as
+ * `"0.88.2"`, `"v0.88.0"`, `"cua-driver 0.88.2"`, or `"0.88.0-nightly.1"`.
+ * Returns `null` when input is empty or unparseable.
+ */
+export function parseSemver(rawVersion) {
+  if (typeof rawVersion !== 'string') return null;
+  const trimmed = rawVersion.trim();
+  if (!trimmed) return null;
+  const match = SEMVER_RE.exec(trimmed);
+  if (!match) return null;
+  const major = Number.parseInt(match[1], 10);
+  const minor = Number.parseInt(match[2], 10);
+  const patch = Number.parseInt(match[3], 10);
+  if (!Number.isSafeInteger(major) || !Number.isSafeInteger(minor) || !Number.isSafeInteger(patch)) {
+    return null;
+  }
+  return { major, minor, patch };
+}
+
+/**
+ * Compare two SemVer strings (`a` vs `b`) by `major.minor.patch`.
+ * Returns `-1` when `a < b`, `0` when equal, `1` when `a > b`, or `null` if either is unparseable.
+ */
+export function compareSemver(a, b) {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+  if (!pa || !pb) return null;
+  if (pa.major !== pb.major) return pa.major < pb.major ? -1 : 1;
+  if (pa.minor !== pb.minor) return pa.minor < pb.minor ? -1 : 1;
+  if (pa.patch !== pb.patch) return pa.patch < pb.patch ? -1 : 1;
+  return 0;
+}
+
+/**
+ * Return whether `rawVersion` meets `minVersion` (default `0.88.0`).
+ * Returns `false` when the parsed version is strictly `< minVersion`.
+ * When `rawVersion` is unknown/unparseable, returns `true` unless `{ strict: true }`.
+ */
+export function isDriverVersionSupported(
+  rawVersion,
+  minVersion = MIN_SUPPORTED_CUA_DRIVER_VERSION,
+  { strict = false } = {},
+) {
+  const cmp = compareSemver(rawVersion, minVersion);
+  if (cmp === null) return !strict;
+  return cmp >= 0;
+}
 
 function createFallbackManifest() {
   return {
@@ -150,36 +202,32 @@ export function probeCuaDriverManifest(
 }
 
 /**
- * Resolve argv for launching `cua-driver` MCP stdio server.
- * - `mode: 'legacy'` returns `['mcp', '--legacy-mcp']` on `cua-driver 0.77.1+`, else `['mcp']`.
- * - `mode: 'packed'` always returns `['mcp']`.
+ * Resolve argv for launching `cua-driver >= 0.88.0` MCP stdio server.
+ * - `mode: 'packed'` starts with `['mcp']`.
+ * - `mode: 'legacy'` (default) starts with `['mcp', '--legacy-mcp']`.
+ * - `foregroundPolicy: 'allow-foreground'` appends `'--allow-foreground'`;
+ *   `'foreground'` appends `'--foreground'`; `'background'` (default) appends nothing.
+ * - `textOnly: true` appends `'--text-only'`.
  */
 export function resolveCuaMcpArgs(
-  binaryPath,
-  { mode = 'legacy', manifest = null, probeManifest = null } = {},
+  _binaryPath,
+  { mode = 'legacy', foregroundPolicy = 'background', textOnly = false } = {},
 ) {
   const cleanMode = String(mode || 'legacy').trim().toLowerCase();
-  if (cleanMode === 'packed') {
-    return ['mcp'];
+  const args = cleanMode === 'packed' ? ['mcp'] : ['mcp', '--legacy-mcp'];
+
+  const cleanPolicy = String(foregroundPolicy || 'background').trim().toLowerCase();
+  if (cleanPolicy === 'allow-foreground') {
+    args.push('--allow-foreground');
+  } else if (cleanPolicy === 'foreground') {
+    args.push('--foreground');
   }
-  const resolvedManifest =
-    manifest && typeof manifest === 'object'
-      ? manifest
-      : typeof probeManifest === 'function' && binaryPath
-        ? probeManifest(binaryPath)
-        : null;
-  if (resolvedManifest?.supportsLegacyMcpFlag) {
-    if (
-      Array.isArray(resolvedManifest.mcpInvocationArgs) &&
-      resolvedManifest.mcpInvocationArgs.length > 0 &&
-      resolvedManifest.mcpInvocationArgs[0] === 'mcp' &&
-      resolvedManifest.mcpInvocationArgs.includes('--legacy-mcp')
-    ) {
-      return [...resolvedManifest.mcpInvocationArgs];
-    }
-    return ['mcp', '--legacy-mcp'];
+
+  if (textOnly === true) {
+    args.push('--text-only');
   }
-  return ['mcp'];
+
+  return args;
 }
 
 export function isExecutableFile(filePath, platform = process.platform) {

@@ -133,36 +133,85 @@ test('FrameCaptureService streams JPEG with max_image_dimension, supports lossle
   assert.equal(seenCalls.length, 3);
 });
 
-test('FrameCaptureService falls back cleanly on older cua-driver schemas and reports truthful format', async () => {
+test('FrameCaptureService fails closed on legacy pre-0.88 schemas, reports truthful format, and forwards capture_timeout_ms & region', async () => {
   const seenCalls = [];
-  const fakePng = Buffer.from('legacy-png-bytes');
   const legacyBridge = {
     async callTool(name, args) {
       seenCalls.push(args);
       if ('screenshot_format' in args || 'max_image_dimension' in args) {
         throw new CuaError('INVALID_ARGUMENT', 'unknown field `screenshot_format` (additionalProperties: false)');
       }
+      return { content: [] };
+    },
+  };
+
+  // Legacy <= 0.81 max_dimension fallback was intentionally dropped in v0.8.0 (cua-driver >= 0.88.0):
+  // incompatible schemas must fail closed without retrying legacy max_dimension.
+  const legacySvc = new FrameCaptureService(legacyBridge, { microCacheTtlMs: 0 });
+  await assert.rejects(
+    () => legacySvc.capture({ pid: 5, windowId: 6, maxDimension: 680, format: 'jpeg' }),
+    (err) => err instanceof CuaError && err.code === 'INVALID_ARGUMENT',
+  );
+  assert.equal(seenCalls.length, 1);
+  assert.equal('max_dimension' in seenCalls[0], false);
+  assert.equal(seenCalls[0].max_image_dimension, 680);
+  assert.equal(seenCalls[0].screenshot_format, 'jpeg');
+  assert.ok(Number.isInteger(seenCalls[0].capture_timeout_ms) && seenCalls[0].capture_timeout_ms >= 500);
+
+  // Truthful format reporting + optional region crop (bypasses micro-cache) & capture_timeout_ms
+  const modernCalls = [];
+  const fakePng = Buffer.from('truthful-png-bytes');
+  const modernBridge = {
+    async callTool(name, args) {
+      modernCalls.push(args);
       return {
         content: [{ type: 'image', mimeType: 'image/png', data: fakePng.toString('base64') }],
-        structuredContent: { screenshot_width: 640, screenshot_height: 480 },
+        structuredContent: {
+          screenshot_width: 320,
+          screenshot_height: 200,
+          ...(args.region ? { screenshot_region: args.region } : {}),
+        },
       };
     },
   };
 
-  const svc = new FrameCaptureService(legacyBridge, { microCacheTtlMs: 0 });
-  const frame1 = await svc.capture({ pid: 5, windowId: 6, maxDimension: 680, format: 'jpeg' });
-  assert.equal(seenCalls.length, 2);
-  assert.equal('screenshot_format' in seenCalls[1], false);
+  const svc = new FrameCaptureService(modernBridge, { microCacheTtlMs: 250 });
+  const frame1 = await svc.capture({
+    pid: 5,
+    windowId: 6,
+    maxDimension: 680,
+    format: 'jpeg',
+    captureTimeoutMs: 2400,
+  });
+  assert.equal(modernCalls.length, 1);
+  assert.equal(modernCalls[0].screenshot_format, 'jpeg');
+  assert.equal(modernCalls[0].capture_timeout_ms, 2400);
+  assert.equal('region' in modernCalls[0], false);
   assert.equal(frame1.mimeType, 'image/png');
   assert.equal(frame1.format, 'png');
 
-  // Subsequent capture remembers legacy mode and skips the failing modern attempt.
-  const frame2 = await svc.capture({ pid: 5, windowId: 6, maxDimension: 680, format: 'jpeg' });
-  assert.equal(seenCalls.length, 3);
-  assert.equal('screenshot_format' in seenCalls[2], false);
-  assert.equal(seenCalls[2].max_dimension, 680);
-  assert.equal('max_image_dimension' in seenCalls[2], false);
-  assert.equal(frame2.format, 'png');
+  const cropRegion = { x: 10, y: 20, width: 320, height: 200 };
+  const frameCrop1 = await svc.capture({
+    pid: 5,
+    windowId: 6,
+    maxDimension: 680,
+    format: 'png',
+    region: cropRegion,
+    captureTimeoutMs: 3100,
+  });
+  const frameCrop2 = await svc.capture({
+    pid: 5,
+    windowId: 6,
+    maxDimension: 680,
+    format: 'png',
+    region: cropRegion,
+    captureTimeoutMs: 3100,
+  });
+  assert.equal(modernCalls.length, 3, 'region crops must bypass micro-cache');
+  assert.deepEqual(modernCalls[1].region, cropRegion);
+  assert.equal(modernCalls[1].capture_timeout_ms, 3100);
+  assert.deepEqual(frameCrop1.region, cropRegion);
+  assert.deepEqual(frameCrop2.region, cropRegion);
 });
 
 test('FrameCaptureService succeeds on strict cua-driver 0.82+ schema that rejects legacy max_dimension', async () => {

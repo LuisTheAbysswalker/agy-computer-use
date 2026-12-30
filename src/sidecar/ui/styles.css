@@ -1659,3 +1659,8 @@ body:has(.guardrail-capsule.over-lightbox:not(.hidden)):has(.guided-step-capsule
   opacity: 0.55;
   cursor: progress;
 }
+
+.takeover-drag-line {
+  fill: none;
+  stroke-linejoin: round;
+}

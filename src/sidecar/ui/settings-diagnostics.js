@@ -134,7 +134,40 @@
         if (btnPermAgy) {
           btnPermAgy.className = pip.nativeScreenCaptureAccess === true ? 'btn-secondary' : 'btn-primary';
         }
-        const allThreeReady = Boolean(perms?.accessibility && perms?.screenRecording && pip.nativeScreenCaptureAccess === true);
+        const rawScope =
+          d.accessibilityScope ??
+          state.driverStatus?.accessibilityScope ??
+          perms?.accessibilityScope ??
+          perms?.raw?.accessibility_scope ??
+          null;
+        const accScope = rawScope === 'per_app' || rawScope === 'all_apps' ? rawScope : null;
+        const scopePill = $('perm-acc-scope-pill');
+        const scopeHint = $('perm-acc-scope-hint');
+        if (scopePill) {
+          if (accScope === 'per_app') {
+            scopePill.textContent = t('settings.perm.scope_per_app');
+            scopePill.className = 'status-pill warn';
+          } else if (accScope === 'all_apps') {
+            scopePill.textContent = t('settings.perm.scope_all');
+            scopePill.className = 'status-pill ok';
+          } else {
+            scopePill.textContent = '';
+            scopePill.className = 'status-pill hidden';
+          }
+        }
+        if (scopeHint) {
+          const showScopeHint = accScope === 'per_app';
+          scopeHint.classList.toggle('hidden', !showScopeHint);
+          if (showScopeHint) {
+            scopeHint.textContent = t('settings.perm.scope_per_app_hint');
+          }
+        }
+        const allThreeReady = Boolean(
+          perms?.accessibility &&
+            perms?.screenRecording &&
+            pip.nativeScreenCaptureAccess === true &&
+            accScope !== 'per_app',
+        );
         const permSummaryPill = $('perm-summary-pill');
         if (permSummaryPill) {
           if (allThreeReady) {
@@ -170,7 +203,10 @@
       if ($('kpi-perf-dot')) {
         $('kpi-perf-dot').className = `status-dot ${cs.avgLatencyMs ? 'dot-ok' : 'dot-accent'}`;
       }
-      renderPerfSparkline?.(cs);
+      renderPerfSparkline?.(cs, {
+        captureReady: d.captureReady,
+        captureWarmupMs: d.captureWarmupMs,
+      });
 
       // Telemetry toggle
       if (typeof d.telemetryEnabled === 'boolean') {

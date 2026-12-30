@@ -57,6 +57,8 @@
     driverTestResult: null,
     driverDiagnoseBusy: false,
     driverDiagnoseText: '',
+    driverGrantsBusy: false,
+    driverDoctorFixBusy: false,
     cursorBusy: false,
     cursorConfig: null,
     cursorThemes: [],
@@ -183,6 +185,7 @@
     flashSaved,
     syncCollapsibleCard,
     loadDiagnostics,
+    renderDiagnostics: () => diagnosticsCtrl.renderDiagnostics(),
     cursorCtrl,
     renderToolsSection: () => toolsCtrl.renderToolsSection(),
     renderPackedGuideBanner: () => toolsCtrl.renderPackedGuideBanner(),
@@ -192,7 +195,7 @@
     state,
     BOOT,
     IS_EMBEDDED_HOST,
-    fallbackVersion: '0.7.2',
+    fallbackVersion: '0.8.0',
     $,
     t,
     SHARED,
@@ -203,7 +206,7 @@
     switchTab,
     renderPermissionsCollapse,
     isPackedProfile: (profile) => toolsCtrl.isPackedProfile(profile),
-    renderPerfSparkline: (cs) => toolsCtrl.renderPerfSparkline(cs),
+    renderPerfSparkline: (cs, healthMeta) => toolsCtrl.renderPerfSparkline(cs, healthMeta),
     loadAll,
   });
 
@@ -261,6 +264,20 @@
     $('set-compact-dim').value = String(s.compactDimension);
     $('set-expanded-dim').value = String(s.expandedDimension);
     $('set-autofollow').checked = Boolean(s.autoFollow);
+    if ($('set-capture-timeout-ms')) {
+      const capTimeout = Math.max(500, Math.min(30000, Math.round(Number(s.captureTimeoutMs ?? 5000) || 5000)));
+      $('set-capture-timeout-ms').value = String(capTimeout);
+    }
+
+    const fgPolicy = ['background', 'allow-foreground', 'foreground'].includes(s.mcpForegroundPolicy)
+      ? s.mcpForegroundPolicy
+      : 'background';
+    document.querySelectorAll('#set-mcp-fg-policy [data-fg-policy]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.fgPolicy === fgPolicy);
+    });
+    if ($('set-mcp-text-only')) {
+      $('set-mcp-text-only').checked = Boolean(s.mcpTextOnly);
+    }
 
     const presetVal = `${s.virtualDisplayWidth}x${s.virtualDisplayHeight}`;
     const presetSelect = $('set-vdisp-preset');
@@ -382,6 +399,7 @@
       if (diagRes.ok && diagData?.ok) {
         state.diagnostics = diagData;
         diagnosticsCtrl.renderDiagnostics();
+        driverCtrl.renderDriverCockpit();
       }
     } catch (err) {
       showToast(t('toast.load_failed', { err: err.message }), { error: true });
@@ -809,6 +827,26 @@
     $('set-autofollow')?.addEventListener('change', (ev) => {
       savePatch({ autoFollow: ev.target.checked });
     });
+    $('set-capture-timeout-ms')?.addEventListener('change', (ev) => {
+      const raw = Number(ev.target.value);
+      if (!Number.isFinite(raw)) {
+        renderSettingsControls();
+        return;
+      }
+      const clamped = Math.max(500, Math.min(30000, Math.round(raw)));
+      ev.target.value = String(clamped);
+      savePatch({ captureTimeoutMs: clamped });
+    });
+    document.querySelectorAll('#set-mcp-fg-policy [data-fg-policy]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const val = btn.dataset.fgPolicy;
+        if (!val || state.settings?.mcpForegroundPolicy === val) return;
+        savePatch({ mcpForegroundPolicy: val });
+      });
+    });
+    $('set-mcp-text-only')?.addEventListener('change', (ev) => {
+      savePatch({ mcpTextOnly: Boolean(ev.target.checked) });
+    });
 
     $('set-vdisp-preset')?.addEventListener('change', (ev) => {
       const [w, h] = String(ev.target.value).split('x').map(Number);
@@ -835,7 +873,7 @@
       const blobUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = blobUrl;
-      a.download = `agy-computer-use-settings-v${BOOT.version || '0.7.2'}.json`;
+      a.download = `agy-computer-use-settings-v${BOOT.version || '0.8.0'}.json`;
       document.body.append(a);
       a.click();
       a.remove();

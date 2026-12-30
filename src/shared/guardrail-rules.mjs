@@ -5,37 +5,38 @@ import { parseRunStepItem } from '../pip/runtime-bridge.mjs';
 import { DEFAULT_SETTINGS } from './settings.mjs';
 
 export const WRITE_OR_INTERACTIVE_TOOLS = new Set([
-  // Desktop write & interactive tools
+  // cua-driver >= 0.88.0 desktop write & interactive tools
   'click',
-  'double_click',
-  'right_click',
+  'hover',
   'drag',
-  'move_cursor',
+  'scroll',
   'type_text',
   'press_key',
-  'hotkey',
   'set_value',
-  'scroll',
   'invoke_menu',
   'run_steps',
-  'run_script',
-  'launch_app',
   'kill_app',
+  'launch_app',
   'bring_to_front',
   'set_window_frame',
   'clipboard_write',
-  'replay_trajectory',
-  // Curated browser write & interactive tools
-  'page',
+  'agent_display',
+  'set_config',
+  'set_agent_cursor',
+  'start_recording',
+  'stop_recording',
+  // cua-driver >= 0.88.0 packed & browser tools
+  'apps',
+  'computer',
+  'browser',
   'browser_prepare',
-  'browser_navigate',
-  'browser_click',
-  'browser_type',
-  'browser_select',
-  'browser_dialog',
-  'browser_set_input_files',
-  'browser_download',
-  'browser_pointer',
+  'browser_cdp',
+  // Tolerated legacy macro tools
+  'hotkey',
+  'double_click',
+  'right_click',
+  'run_script',
+  'replay_trajectory',
 ]);
 
 export const PACKED_RECORDING_WRITE_ACTIONS = new Set([
@@ -47,10 +48,11 @@ export const PACKED_RECORDING_WRITE_ACTIONS = new Set([
 
 export const GUARDED_SENSITIVE_TOOLS = Object.freeze([
   'kill_app',
+  'clipboard_write',
+  'browser_cdp',
+  'set_config',
   'run_script',
   'replay_trajectory',
-  'clipboard_write',
-  'browser_set_input_files',
 ]);
 
 const PROTECTED_APP_ALIASES = Object.freeze({
@@ -66,14 +68,25 @@ export function isWriteOrInteractiveTool(toolName, args = null) {
   const cleanTool = toolName.trim();
   if (!cleanTool) return false;
   if (cleanTool === 'apps') {
-    return Boolean(args && typeof args === 'object' && typeof args.launch === 'string' && args.launch.trim());
+    if (!args || typeof args !== 'object') return false;
+    return Boolean(
+      (typeof args.launch === 'string' && args.launch.trim()) ||
+      args.focus === true,
+    );
   }
   if (cleanTool === 'computer') {
     return Boolean(args && typeof args === 'object' && Array.isArray(args.actions) && args.actions.length > 0);
   }
   if (cleanTool === 'browser') {
-    if (!args || typeof args !== 'object' || typeof args.action !== 'string') return false;
-    return isWriteOrInteractiveTool(args.action, args.arguments || null);
+    if (!args || typeof args !== 'object') return false;
+    if (Array.isArray(args.steps) && args.steps.length > 0) return true;
+    if (typeof args.profile === 'string' && args.profile.trim().toLowerCase().startsWith('isolated')) {
+      return true;
+    }
+    if (typeof args.action === 'string' && args.action.trim()) {
+      return isWriteOrInteractiveTool(args.action, args.arguments || null);
+    }
+    return false;
   }
   if (cleanTool === 'recording') {
     if (!args || typeof args !== 'object' || typeof args.action !== 'string') return false;
@@ -119,12 +132,8 @@ function extractKeyTokens(toolName, args = {}) {
     }
   };
 
-  if (toolName === 'hotkey') {
+  if (toolName === 'hotkey' || toolName === 'press_key') {
     pushParts(args.keys);
-    pushParts(args.modifiers);
-    pushParts(args.modifier);
-    pushParts(args.key);
-  } else if (toolName === 'press_key') {
     pushParts(args.modifiers);
     pushParts(args.modifier);
     pushParts(args.key);
@@ -146,11 +155,20 @@ export function detectDestructiveHotkey(toolName, args = {}) {
   if (set.has('cmd') && (set.has('backspace') || set.has('delete'))) {
     return { comboKey: 'cmd+backspace', label: 'Cmd+Backspace' };
   }
+  if (set.has('cmd') && set.has('shift') && set.has('q')) {
+    return { comboKey: 'cmd+shift+q', label: 'Cmd+Shift+Q' };
+  }
   if (set.has('cmd') && set.has('q')) {
     return { comboKey: 'cmd+q', label: 'Cmd+Q' };
   }
+  if (set.has('cmd') && set.has('w')) {
+    return { comboKey: 'cmd+w', label: 'Cmd+W' };
+  }
   if (set.has('cmd') && set.has('alt') && set.has('esc')) {
     return { comboKey: 'cmd+option+esc', label: 'Cmd+Option+Esc' };
+  }
+  if (set.has('alt') && set.has('f4')) {
+    return { comboKey: 'alt+f4', label: 'Alt+F4' };
   }
   if (set.has('ctrl') && set.has('alt') && (set.has('delete') || set.has('backspace'))) {
     return { comboKey: 'ctrl+alt+del', label: 'Ctrl+Alt+Del' };
@@ -746,6 +764,209 @@ function inspectRunScriptRisk(script, protectedApps, displayApp) {
   return null;
 }
 
+const BROWSER_SENSITIVE_URL_RE =
+  /(?:^|[^a-z0-9])(banking|onlinebank|bank(?:of|[.\-_/:]|$)|oauth2?|auth(?:enticat\w*|oriz\w*|n)?(?=$|[^a-z0-9])|sso(?=$|[^a-z0-9])|login|log-in|signin|sign-in|password|passwd|passkey|credential|2fa(?=$|[^a-z0-9])|mfa(?=$|[^a-z0-9])|totp(?=$|[^a-z0-9])|checkout|payment|billing|wallet|wire-?transfer|keychain|vault(?=$|[^a-z0-9]))/i;
+
+const BROWSER_SENSITIVE_SELECTOR_RE =
+  /(?:^|[^a-z0-9])(password|passwd|passcode|passkey|otp|totp|2fa|mfa|cvv|cvc|card[-_]?num(?:ber)?|credit[-_]?card|ssn|secret|api[-_]?key|private[-_]?key|pin[-_]?code|auth[-_]?token)(?:$|[^a-z0-9])/i;
+
+const BROWSER_EVAL_RISK_PATTERNS = Object.freeze([
+  { key: 'document.cookie', label: 'document.cookie', re: /\bdocument\s*(?:\.\s*cookie|\[\s*['"`]cookie['"`]\s*\])/i },
+  { key: 'localStorage', label: 'localStorage', re: /\blocalStorage\b|\[\s*['"`]localStorage['"`]\s*\]/i },
+  { key: 'sessionStorage', label: 'sessionStorage', re: /\bsessionStorage\b|\[\s*['"`]sessionStorage['"`]\s*\]/i },
+  { key: 'indexedDB', label: 'indexedDB', re: /\bindexedDB\b/i },
+  { key: 'fetch', label: 'fetch()', re: /\bfetch\s*\(/i },
+  { key: 'XMLHttpRequest', label: 'XMLHttpRequest', re: /\bXMLHttpRequest\b/i },
+  { key: 'sendBeacon', label: 'sendBeacon()', re: /\bsendBeacon\s*\(/i },
+  { key: 'WebSocket', label: 'WebSocket', re: /\bnew\s+WebSocket\s*\(/i },
+  { key: 'window.close', label: 'window.close()', re: /\bwindow\s*(?:\.\s*close|\[\s*['"`]close['"`]\s*\])\s*\(/i },
+  { key: 'delete', label: 'delete', re: /\bdelete\b|\.\s*delete\s*\(/i },
+  { key: 'dynamic_eval', label: 'eval/Function', re: /\b(?:eval|Function)\s*\(/i },
+]);
+
+const HIGH_RISK_CDP_METHODS = new Map([
+  ['network.getcookies', 'Network.getCookies'],
+  ['network.getallcookies', 'Network.getAllCookies'],
+  ['network.setcookie', 'Network.setCookie'],
+  ['network.setcookies', 'Network.setCookies'],
+  ['network.deletecookies', 'Network.deleteCookies'],
+  ['network.clearbrowsercookies', 'Network.clearBrowserCookies'],
+  ['storage.getcookies', 'Storage.getCookies'],
+  ['storage.setcookies', 'Storage.setCookies'],
+  ['storage.clearcookies', 'Storage.clearCookies'],
+  ['storage.cleardatafororigin', 'Storage.clearDataForOrigin'],
+  ['runtime.evaluate', 'Runtime.evaluate'],
+  ['runtime.callfunctionon', 'Runtime.callFunctionOn'],
+  ['browser.close', 'Browser.close'],
+  ['dom.setfileinputfiles', 'DOM.setFileInputFiles'],
+  ['page.addscripttoevaluateonnewdocument', 'Page.addScriptToEvaluateOnNewDocument'],
+]);
+
+function inspectBrowserNavigateRisk(rawUrl, sensitiveKeywords, displayApp, sourceLabel = 'browser navigate') {
+  const urlStr = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  if (!urlStr) return null;
+  if (/^\s*javascript\s*:/i.test(urlStr)) {
+    return {
+      highRisk: true,
+      category: 'browser_eval',
+      signature: 'browser_navigate:javascript_url',
+      summary: displayApp ? `${sourceLabel} javascript: URL (${displayApp})` : `${sourceLabel} javascript: URL`,
+      matchedApp: displayApp || null,
+    };
+  }
+  const userKw = matchSensitiveKeyword([urlStr], sensitiveKeywords);
+  if (userKw) {
+    return {
+      highRisk: true,
+      category: 'sensitive_keyword',
+      signature: `sensitive_keyword:${userKw.toLowerCase()}`,
+      summary: displayApp
+        ? `${sourceLabel} on sensitive context "${userKw}" (${displayApp})`
+        : `${sourceLabel} on sensitive context "${userKw}"`,
+      matchedKeyword: userKw,
+      matchedApp: displayApp || null,
+    };
+  }
+  const builtInMatch = urlStr.match(BROWSER_SENSITIVE_URL_RE);
+  if (builtInMatch) {
+    const matchedTerm = String(builtInMatch[1] || '').replace(/[.\-_/:]+$/, '').toLowerCase();
+    return {
+      highRisk: true,
+      category: 'sensitive_keyword',
+      signature: `sensitive_url:${matchedTerm}`,
+      summary: displayApp
+        ? `${sourceLabel} to sensitive URL "${matchedTerm}" (${displayApp})`
+        : `${sourceLabel} to sensitive URL "${matchedTerm}"`,
+      matchedKeyword: matchedTerm,
+      matchedApp: displayApp || null,
+    };
+  }
+  return null;
+}
+
+function inspectBrowserEvalRisk(rawCode, sensitiveKeywords, displayApp) {
+  const code = typeof rawCode === 'string' ? rawCode.trim() : '';
+  if (!code) return null;
+  for (const pat of BROWSER_EVAL_RISK_PATTERNS) {
+    if (pat.re.test(code)) {
+      return {
+        highRisk: true,
+        category: 'browser_eval',
+        signature: `browser_eval:${pat.key}`,
+        summary: displayApp
+          ? `browser eval (${pat.label}) (${displayApp})`
+          : `browser eval (${pat.label})`,
+        matchedApp: displayApp || null,
+      };
+    }
+  }
+  const userKw = matchSensitiveKeyword([code], sensitiveKeywords);
+  if (userKw) {
+    return {
+      highRisk: true,
+      category: 'sensitive_keyword',
+      signature: `sensitive_keyword:${userKw.toLowerCase()}`,
+      summary: displayApp
+        ? `browser eval on sensitive context "${userKw}" (${displayApp})`
+        : `browser eval on sensitive context "${userKw}"`,
+      matchedKeyword: userKw,
+      matchedApp: displayApp || null,
+    };
+  }
+  return null;
+}
+
+function inspectBrowserCdpRisk(rawMethod, params, sensitiveKeywords, displayApp, sourceLabel = 'browser_cdp') {
+  const method = typeof rawMethod === 'string' ? rawMethod.trim() : '';
+  if (!method) return null;
+  const methodLower = method.toLowerCase();
+  const canonicalHighRisk = HIGH_RISK_CDP_METHODS.get(methodLower);
+  if (canonicalHighRisk) {
+    return {
+      highRisk: true,
+      category: 'browser_cdp',
+      signature: `browser_cdp:${canonicalHighRisk.toLowerCase()}`,
+      summary: displayApp
+        ? `${sourceLabel} ${canonicalHighRisk} (${displayApp})`
+        : `${sourceLabel} ${canonicalHighRisk}`,
+      matchedMethod: canonicalHighRisk,
+      matchedApp: displayApp || null,
+    };
+  }
+  if (methodLower === 'page.navigate' || methodLower === 'target.createtarget') {
+    const navUrl = params && typeof params === 'object' ? params.url : '';
+    const navRisk = inspectBrowserNavigateRisk(
+      navUrl,
+      sensitiveKeywords,
+      displayApp,
+      `${sourceLabel} ${method}`,
+    );
+    if (navRisk) return navRisk;
+  }
+  return null;
+}
+
+function inspectBrowserTypeStepRisk(typeStep, sensitiveKeywords, displayApp) {
+  if (!typeStep || typeof typeStep !== 'object' || Array.isArray(typeStep)) return null;
+  const selector = typeof typeStep.selector === 'string' ? typeStep.selector.trim() : '';
+  const text = typeof typeStep.text === 'string' ? typeStep.text : '';
+  // Privacy invariant: NEVER embed raw typed `text` into guardrail summary or signature.
+  const userKw = matchSensitiveKeyword([selector, text], sensitiveKeywords);
+  if (userKw) {
+    return {
+      highRisk: true,
+      category: 'sensitive_keyword',
+      signature: `sensitive_keyword:${userKw.toLowerCase()}`,
+      summary: displayApp
+        ? `browser type on sensitive context "${userKw}" (${displayApp})`
+        : `browser type on sensitive context "${userKw}"`,
+      matchedKeyword: userKw,
+      matchedApp: displayApp || null,
+    };
+  }
+  if (selector) {
+    const selMatch = selector.match(BROWSER_SENSITIVE_SELECTOR_RE);
+    if (selMatch) {
+      const matchedField = String(selMatch[1] || '').toLowerCase();
+      return {
+        highRisk: true,
+        category: 'sensitive_keyword',
+        signature: `sensitive_input:${matchedField}`,
+        summary: displayApp
+          ? `browser type into sensitive field "${matchedField}" (${displayApp})`
+          : `browser type into sensitive field "${matchedField}"`,
+        matchedKeyword: matchedField,
+        matchedApp: displayApp || null,
+      };
+    }
+  }
+  return null;
+}
+
+function inspectBrowserStepsRisk(steps, sensitiveKeywords, displayApp) {
+  if (!Array.isArray(steps)) return null;
+  for (const step of steps) {
+    if (!step || typeof step !== 'object' || Array.isArray(step)) continue;
+    if (typeof step.navigate === 'string') {
+      const navRisk = inspectBrowserNavigateRisk(step.navigate, sensitiveKeywords, displayApp, 'browser -> navigate');
+      if (navRisk) return navRisk;
+    }
+    if (typeof step.eval === 'string') {
+      const evalRisk = inspectBrowserEvalRisk(step.eval, sensitiveKeywords, displayApp);
+      if (evalRisk) return evalRisk;
+    }
+    if (typeof step.cdp === 'string') {
+      const cdpRisk = inspectBrowserCdpRisk(step.cdp, step.params, sensitiveKeywords, displayApp, 'browser -> cdp');
+      if (cdpRisk) return cdpRisk;
+    }
+    if (step.type && typeof step.type === 'object') {
+      const typeRisk = inspectBrowserTypeStepRisk(step.type, sensitiveKeywords, displayApp);
+      if (typeRisk) return typeRisk;
+    }
+  }
+  return null;
+}
+
 /**
  * Pure deterministic static classifier shared by Sidecar `/api/agent/preflight` and MCP proxy
  * (so MCP proxy can fail-closed when Sidecar is offline!).
@@ -805,6 +1026,36 @@ export function classifyGuardrailAction({
       summary: displayApp ? `clipboard_write (${displayApp})` : 'clipboard_write',
       matchedApp: displayApp || null,
     };
+  }
+
+  if (cleanTool === 'set_config' && isToolExplicitlyGuarded('set_config')) {
+    return {
+      highRisk: true,
+      category: 'sensitive_tool',
+      signature: 'tool:set_config',
+      summary: displayApp ? `set_config (${displayApp})` : 'set_config',
+      matchedApp: displayApp || null,
+    };
+  }
+
+  if (cleanTool === 'browser_cdp') {
+    const cdpRisk = inspectBrowserCdpRisk(
+      safeArgs.method ?? safeArgs.cdp,
+      safeArgs.params,
+      sensitiveKeywords,
+      displayApp,
+      'browser_cdp',
+    );
+    if (cdpRisk) return cdpRisk;
+    if (isToolExplicitlyGuarded('browser_cdp')) {
+      return {
+        highRisk: true,
+        category: 'sensitive_tool',
+        signature: 'tool:browser_cdp',
+        summary: displayApp ? `browser_cdp (${displayApp})` : 'browser_cdp',
+        matchedApp: displayApp || null,
+      };
+    }
   }
 
   if (cleanTool === 'browser_set_input_files' && isToolExplicitlyGuarded('browser_set_input_files')) {
@@ -907,6 +1158,21 @@ export function classifyGuardrailAction({
         }
       }
     }
+  }
+
+  if (cleanTool === 'browser' && Array.isArray(safeArgs.steps) && safeArgs.steps.length > 0) {
+    const matchedBrowserApp = matchProtectedApp(candidateApps, protectedApps);
+    if (matchedBrowserApp) {
+      return {
+        highRisk: true,
+        category: 'protected_app',
+        signature: `protected_app:${matchedBrowserApp.toLowerCase()}`,
+        summary: `browser on protected app ${matchedBrowserApp}`,
+        matchedApp: matchedBrowserApp,
+      };
+    }
+    const browserStepsRisk = inspectBrowserStepsRisk(safeArgs.steps, sensitiveKeywords, displayApp);
+    if (browserStepsRisk) return browserStepsRisk;
   }
 
   if (cleanTool === 'browser' && depth < 4 && typeof safeArgs.action === 'string' && safeArgs.action.trim()) {

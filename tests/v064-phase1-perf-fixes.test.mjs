@@ -5,7 +5,6 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
-import { CuaError } from '../src/cua/bridge.mjs';
 import { DiscoveryService } from '../src/cua/discovery.mjs';
 import { FrameCaptureService } from '../src/cua/capture.mjs';
 import { classifyGuardrailAction, isWriteOrInteractiveTool } from '../src/sidecar/coop.mjs';
@@ -103,32 +102,55 @@ test('Phase 1: DiscoveryService.listWindowsOnly skips sessions/permissions, cach
   assert.equal(dispCalls, 2);
 });
 
-test('Phase 1: FrameCaptureService.clearCache preserves legacyCaptureSchema until resetDriverSchema', async () => {
+test('Phase 1: FrameCaptureService forwards 0.88.2 capture_timeout_ms & region, bypasses microCache for region, and evicts on clearCache', async () => {
   const calls = [];
-  const pngB64 = Buffer.from('fake-png-bytes').toString('base64');
+  const jpegB64 = Buffer.from('fake-jpeg-bytes').toString('base64');
   const bridge = {
     callTool: async (_tool, args) => {
       calls.push({ ...args });
-      if ('screenshot_format' in args) {
-        throw new CuaError('INVALID_ARGUMENT', 'unknown field `screenshot_format`');
-      }
       return {
-        content: [{ type: 'image', data: pngB64, mimeType: 'image/png' }],
-        structuredContent: { screenshot_width: 800, screenshot_height: 600 },
+        content: [{ type: 'image', data: jpegB64, mimeType: 'image/jpeg' }],
+        structuredContent: {
+          screenshot_width: args.region ? args.region.width : 800,
+          screenshot_height: args.region ? args.region.height : 600,
+          capture_backend: 'sck',
+          capture_timed_out: false,
+          timings_ms: { capture_total: 12, encode: 4 },
+        },
       };
     },
   };
-  const cap = new FrameCaptureService(bridge, { microCacheTtlMs: 0 });
-  await cap.capture({ pid: 1, windowId: 2, format: 'jpeg' });
-  assert.equal(calls.length, 2, 'first capture detects legacy schema and retries once');
+  const cap = new FrameCaptureService(bridge, { microCacheTtlMs: 5_000 });
 
+  // First full-window capture clamps capture_timeout_ms (500..30000) and populates micro-cache
+  const f1 = await cap.capture({ pid: 1, windowId: 2, format: 'jpeg', captureTimeoutMs: 100 });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].max_image_dimension, 680);
+  assert.equal(calls[0].screenshot_format, 'jpeg');
+  assert.equal(calls[0].capture_timeout_ms, 500, 'capture_timeout_ms below 500 must clamp to 500');
+  assert.equal('region' in calls[0], false);
+  assert.equal(f1.captureBackend, 'sck');
+  assert.deepEqual(f1.timingsMs, { capture_total: 12, encode: 4 });
+
+  // Identical full-window request hits micro-cache without calling bridge
+  await cap.capture({ pid: 1, windowId: 2, format: 'jpeg', captureTimeoutMs: 100 });
+  assert.equal(calls.length, 1, 'warm full-window frame must be served from micro-cache');
+
+  // Native pre-resize region crop bypasses micro-cache and forwards region + clamped timeout
+  const region = { x: 10, y: 20, width: 300, height: 200 };
+  const fRegion = await cap.capture({ pid: 1, windowId: 2, format: 'jpeg', region, captureTimeoutMs: 99_999 });
+  assert.equal(calls.length, 2, 'region crop must bypass full-window micro-cache');
+  assert.deepEqual(calls[1].region, region);
+  assert.equal(calls[1].capture_timeout_ms, 30_000, 'capture_timeout_ms above 30000 must clamp to 30000');
+  assert.equal(fRegion.width, 300);
+  assert.equal(fRegion.height, 200);
+
+  // clearCache evicts cached full-window frames; resetDriverSchema stays a safe no-op hook
   cap.clearCache();
-  await cap.capture({ pid: 1, windowId: 2, format: 'jpeg' });
-  assert.equal(calls.length, 3, 'clearCache MUST preserve legacyCaptureSchema (no redundant error retry)');
-
   cap.resetDriverSchema();
-  await cap.capture({ pid: 1, windowId: 2, format: 'jpeg' });
-  assert.equal(calls.length, 5, 'resetDriverSchema re-probes modern schema after driver swap');
+  await cap.capture({ pid: 1, windowId: 2, format: 'jpeg', captureTimeoutMs: 2_500 });
+  assert.equal(calls.length, 3, 'clearCache must evict cached frames so next capture re-fetches');
+  assert.equal(calls[2].capture_timeout_ms, 2_500);
 });
 
 test('Phase 1: coop guards replay_trajectory and packed recording write actions', () => {
@@ -151,7 +173,7 @@ test('Phase 1: coop guards replay_trajectory and packed recording write actions'
   assert.equal(packedRisk.category, 'replay_trajectory');
 });
 
-test('Phase 1: proxy cancels queued read & annotate_screen without forwarding upstream, probes cursor on packed downgrade, and preserves raw response line', async () => {
+test('Phase 1: proxy cancels queued read & annotate_screen without forwarding upstream, probes cursor on desktop profile, and preserves raw response line', async () => {
   const { child, received } = createFakeUpstream();
   const inStream = new PassThrough();
   const outStream = new PassThrough();
@@ -174,10 +196,9 @@ test('Phase 1: proxy cancels queued read & annotate_screen without forwarding up
     inStream,
     outStream,
     errStream,
-    profile: 'packed',
+    profile: 'desktop',
     binaryPath: '/fake/cua-driver',
     spawnFn: () => child,
-    probeManifest: () => ({ supportsPackedMcp: false }),
     onPreflight: () =>
       new Promise((resolve) => {
         releasePreflight = () => resolve({ reachable: true, allow: true });
@@ -216,7 +237,7 @@ test('Phase 1: proxy cancels queued read & annotate_screen without forwarding up
   assert.equal(received.some((m) => m.id === 12), false, 'cancelled queued read call must not forward upstream');
   assert.equal(received.some((m) => m.id === 10), true, 'write call 10 must dispatch upstream');
 
-  // Verify raw passthrough + cursor probe on packed->legacy downgrade!
+  // Verify raw passthrough + cursor probe on desktop profile!
   const rawUpstreamLine = '{"jsonrpc":"2.0","id":10,"result":{"content":[{"type":"text","text":"ok"}],"structuredContent":{"ok":true,"extraSpace":  1}}}';
   child.stdout.write(`${rawUpstreamLine}\n`);
   await new Promise((r) => setTimeout(r, 30));
@@ -224,7 +245,7 @@ test('Phase 1: proxy cancels queued read & annotate_screen without forwarding up
   assert.ok(clientLines.includes(rawUpstreamLine), 'unmodified upstream JSON line must pass through byte-exact without re-serialization');
   assert.ok(
     received.some((m) => m.method === 'tools/call' && m.params?.name === 'get_agent_cursor_state'),
-    'packedDowngradedToLegacy must still fire classic get_agent_cursor_state cursor probe',
+    'desktop profile click must fire classic get_agent_cursor_state cursor probe',
   );
 
   proxy.close();

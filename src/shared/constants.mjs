@@ -16,7 +16,7 @@ function loadPackageVersion() {
   } catch {
     // Fall back to default version if package.json cannot be read.
   }
-  return '0.7.2';
+  return '0.8.0';
 }
 
 export const PLUGIN_ID = 'agy-computer-use';

@@ -424,7 +424,7 @@ test('v0.3.25 disk hot-reload watcher defers restart while recording or PiP runs
   }
 });
 
-test('v0.3.25 granular discovery.invalidateWindows() and 12 desktop+browser action labels', async () => {
+test('v0.3.25 granular discovery.invalidateWindows() and canonical 0.88.2 browser action labels', async () => {
   const dir = makeTempDir();
   try {
     const settingsStore = createSettingsStore({ filePath: join(dir, 'settings.json') });
@@ -456,30 +456,26 @@ test('v0.3.25 granular discovery.invalidateWindows() and 12 desktop+browser acti
     assert.equal(invalidateWindowsCalls, 1);
     assert.equal(fullInvalidateCalls, 0);
 
-    await mgr.reportActivity({ tool: 'browser_navigate', pid: 101, windowId: 201, app: 'Safari', session: 'br-1' });
+    await mgr.reportActivity({ tool: 'browser_prepare', pid: 101, windowId: 201, app: 'Safari', session: 'br-1' });
     assert.equal(invalidateWindowsCalls, 2);
     assert.equal(fullInvalidateCalls, 0);
-    assert.equal(mgr.getStatus().actionLabel, '正在打开网页 · Safari');
+    assert.equal(mgr.getStatus().actionLabel, '正在准备浏览器 · Safari');
 
     const browserTools = [
-      'page',
-      'get_browser_state',
       'browser_prepare',
-      'browser_navigate',
-      'browser_motion_policy',
-      'browser_click',
-      'browser_type',
-      'browser_select',
-      'browser_dialog',
-      'browser_set_input_files',
-      'browser_download',
-      'browser_pointer',
+      'get_browser_state',
+      'browser_cdp',
+      'browser',
     ];
     for (const tool of browserTools) {
       const label = formatActionLabel(tool, 'Chrome');
       assert.ok(!label.startsWith('正在执行 '), `expected dedicated Chinese label for ${tool}, got: ${label}`);
       assert.ok(label.endsWith(' · Chrome'));
     }
+    assert.equal(
+      formatActionLabel('browser', 'Chrome', { browserProfile: 'isolated', stepCount: 2 }),
+      '正在操控浏览器（隔离模式·2步） · Chrome',
+    );
 
     await mgr.destroy();
   } finally {

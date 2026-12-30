@@ -555,6 +555,8 @@ export class DiscoveryService {
   }
 }
 
+const VALID_ACCESSIBILITY_SCOPES = new Set(['all_apps', 'per_app']);
+
 export function normalizePermissions(raw) {
   if (!raw || typeof raw !== 'object') return null;
 
@@ -571,6 +573,17 @@ export function normalizePermissions(raw) {
   // Fail closed: do not fabricate `true` if the payload has no recognized permission fields.
   if (acc === undefined && scr === undefined) return null;
 
+  const scopeRaw =
+    raw.accessibility_scope ??
+    raw.accessibilityScope ??
+    raw.permissions?.accessibility_scope ??
+    raw.permissions?.accessibilityScope ??
+    null;
+  const accessibilityScope =
+    typeof scopeRaw === 'string' && VALID_ACCESSIBILITY_SCOPES.has(scopeRaw.trim().toLowerCase())
+      ? scopeRaw.trim().toLowerCase()
+      : null;
+
   const inputMonitoringRaw =
     raw.input_monitoring ??
     raw.inputMonitoring ??
@@ -583,6 +596,7 @@ export function normalizePermissions(raw) {
   return {
     accessibility: Boolean(acc),
     screenRecording: Boolean(scr),
+    ...(accessibilityScope !== null ? { accessibilityScope } : {}),
     ...(typeof inputMonitoringRaw === 'boolean' ? { inputMonitoring: inputMonitoringRaw } : {}),
     ...(typeof secureInputRaw === 'boolean' ? { secureEventInputEnabled: secureInputRaw } : {}),
     raw,

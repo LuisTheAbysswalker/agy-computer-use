@@ -4,6 +4,9 @@ import { execFile, spawn } from 'node:child_process';
 import { statSync } from 'node:fs';
 import { promisify } from 'node:util';
 import {
+  MIN_SUPPORTED_CUA_DRIVER_VERSION,
+  compareSemver,
+  isDriverVersionSupported,
   parseCuaDriverManifestJson,
   probeCuaDriverManifest,
   resolveCuaDriverBinary,
@@ -16,38 +19,49 @@ import {
   RPC_INIT_TIMEOUT_MS,
 } from '../shared/constants.mjs';
 import { NdjsonLineFramer } from '../shared/ndjson.mjs';
-import { normalizeOnOff, normalizeTriState } from '../shared/parse-utils.mjs';
 import { terminateChildProcess } from '../shared/process.mjs';
 
 const execFileAsync = promisify(execFile);
 const SESSION_UNSAFE_RE = /[\u0000-\u0020\u007f\s]/;
+const GRANT_SCOPE_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
+const BROWSER_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/i;
+const VALID_ACCESSIBILITY_SCOPES = new Set(['all_apps', 'per_app']);
 
 export const VALID_DRIVER_CHANNELS = Object.freeze(['stable', 'nightly']);
-export const VALID_CURSOR_STYLES = Object.freeze([
-  'signature_arc',
-  'spring_settle',
-  'magnetic',
-  'comet_swoop',
-  'adaptive',
-  'classic',
-  'default',
-]);
-export const VALID_CURSOR_TIMINGS = Object.freeze(['native', 'fitts', 'fixed', 'steady', 'default']);
-export const VALID_CURSOR_EFFECT_KEYS = Object.freeze(['trail', 'glow', 'magnet', 'ripple', 'squish']);
-export const VALID_CURSOR_EFFECT_VALUES = Object.freeze(['on', 'off', 'default']);
-export const VALID_CURSOR_BADGES = Object.freeze(['minimal', 'verbose', 'off', 'default']);
-export const VALID_CURSOR_TOGGLES = Object.freeze(['on', 'off', 'default']);
-export const VALID_CURSOR_ROTATES = Object.freeze(['heading', 'lean', 'off', 'default']);
+export const VALID_CURSOR_BADGES = Object.freeze(['minimal', 'verbose', 'off']);
+export const VALID_IMAGE_FORMATS = Object.freeze(['png', 'jpeg', 'default']);
 
-const ALLOWED_CURSOR_PATCH_KEYS = new Set([
+const ALLOWED_DRIVER_CONFIG_KEYS = new Set([
   'reset',
-  'style',
-  'timing',
-  'effects',
+  'agentCursorEnabled',
+  'agentCursor',
+  'agent_cursor',
+  'cursorBadges',
   'badges',
-  'float',
-  'halo',
-  'rotate',
+  'cursor',
+  'imageFormat',
+  'imageQuality',
+  'image',
+  'maxImageDimension',
+  'max_image_dimension',
+  'windowState',
+  'getWindowState',
+  'get_window_state',
+  'maxElements',
+  'maxDepth',
+  'timeoutMs',
+]);
+
+const ALLOWED_AGENT_CURSOR_KEYS = new Set(['enabled']);
+const ALLOWED_CURSOR_KEYS = new Set(['badges']);
+const ALLOWED_IMAGE_KEYS = new Set(['format', 'quality']);
+const ALLOWED_WINDOW_STATE_KEYS = new Set([
+  'maxElements',
+  'max_elements',
+  'maxDepth',
+  'max_depth',
+  'timeoutMs',
+  'timeout_ms',
 ]);
 
 function safeParseJson(text) {
@@ -59,6 +73,45 @@ function safeParseJson(text) {
   }
 }
 
+function assertPlainSubObject(val, label, allowedKeys) {
+  if (!val || typeof val !== 'object' || Array.isArray(val)) {
+    throw new CuaError('INVALID_ARGUMENT', `${label} must be a JSON object`);
+  }
+  for (const key of Object.keys(val)) {
+    if (!allowedKeys.has(key)) {
+      throw new CuaError('INVALID_ARGUMENT', `Unknown ${label} config key "${key}"`);
+    }
+  }
+}
+
+function pickSinglePatchValue(label, candidates) {
+  const present = candidates.filter((v) => v !== undefined);
+  if (present.length === 0) return undefined;
+  const first = present[0];
+  for (let i = 1; i < present.length; i += 1) {
+    if (present[i] !== first) {
+      throw new CuaError('INVALID_ARGUMENT', `Conflicting values provided for ${label}`);
+    }
+  }
+  return first;
+}
+
+function parseStrictConfigInt(raw, label, predicate) {
+  if (
+    typeof raw === 'boolean' ||
+    raw === null ||
+    raw === undefined ||
+    (typeof raw === 'string' && !raw.trim())
+  ) {
+    throw new CuaError('INVALID_ARGUMENT', `Invalid ${label} value "${String(raw)}"`);
+  }
+  const num = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isInteger(num) || !predicate(num)) {
+    throw new CuaError('INVALID_ARGUMENT', `Invalid ${label} value "${String(raw)}"`);
+  }
+  return num;
+}
+
 export function validateDriverChannel(channel) {
   if (typeof channel !== 'string' || !VALID_DRIVER_CHANNELS.includes(channel)) {
     throw new CuaError('INVALID_ARGUMENT', 'channel must be "stable" or "nightly"');
@@ -66,14 +119,26 @@ export function validateDriverChannel(channel) {
   return channel;
 }
 
-export function validateCursorConfigPatch(patch) {
+/**
+ * Validate and translate a `cua-driver >= 0.88.0` config patch into exact CLI argument arrays.
+ * Supports `{ reset: true }` (`config reset`) and any combination of:
+ * - `agent_cursor.enabled` (`true` | `false`)
+ * - `cursor.badges` (`minimal` | `verbose` | `off`)
+ * - `image.format` (`png` | `jpeg` | `default`)
+ * - `image.quality` (`1..95` | `default`)
+ * - `max_image_dimension` (`256..4096` | `default`)
+ * - `get_window_state.max_elements` (`0..5000` | `default`)
+ * - `get_window_state.max_depth` (`0..25` | `default`)
+ * - `get_window_state.timeout_ms` (`0` or `100..120000` | `default`)
+ */
+export function buildDriverConfigCommands(patch) {
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
-    throw new CuaError('INVALID_ARGUMENT', 'cursor config payload must be a JSON object');
+    throw new CuaError('INVALID_ARGUMENT', 'driver config payload must be a JSON object');
   }
 
   for (const key of Object.keys(patch)) {
-    if (!ALLOWED_CURSOR_PATCH_KEYS.has(key)) {
-      throw new CuaError('INVALID_ARGUMENT', `Unknown cursor config key "${key}"`);
+    if (!ALLOWED_DRIVER_CONFIG_KEYS.has(key)) {
+      throw new CuaError('INVALID_ARGUMENT', `Unknown driver config key "${key}"`);
     }
   }
 
@@ -82,142 +147,343 @@ export function validateCursorConfigPatch(patch) {
       throw new CuaError('INVALID_ARGUMENT', 'reset must be a boolean');
     }
     if (patch.reset === true) {
-      return [
-        ['config', 'set', 'cursor.motion', 'default'],
-        ['config', 'set', 'cursor.badges', 'default'],
-        ['config', 'set', 'cursor.float', 'default'],
-        ['config', 'set', 'cursor.halo', 'default'],
-        ['config', 'set', 'cursor.rotate', 'default'],
-      ];
+      return [['config', 'reset']];
     }
+  }
+
+  if (patch.agentCursor !== undefined) {
+    assertPlainSubObject(patch.agentCursor, 'agentCursor', ALLOWED_AGENT_CURSOR_KEYS);
+  }
+  if (patch.agent_cursor !== undefined) {
+    assertPlainSubObject(patch.agent_cursor, 'agent_cursor', ALLOWED_AGENT_CURSOR_KEYS);
+  }
+  if (patch.cursor !== undefined) {
+    assertPlainSubObject(patch.cursor, 'cursor', ALLOWED_CURSOR_KEYS);
+  }
+  if (patch.image !== undefined) {
+    assertPlainSubObject(patch.image, 'image', ALLOWED_IMAGE_KEYS);
+  }
+  if (patch.windowState !== undefined) {
+    assertPlainSubObject(patch.windowState, 'windowState', ALLOWED_WINDOW_STATE_KEYS);
+  }
+  if (patch.getWindowState !== undefined) {
+    assertPlainSubObject(patch.getWindowState, 'getWindowState', ALLOWED_WINDOW_STATE_KEYS);
+  }
+  if (patch.get_window_state !== undefined) {
+    assertPlainSubObject(patch.get_window_state, 'get_window_state', ALLOWED_WINDOW_STATE_KEYS);
   }
 
   const commands = [];
 
-  if (patch.style !== undefined) {
-    if (typeof patch.style !== 'string' || !VALID_CURSOR_STYLES.includes(patch.style)) {
-      throw new CuaError('INVALID_ARGUMENT', `Invalid cursor style "${String(patch.style)}"`);
+  const agentCursorEnabled = pickSinglePatchValue('agent_cursor.enabled', [
+    patch.agentCursorEnabled,
+    patch.agentCursor?.enabled,
+    patch.agent_cursor?.enabled,
+  ]);
+  if (agentCursorEnabled !== undefined) {
+    if (typeof agentCursorEnabled !== 'boolean') {
+      throw new CuaError('INVALID_ARGUMENT', 'agent_cursor.enabled must be a boolean');
     }
-    commands.push(['config', 'set', 'cursor.motion.style', patch.style]);
+    commands.push(['config', 'set', 'agent_cursor.enabled', agentCursorEnabled ? 'true' : 'false']);
   }
 
-  if (patch.timing !== undefined) {
-    if (typeof patch.timing !== 'string' || !VALID_CURSOR_TIMINGS.includes(patch.timing)) {
-      throw new CuaError('INVALID_ARGUMENT', `Invalid cursor timing "${String(patch.timing)}"`);
+  const cursorBadges = pickSinglePatchValue('cursor.badges', [
+    patch.cursorBadges,
+    patch.badges,
+    patch.cursor?.badges,
+  ]);
+  if (cursorBadges !== undefined) {
+    if (typeof cursorBadges !== 'string' || !VALID_CURSOR_BADGES.includes(cursorBadges)) {
+      throw new CuaError('INVALID_ARGUMENT', `Invalid cursor.badges value "${String(cursorBadges)}"`);
     }
-    const cliVal = patch.timing === 'steady' ? 'default' : patch.timing;
-    commands.push(['config', 'set', 'cursor.motion.timing', cliVal]);
+    commands.push(['config', 'set', 'cursor.badges', cursorBadges]);
   }
 
-  if (patch.effects !== undefined) {
-    if (!patch.effects || typeof patch.effects !== 'object' || Array.isArray(patch.effects)) {
-      throw new CuaError('INVALID_ARGUMENT', 'effects must be an object mapping effect keys to on|off|default');
+  const imageFormat = pickSinglePatchValue('image.format', [
+    patch.imageFormat,
+    patch.image?.format,
+  ]);
+  if (imageFormat !== undefined) {
+    if (typeof imageFormat !== 'string' || !VALID_IMAGE_FORMATS.includes(imageFormat)) {
+      throw new CuaError('INVALID_ARGUMENT', `Invalid image.format value "${String(imageFormat)}"`);
     }
-    for (const [ek, ev] of Object.entries(patch.effects)) {
-      if (!VALID_CURSOR_EFFECT_KEYS.includes(ek)) {
-        throw new CuaError('INVALID_ARGUMENT', `Unknown cursor effect key "${ek}"`);
-      }
-      if (typeof ev !== 'string' || !VALID_CURSOR_EFFECT_VALUES.includes(ev)) {
-        throw new CuaError('INVALID_ARGUMENT', `Invalid cursor effect value "${String(ev)}" for "${ek}"`);
-      }
-      commands.push(['config', 'set', `cursor.motion.effects.${ek}`, ev]);
+    commands.push(['config', 'set', 'image.format', imageFormat]);
+  }
+
+  const imageQuality = pickSinglePatchValue('image.quality', [
+    patch.imageQuality,
+    patch.image?.quality,
+  ]);
+  if (imageQuality !== undefined) {
+    if (imageQuality === 'default') {
+      commands.push(['config', 'set', 'image.quality', 'default']);
+    } else {
+      const q = parseStrictConfigInt(imageQuality, 'image.quality', (n) => n >= 1 && n <= 95);
+      commands.push(['config', 'set', 'image.quality', String(q)]);
     }
   }
 
-  if (patch.badges !== undefined) {
-    if (typeof patch.badges !== 'string' || !VALID_CURSOR_BADGES.includes(patch.badges)) {
-      throw new CuaError('INVALID_ARGUMENT', `Invalid cursor badges value "${String(patch.badges)}"`);
+  const maxImageDimension = pickSinglePatchValue('max_image_dimension', [
+    patch.maxImageDimension,
+    patch.max_image_dimension,
+  ]);
+  if (maxImageDimension !== undefined) {
+    if (maxImageDimension === 'default') {
+      commands.push(['config', 'set', 'max_image_dimension', 'default']);
+    } else {
+      const dim = parseStrictConfigInt(maxImageDimension, 'max_image_dimension', (n) => n >= 256 && n <= 4096);
+      commands.push(['config', 'set', 'max_image_dimension', String(dim)]);
     }
-    commands.push(['config', 'set', 'cursor.badges', patch.badges]);
   }
 
-  if (patch.float !== undefined) {
-    if (typeof patch.float !== 'string' || !VALID_CURSOR_TOGGLES.includes(patch.float)) {
-      throw new CuaError('INVALID_ARGUMENT', `Invalid cursor float value "${String(patch.float)}"`);
+  const maxElements = pickSinglePatchValue('get_window_state.max_elements', [
+    patch.maxElements,
+    patch.windowState?.maxElements,
+    patch.windowState?.max_elements,
+    patch.getWindowState?.maxElements,
+    patch.getWindowState?.max_elements,
+    patch.get_window_state?.maxElements,
+    patch.get_window_state?.max_elements,
+  ]);
+  if (maxElements !== undefined) {
+    if (maxElements === 'default') {
+      commands.push(['config', 'set', 'get_window_state.max_elements', 'default']);
+    } else {
+      const val = parseStrictConfigInt(maxElements, 'get_window_state.max_elements', (n) => n >= 0 && n <= 5000);
+      commands.push(['config', 'set', 'get_window_state.max_elements', String(val)]);
     }
-    commands.push(['config', 'set', 'cursor.float', patch.float]);
   }
 
-  if (patch.halo !== undefined) {
-    if (typeof patch.halo !== 'string' || !VALID_CURSOR_TOGGLES.includes(patch.halo)) {
-      throw new CuaError('INVALID_ARGUMENT', `Invalid cursor halo value "${String(patch.halo)}"`);
+  const maxDepth = pickSinglePatchValue('get_window_state.max_depth', [
+    patch.maxDepth,
+    patch.windowState?.maxDepth,
+    patch.windowState?.max_depth,
+    patch.getWindowState?.maxDepth,
+    patch.getWindowState?.max_depth,
+    patch.get_window_state?.maxDepth,
+    patch.get_window_state?.max_depth,
+  ]);
+  if (maxDepth !== undefined) {
+    if (maxDepth === 'default') {
+      commands.push(['config', 'set', 'get_window_state.max_depth', 'default']);
+    } else {
+      const val = parseStrictConfigInt(maxDepth, 'get_window_state.max_depth', (n) => n >= 0 && n <= 25);
+      commands.push(['config', 'set', 'get_window_state.max_depth', String(val)]);
     }
-    commands.push(['config', 'set', 'cursor.halo', patch.halo]);
   }
 
-  if (patch.rotate !== undefined) {
-    if (typeof patch.rotate !== 'string' || !VALID_CURSOR_ROTATES.includes(patch.rotate)) {
-      throw new CuaError('INVALID_ARGUMENT', `Invalid cursor rotate value "${String(patch.rotate)}"`);
+  const timeoutMs = pickSinglePatchValue('get_window_state.timeout_ms', [
+    patch.timeoutMs,
+    patch.windowState?.timeoutMs,
+    patch.windowState?.timeout_ms,
+    patch.getWindowState?.timeoutMs,
+    patch.getWindowState?.timeout_ms,
+    patch.get_window_state?.timeoutMs,
+    patch.get_window_state?.timeout_ms,
+  ]);
+  if (timeoutMs !== undefined) {
+    if (timeoutMs === 'default') {
+      commands.push(['config', 'set', 'get_window_state.timeout_ms', 'default']);
+    } else {
+      const val = parseStrictConfigInt(
+        timeoutMs,
+        'get_window_state.timeout_ms',
+        (n) => n === 0 || (n >= 100 && n <= 120_000),
+      );
+      commands.push(['config', 'set', 'get_window_state.timeout_ms', String(val)]);
     }
-    commands.push(['config', 'set', 'cursor.rotate', patch.rotate]);
   }
 
   if (commands.length === 0) {
-    throw new CuaError('INVALID_ARGUMENT', 'No valid cursor config changes provided');
+    throw new CuaError('INVALID_ARGUMENT', 'No valid driver config changes provided');
   }
 
   return commands;
 }
 
-export function normalizeDriverConfig(rawConfig) {
-  const rawCursor = rawConfig?.cursor && typeof rawConfig.cursor === 'object' ? rawConfig.cursor : {};
-  const rawMotion = rawCursor.motion && typeof rawCursor.motion === 'object' ? rawCursor.motion : {};
-  const rawEffects = rawMotion.effects && typeof rawMotion.effects === 'object' ? rawMotion.effects : {};
+export const validateCursorConfigPatch = buildDriverConfigCommands;
 
-  const style =
-    typeof rawMotion.style === 'string' && VALID_CURSOR_STYLES.includes(rawMotion.style) && rawMotion.style !== 'default'
-      ? rawMotion.style
-      : 'signature_arc';
-  const timing =
-    typeof rawMotion.timing === 'string' && VALID_CURSOR_TIMINGS.includes(rawMotion.timing) && rawMotion.timing !== 'default'
-      ? rawMotion.timing
-      : 'steady';
-  const badges =
-    typeof rawCursor.badges === 'string' && VALID_CURSOR_BADGES.includes(rawCursor.badges) && rawCursor.badges !== 'default'
-      ? rawCursor.badges
+function parseBoundedConfigInt(raw, fallback, predicate) {
+  if (raw === null || raw === undefined || typeof raw === 'boolean' || (typeof raw === 'string' && !raw.trim())) {
+    return fallback;
+  }
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return fallback;
+  const rounded = Math.round(num);
+  return predicate(rounded) ? rounded : fallback;
+}
+
+function parseOptionalInt(raw) {
+  if (raw === null || raw === undefined || typeof raw === 'boolean' || (typeof raw === 'string' && !raw.trim())) {
+    return null;
+  }
+  const num = Number(raw);
+  return Number.isFinite(num) ? Math.round(num) : null;
+}
+
+export function normalizeDriverConfig(rawConfig) {
+  const src = rawConfig && typeof rawConfig === 'object' && !Array.isArray(rawConfig) ? rawConfig : null;
+  const rawAgentCursor =
+    src?.agent_cursor && typeof src.agent_cursor === 'object'
+      ? src.agent_cursor
+      : src?.agentCursor && typeof src.agentCursor === 'object'
+        ? src.agentCursor
+        : {};
+  const rawCursor = src?.cursor && typeof src.cursor === 'object' ? src.cursor : {};
+  const rawImage = src?.image && typeof src.image === 'object' ? src.image : {};
+  const rawWs =
+    src?.get_window_state && typeof src.get_window_state === 'object'
+      ? src.get_window_state
+      : src?.getWindowState && typeof src.getWindowState === 'object'
+        ? src.getWindowState
+        : src?.windowState && typeof src.windowState === 'object'
+          ? src.windowState
+          : {};
+  const rawSaved = rawWs.saved && typeof rawWs.saved === 'object' ? rawWs.saved : {};
+
+  const agentCursorEnabled =
+    typeof rawAgentCursor.enabled === 'boolean'
+      ? rawAgentCursor.enabled
+      : typeof src?.agentCursorEnabled === 'boolean'
+        ? src.agentCursorEnabled
+        : true;
+
+  const rawBadges = rawCursor.badges ?? src?.cursorBadges;
+  const cursorBadges =
+    typeof rawBadges === 'string' && VALID_CURSOR_BADGES.includes(rawBadges)
+      ? rawBadges
       : 'minimal';
-  const rotate =
-    typeof rawCursor.rotate === 'string' && VALID_CURSOR_ROTATES.includes(rawCursor.rotate) && rawCursor.rotate !== 'default'
-      ? rawCursor.rotate
-      : 'heading';
+
+  const rawFormat = String(rawImage.format ?? src?.imageFormat ?? '').trim().toLowerCase();
+  const imageFormat = rawFormat === 'jpeg' || rawFormat === 'png' ? rawFormat : 'png';
+  const imageQuality = parseBoundedConfigInt(
+    rawImage.quality ?? src?.imageQuality,
+    85,
+    (n) => n >= 1 && n <= 95,
+  );
+  const maxImageDimension = parseBoundedConfigInt(
+    src?.max_image_dimension ?? src?.maxImageDimension,
+    1366,
+    (n) => n >= 256 && n <= 4096,
+  );
+
+  const maxDepth = parseBoundedConfigInt(
+    rawWs.max_depth ?? rawWs.maxDepth,
+    25,
+    (n) => n >= 0 && n <= 25,
+  );
+  const maxElements = parseBoundedConfigInt(
+    rawWs.max_elements ?? rawWs.maxElements,
+    250,
+    (n) => n >= 0 && n <= 5000,
+  );
+  const timeoutMs = parseBoundedConfigInt(
+    rawWs.timeout_ms ?? rawWs.timeoutMs,
+    1000,
+    (n) => n === 0 || (n >= 100 && n <= 120_000),
+  );
+  const saved = {
+    maxDepth: parseOptionalInt(rawSaved.max_depth ?? rawSaved.maxDepth),
+    maxElements: parseOptionalInt(rawSaved.max_elements ?? rawSaved.maxElements),
+    timeoutMs: parseOptionalInt(rawSaved.timeout_ms ?? rawSaved.timeoutMs),
+  };
+
+  const windowState = {
+    maxDepth,
+    maxElements,
+    timeoutMs,
+    saved,
+  };
 
   return {
-    cursor: {
-      style,
-      timing,
-      effects: {
-        trail: normalizeTriState(rawEffects.trail),
-        glow: normalizeTriState(rawEffects.glow),
-        magnet: normalizeTriState(rawEffects.magnet),
-        ripple: normalizeTriState(rawEffects.ripple),
-        squish: normalizeTriState(rawEffects.squish),
-      },
-      badges,
-      float: normalizeOnOff(rawCursor.float, 'on'),
-      halo: normalizeOnOff(rawCursor.halo, 'on'),
-      rotate,
+    agentCursorEnabled,
+    cursorBadges,
+    imageFormat,
+    imageQuality,
+    maxImageDimension,
+    windowState,
+    agentCursor: { enabled: agentCursorEnabled },
+    cursor: { badges: cursorBadges },
+    image: { format: imageFormat, quality: imageQuality },
+    getWindowState: {
+      maxDepth,
+      maxElements,
+      timeoutMs,
+      saved: { ...saved },
     },
+    raw: src,
   };
 }
 
-export function parseCursorThemes(stdout) {
-  const text = String(stdout || '').trim();
-  if (!text) return [];
-  const parsed = safeParseJson(text);
-  if (Array.isArray(parsed)) {
-    return parsed
-      .map((item) => (typeof item === 'string' ? item.trim() : String(item?.id || item?.name || '').trim()))
-      .filter(Boolean);
+/**
+ * Parse text output from `cua-driver status` for daemon state and ScreenCaptureKit warm-up metrics.
+ * Example lines:
+ *   Cua Driver daemon is running
+ *     pid: 48009
+ *     capture_ready: true (warmup_ms=152)
+ *     permission mode: standard (built_in_default)
+ */
+export function parseDriverStatusText(stdout) {
+  const text = String(stdout || '');
+  if (!text.trim()) {
+    return {
+      daemonRunning: false,
+      captureReady: null,
+      captureWarmupMs: null,
+      pid: null,
+      permissionMode: null,
+    };
   }
-  if (parsed && Array.isArray(parsed.themes)) {
-    return parsed.themes
-      .map((item) => (typeof item === 'string' ? item.trim() : String(item?.id || item?.name || '').trim()))
-      .filter(Boolean);
-  }
-  return text
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => Boolean(line) && !line.startsWith('#'));
+  const daemonRunning =
+    /daemon is running/i.test(text) && !/daemon is not running|not running/i.test(text);
+  const captureMatch = /capture_ready:\s*(true|false)/i.exec(text);
+  const captureReady = captureMatch ? captureMatch[1].toLowerCase() === 'true' : null;
+  const warmupMatch = /warmup_ms\s*=\s*(\d+)/i.exec(text);
+  const captureWarmupMs = warmupMatch ? Number.parseInt(warmupMatch[1], 10) : null;
+  const pidMatch = /^\s*pid:\s*(\d+)/im.exec(text);
+  const pid = pidMatch ? Number.parseInt(pidMatch[1], 10) : null;
+  const permModeMatch = /^\s*permission mode:\s*([^\s(]+)/im.exec(text);
+  const permissionMode = permModeMatch ? permModeMatch[1].trim() : null;
+
+  return {
+    daemonRunning,
+    captureReady,
+    captureWarmupMs: Number.isSafeInteger(captureWarmupMs) ? captureWarmupMs : null,
+    pid: Number.isSafeInteger(pid) && pid > 0 ? pid : null,
+    permissionMode,
+  };
+}
+
+export function normalizeGrantStatus(raw, { daemonRunning = true, error = null } = {}) {
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
+  const activeGrants = Array.isArray(src?.active_grants)
+    ? src.active_grants
+    : Array.isArray(src?.activeGrants)
+      ? src.activeGrants
+      : [];
+  const launchGrants = Array.isArray(src?.launch_grants)
+    ? src.launch_grants
+    : Array.isArray(src?.launchGrants)
+      ? src.launchGrants
+      : [];
+  const rawMode = src?.permission_mode ?? src?.permissionMode;
+  const permissionMode = typeof rawMode === 'string' && rawMode.trim() ? rawMode.trim() : null;
+
+  return {
+    ok: true,
+    daemonRunning: Boolean(daemonRunning),
+    activeGrants,
+    launchGrants,
+    permissionMode,
+    ...(error ? { error } : {}),
+    raw: src,
+  };
+}
+
+function normalizeAccessibilityScope(raw) {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().toLowerCase();
+  return VALID_ACCESSIBILITY_SCOPES.has(cleaned) ? cleaned : null;
 }
 
 export function normalizeDriverExtensions(raw) {
@@ -304,6 +570,8 @@ export class CuaMcpBridge {
   #readyPromise = null;
   #nextId = 1;
   #pending = new Map();
+  #toolQueue = [];
+  #toolDraining = false;
   #stderrTail = [];
   #destroyed = false;
   #consecutiveFailures = 0;
@@ -621,6 +889,12 @@ export class CuaMcpBridge {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.#pending.delete(id);
+        if (method !== 'initialize' && !this.#destroyed) {
+          this.#sendNotification('notifications/cancelled', {
+            requestId: id,
+            reason: `MCP call ${method} timed out after ${timeoutMs}ms`,
+          });
+        }
         reject(new CuaError('TIMEOUT', `MCP call ${method} timed out after ${timeoutMs}ms`));
       }, timeoutMs);
 
@@ -635,22 +909,131 @@ export class CuaMcpBridge {
     });
   }
 
-  async callTool(name, args = {}, { timeoutMs = this.#callTimeoutMs } = {}) {
-    await this.ensureConnected();
-    const result = await this.#sendRaw('tools/call', { name, arguments: args }, timeoutMs);
-    if (result?.isError) {
-      const structured = result.structuredContent || null;
-      const textMsg = (result.content || [])
-        .filter((item) => item.type === 'text')
-        .map((item) => item.text)
-        .join('\n');
-      throw new CuaError(
-        structured?.code || 'TOOL_ERROR',
-        structured?.message || structured?.hint || textMsg || `Tool ${name} returned an error`,
-        structured,
-      );
+  /**
+   * Invoke an MCP tool over the persistent stdio connection.
+   * Calls are serialized FIFO per bridge connection because `cua-driver >= 0.88.0`
+   * rejects overlapping `tools/call` RPCs on a single MCP session (`-32000: A call is in progress`).
+   */
+  callTool(name, args = {}, { timeoutMs = this.#callTimeoutMs } = {}) {
+    if (this.#destroyed) {
+      return Promise.reject(new CuaError('DISCONNECTED', 'CuaMcpBridge has been shut down'));
     }
-    return result;
+    const safeTimeoutMs =
+      Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0
+        ? Math.round(Number(timeoutMs))
+        : this.#callTimeoutMs;
+    const deadlineAt = Date.now() + safeTimeoutMs;
+
+    return new Promise((resolve, reject) => {
+      const entry = {
+        name,
+        args,
+        deadlineAt,
+        resolve,
+        reject,
+        settled: false,
+        waitTimer: null,
+      };
+      entry.waitTimer = setTimeout(() => {
+        if (entry.settled) return;
+        entry.settled = true;
+        const idx = this.#toolQueue.indexOf(entry);
+        if (idx >= 0) this.#toolQueue.splice(idx, 1);
+        reject(new CuaError('TIMEOUT', `MCP call tools/call timed out after ${safeTimeoutMs}ms`));
+      }, safeTimeoutMs);
+
+      this.#toolQueue.push(entry);
+      if (!this.#toolDraining) {
+        void this.#drainToolQueue();
+      }
+    });
+  }
+
+  async #drainToolQueue() {
+    if (this.#toolDraining) return;
+    this.#toolDraining = true;
+    try {
+      while (this.#toolQueue.length > 0) {
+        const entry = this.#toolQueue.shift();
+        if (!entry || entry.settled) continue;
+
+        const clearEntryWaitTimer = () => {
+          if (entry.waitTimer) {
+            clearTimeout(entry.waitTimer);
+            entry.waitTimer = null;
+          }
+        };
+
+        if (this.#destroyed) {
+          clearEntryWaitTimer();
+          entry.settled = true;
+          entry.reject(new CuaError('DISCONNECTED', 'CuaMcpBridge has been shut down'));
+          continue;
+        }
+
+        const remainingMs = entry.deadlineAt - Date.now();
+        if (remainingMs <= 0) {
+          clearEntryWaitTimer();
+          entry.settled = true;
+          entry.reject(new CuaError('TIMEOUT', 'MCP call tools/call timed out waiting in queue'));
+          continue;
+        }
+
+        try {
+          await this.ensureConnected();
+          clearEntryWaitTimer();
+
+          if (entry.settled) {
+            continue;
+          }
+          if (this.#destroyed) {
+            entry.settled = true;
+            entry.reject(new CuaError('DISCONNECTED', 'CuaMcpBridge has been shut down'));
+            continue;
+          }
+
+          const postConnectRemainingMs = entry.deadlineAt - Date.now();
+          if (postConnectRemainingMs <= 0) {
+            entry.settled = true;
+            entry.reject(new CuaError('TIMEOUT', 'MCP call tools/call timed out while connecting'));
+            continue;
+          }
+
+          const result = await this.#sendRaw(
+            'tools/call',
+            { name: entry.name, arguments: entry.args },
+            postConnectRemainingMs,
+          );
+          if (result?.isError) {
+            const structured = result.structuredContent || null;
+            const textMsg = (result.content || [])
+              .filter((item) => item.type === 'text')
+              .map((item) => item.text)
+              .join('\n');
+            throw new CuaError(
+              structured?.code || 'TOOL_ERROR',
+              structured?.message || structured?.hint || textMsg || `Tool ${entry.name} returned an error`,
+              structured,
+            );
+          }
+          if (!entry.settled) {
+            entry.settled = true;
+            entry.resolve(result);
+          }
+        } catch (err) {
+          clearEntryWaitTimer();
+          if (!entry.settled) {
+            entry.settled = true;
+            entry.reject(err);
+          }
+        }
+      }
+    } finally {
+      this.#toolDraining = false;
+      if (this.#toolQueue.length > 0 && !this.#destroyed) {
+        void this.#drainToolQueue();
+      }
+    }
   }
 
   /**
@@ -719,7 +1102,7 @@ export class CuaMcpBridge {
     return { ok: true, stdout: String(stdout || '').trim(), stderr: String(stderr || '').trim() };
   }
 
-  #staticMetaCache = null; // { key: `${binaryPath}:${mtimeMs}:${size}`, themes, parsedManifest }
+  #staticMetaCache = null; // { key: `${binaryPath}:${mtimeMs}:${size}`, parsedManifest }
 
   #readBinaryFingerprint(binaryPath) {
     if (!binaryPath) return '';
@@ -731,17 +1114,157 @@ export class CuaMcpBridge {
     }
   }
 
+  /**
+   * Inspect live browser grants (`cua-driver grant status --json`).
+   * Fails gracefully when the daemon is stopped instead of throwing.
+   */
+  async getGrantStatus({ timeoutMs = 4_000 } = {}) {
+    const binaryPath = this.getBinaryPath();
+    if (!binaryPath) {
+      return {
+        ok: false,
+        daemonRunning: false,
+        activeGrants: [],
+        launchGrants: [],
+        permissionMode: null,
+        error: 'cua-driver binary not found',
+        raw: null,
+      };
+    }
+
+    try {
+      const resCli = await this.runCli(['grant', 'status', '--json'], {
+        timeoutMs,
+        allowNonZeroExit: true,
+      });
+      const parsed = safeParseJson(resCli.stdout);
+      if (resCli.exitCode === 0 && parsed) {
+        return normalizeGrantStatus(parsed, { daemonRunning: true });
+      }
+      const detail = String(resCli.stderr || resCli.stdout || '').trim();
+      return normalizeGrantStatus(parsed, {
+        daemonRunning: false,
+        error: detail || 'daemon_stopped',
+      });
+    } catch (err) {
+      const detail = String(err?.stderr || err?.stdout || err?.message || '').trim();
+      return normalizeGrantStatus(null, {
+        daemonRunning: false,
+        error: detail || 'grant_status_unavailable',
+      });
+    }
+  }
+
+  /**
+   * Revoke an active browser grant (`cua-driver revoke --grant <scope>` / fallback `cua-driver grant revoke <scope>`)
+   * or revoke every active session & grant (`cua-driver revoke --all`), then refresh `getGrantStatus()`.
+   */
+  async revokeGrant({ scope = 'existing-profile', all = false, browsers = [], timeoutMs = 5_000 } = {}) {
+    if (all !== undefined && typeof all !== 'boolean') {
+      throw new CuaError('INVALID_ARGUMENT', 'all must be a boolean');
+    }
+
+    const revokeAllFlag = all === true;
+    let cleanScope = 'existing-profile';
+    const browserArgs = [];
+
+    if (!revokeAllFlag) {
+      const rawScope = scope === undefined || scope === null ? 'existing-profile' : scope;
+      if (typeof rawScope !== 'string' || !GRANT_SCOPE_RE.test(rawScope.trim())) {
+        throw new CuaError('INVALID_ARGUMENT', `Invalid grant scope "${String(rawScope)}"`);
+      }
+      cleanScope = rawScope.trim();
+
+      if (browsers !== undefined && browsers !== null) {
+        if (!Array.isArray(browsers)) {
+          throw new CuaError('INVALID_ARGUMENT', 'browsers must be an array of browser names');
+        }
+        for (const b of browsers) {
+          if (typeof b !== 'string' || !BROWSER_NAME_RE.test(b.trim())) {
+            throw new CuaError('INVALID_ARGUMENT', `Invalid browser name "${String(b)}"`);
+          }
+          browserArgs.push('--browser', b.trim().toLowerCase());
+        }
+      }
+    }
+
+    let resCli;
+    if (revokeAllFlag) {
+      try {
+        resCli = await this.runCli(['revoke', '--all'], { timeoutMs });
+      } catch (err) {
+        if (err instanceof CuaError) throw err;
+        if (err?.killed) {
+          throw new CuaError('TIMEOUT', `Revoking all grants timed out after ${timeoutMs}ms`);
+        }
+        const detail = String(err?.stderr || err?.stdout || '').trim();
+        throw new CuaError('REVOKE_FAILED', detail || 'Failed to revoke all grants');
+      }
+    } else {
+      try {
+        resCli = await this.runCli(['revoke', '--grant', cleanScope, ...browserArgs], { timeoutMs });
+      } catch (primaryErr) {
+        if (primaryErr instanceof CuaError) throw primaryErr;
+        if (primaryErr?.killed) {
+          throw new CuaError('TIMEOUT', `Revoking grant "${cleanScope}" timed out after ${timeoutMs}ms`);
+        }
+        // Fallback to `cua-driver grant revoke <scope>` if `revoke --grant` failed.
+        try {
+          resCli = await this.runCli(['grant', 'revoke', cleanScope, ...browserArgs], { timeoutMs });
+        } catch (fallbackErr) {
+          if (fallbackErr instanceof CuaError) throw fallbackErr;
+          if (fallbackErr?.killed) {
+            throw new CuaError('TIMEOUT', `Revoking grant "${cleanScope}" timed out after ${timeoutMs}ms`);
+          }
+          const detail = String(
+            fallbackErr?.stderr || fallbackErr?.stdout || primaryErr?.stderr || primaryErr?.stdout || '',
+          ).trim();
+          throw new CuaError('REVOKE_FAILED', detail || `Failed to revoke grant "${cleanScope}"`);
+        }
+      }
+    }
+
+    const grants = await this.getGrantStatus({ timeoutMs });
+    return {
+      ok: true,
+      revokedAll: revokeAllFlag,
+      scope: revokeAllFlag ? 'all' : cleanScope,
+      stdout: resCli.stdout,
+      stderr: resCli.stderr,
+      output: resCli.stdout || resCli.stderr,
+      grants,
+      activeGrants: grants.activeGrants,
+      launchGrants: grants.launchGrants,
+      permissionMode: grants.permissionMode,
+    };
+  }
+
   async getDriverStatus({ force = false, timeoutMs = 5_000 } = {}) {
     const binaryPath = this.getBinaryPath();
     if (!binaryPath) {
       return {
         available: false,
         version: null,
+        minSupportedVersion: MIN_SUPPORTED_CUA_DRIVER_VERSION,
+        versionSupported: false,
         update: null,
         channel: null,
         permissions: null,
+        accessibilityScope: null,
+        captureReady: null,
+        captureWarmupMs: null,
+        daemonRunning: false,
+        grants: {
+          ok: false,
+          daemonRunning: false,
+          activeGrants: [],
+          launchGrants: [],
+          permissionMode: null,
+        },
+        doctor: null,
+        doctorOk: null,
+        doctorProbes: [],
         config: normalizeDriverConfig(null),
-        themes: [],
         extensions: [],
         capabilities: {
           packedMcp: false,
@@ -755,28 +1278,36 @@ export class CuaMcpBridge {
       !force && Boolean(binKey) && this.#staticMetaCache && this.#staticMetaCache.key === binKey;
 
     const checkUpdateArgs = force ? ['check-update', '--json', '--no-cache'] : ['check-update', '--json'];
-    const [updateRes, channelRes, permsRes, configRes, themesRes, extRes, manifestRes] = await Promise.allSettled([
-      this.runCli(checkUpdateArgs, { timeoutMs }),
-      this.runCli(['channel', 'status', '--json'], { timeoutMs }),
-      this.runCli(['permissions', 'status', '--json'], { timeoutMs }),
-      this.runCli(['config', 'show'], { timeoutMs }),
-      reuseStatic ? Promise.resolve({ cached: true, themes: this.#staticMetaCache.themes }) : this.runCli(['cursor-theme', 'list'], { timeoutMs }),
-      this.runCli(['extension', 'list', '--json'], { timeoutMs }),
-      reuseStatic ? Promise.resolve({ cached: true, parsedManifest: this.#staticMetaCache.parsedManifest }) : this.runCli(['manifest'], { timeoutMs }),
-    ]);
+    const doctorTimeoutMs = Math.max(timeoutMs, 10_000);
+    const [updateRes, channelRes, permsRes, configRes, grantsRes, daemonStatusRes, doctorRes, manifestRes] =
+      await Promise.allSettled([
+        this.runCli(checkUpdateArgs, { timeoutMs }),
+        this.runCli(['channel', 'status', '--json'], { timeoutMs }),
+        this.runCli(['permissions', 'status', '--json'], { timeoutMs }),
+        this.runCli(['config', 'show'], { timeoutMs }),
+        this.getGrantStatus({ timeoutMs }),
+        this.runCli(['status'], { timeoutMs, allowNonZeroExit: true }),
+        this.runCli(['doctor', '--json'], { timeoutMs: doctorTimeoutMs, allowNonZeroExit: true }),
+        reuseStatic
+          ? Promise.resolve({ cached: true, parsedManifest: this.#staticMetaCache.parsedManifest })
+          : this.runCli(['manifest'], { timeoutMs }),
+      ]);
 
     const update = updateRes.status === 'fulfilled' ? safeParseJson(updateRes.value.stdout) : null;
     const channel = channelRes.status === 'fulfilled' ? safeParseJson(channelRes.value.stdout) : null;
     const permissions = permsRes.status === 'fulfilled' ? safeParseJson(permsRes.value.stdout) : null;
     const rawConfig = configRes.status === 'fulfilled' ? safeParseJson(configRes.value.stdout) : null;
-    const themes =
-      themesRes.status === 'fulfilled'
-        ? themesRes.value?.cached
-          ? themesRes.value.themes
-          : parseCursorThemes(themesRes.value.stdout)
-        : [];
-    const rawExtensions = extRes.status === 'fulfilled' ? safeParseJson(extRes.value.stdout) : null;
-    const extensions = normalizeDriverExtensions(rawExtensions);
+    const grants =
+      grantsRes.status === 'fulfilled'
+        ? grantsRes.value
+        : normalizeGrantStatus(null, { daemonRunning: false, error: 'grant_status_unavailable' });
+    const daemonStatus =
+      daemonStatusRes.status === 'fulfilled'
+        ? parseDriverStatusText(daemonStatusRes.value.stdout || daemonStatusRes.value.stderr)
+        : parseDriverStatusText('');
+    const doctor = doctorRes.status === 'fulfilled' ? safeParseJson(doctorRes.value.stdout) : null;
+    const doctorProbes = Array.isArray(doctor?.probes) ? doctor.probes : [];
+    const doctorOk = typeof doctor?.ok === 'boolean' ? doctor.ok : null;
     const parsedManifest =
       manifestRes.status === 'fulfilled'
         ? manifestRes.value?.cached
@@ -786,30 +1317,47 @@ export class CuaMcpBridge {
           ? this.#probeManifest(binaryPath, { force })
           : parseCuaDriverManifestJson(null);
 
-    if (binKey && !reuseStatic && themesRes.status === 'fulfilled' && manifestRes.status === 'fulfilled') {
-      this.#staticMetaCache = { key: binKey, themes, parsedManifest };
+    if (binKey && !reuseStatic && manifestRes.status === 'fulfilled') {
+      this.#staticMetaCache = { key: binKey, parsedManifest };
     }
 
     const version =
       channel?.current_version ||
       update?.current_version ||
+      doctor?.build?.version ||
       rawConfig?.version ||
       parsedManifest?.binaryVersion ||
       this.#serverInfo?.version ||
       null;
+    const versionStr = version ? String(version) : null;
+    const versionSupported = isDriverVersionSupported(versionStr);
+    const parsedMinCmp = compareSemver(versionStr, MIN_SUPPORTED_CUA_DRIVER_VERSION);
+    const meetsModernVersion = parsedMinCmp !== null && parsedMinCmp >= 0;
+    const accessibilityScope = normalizeAccessibilityScope(
+      permissions?.accessibility_scope ?? permissions?.accessibilityScope ?? null,
+    );
 
     return {
       available: true,
-      version: version ? String(version) : null,
+      version: versionStr,
+      minSupportedVersion: MIN_SUPPORTED_CUA_DRIVER_VERSION,
+      versionSupported,
       update,
       channel,
       permissions,
+      accessibilityScope,
+      captureReady: daemonStatus.captureReady,
+      captureWarmupMs: daemonStatus.captureWarmupMs,
+      daemonRunning: daemonStatus.daemonRunning || Boolean(permissions?.daemon_running) || Boolean(grants?.daemonRunning),
+      grants,
+      doctor,
+      doctorOk,
+      doctorProbes,
       config: normalizeDriverConfig(rawConfig),
-      themes,
-      extensions,
+      extensions: [],
       capabilities: {
-        packedMcp: Boolean(parsedManifest?.supportsPackedMcp),
-        legacyMcpFlag: Boolean(parsedManifest?.supportsLegacyMcpFlag),
+        packedMcp: Boolean(parsedManifest?.supportsPackedMcp) || meetsModernVersion,
+        legacyMcpFlag: Boolean(parsedManifest?.supportsLegacyMcpFlag) || meetsModernVersion,
       },
     };
   }
@@ -858,23 +1406,69 @@ export class CuaMcpBridge {
     };
   }
 
-  async diagnoseDriver({ timeoutMs = 10_000 } = {}) {
+  async runDriverDiagnose({ timeoutMs = 15_000 } = {}) {
     let resCli;
     try {
-      resCli = await this.runCli(['diagnose'], { timeoutMs, allowNonZeroExit: true });
+      resCli = await this.runCli(['doctor', '--json'], { timeoutMs, allowNonZeroExit: true });
     } catch (err) {
       if (err instanceof CuaError) throw err;
       if (err?.killed) {
-        throw new CuaError('TIMEOUT', `cua-driver diagnose timed out after ${timeoutMs}ms`);
+        throw new CuaError('TIMEOUT', `cua-driver doctor timed out after ${timeoutMs}ms`);
       }
-      throw new CuaError('DRIVER_CLI_FAILED', 'cua-driver diagnose failed');
+      throw new CuaError('DRIVER_CLI_FAILED', 'cua-driver doctor failed');
     }
+    const parsed = safeParseJson(resCli.stdout);
+    const exitCode = Number.isInteger(resCli.exitCode) ? resCli.exitCode : 0;
+    const probes = Array.isArray(parsed?.probes) ? parsed.probes : [];
+    const passed = typeof parsed?.ok === 'boolean' ? parsed.ok : exitCode === 0;
+    const reportLines = probes.map(
+      (p) => `[${String(p?.status || 'unknown').toUpperCase()}] ${p?.label || 'probe'}: ${p?.message || ''}`.trim(),
+    );
     return {
       ok: true,
-      exitCode: Number.isInteger(resCli.exitCode) ? resCli.exitCode : 0,
+      passed,
+      doctorOk: passed,
+      exitCode,
+      build: parsed?.build || null,
+      probes,
+      result: parsed,
       stdout: resCli.stdout,
       stderr: resCli.stderr,
-      report: resCli.stdout || resCli.stderr,
+      report: reportLines.length > 0 ? reportLines.join('\n') : resCli.stdout || resCli.stderr,
+      ranAt: Date.now(),
+    };
+  }
+
+  async diagnoseDriver(opts = {}) {
+    return this.runDriverDiagnose(opts);
+  }
+
+  async runDriverDoctorFix({ timeoutMs = 15_000 } = {}) {
+    let resCli;
+    try {
+      resCli = await this.runCli(['doctor', '--fix', '--json'], { timeoutMs, allowNonZeroExit: true });
+    } catch (err) {
+      if (err instanceof CuaError) throw err;
+      if (err?.killed) {
+        throw new CuaError('TIMEOUT', `cua-driver doctor --fix timed out after ${timeoutMs}ms`);
+      }
+      throw new CuaError('DRIVER_CLI_FAILED', 'cua-driver doctor --fix failed');
+    }
+    const parsed = safeParseJson(resCli.stdout);
+    const exitCode = Number.isInteger(resCli.exitCode) ? resCli.exitCode : 0;
+    const probes = Array.isArray(parsed?.probes) ? parsed.probes : [];
+    const passed = typeof parsed?.ok === 'boolean' ? parsed.ok : exitCode === 0;
+    return {
+      ok: true,
+      fixed: true,
+      passed,
+      doctorOk: passed,
+      exitCode,
+      build: parsed?.build || null,
+      probes,
+      result: parsed,
+      stdout: resCli.stdout,
+      stderr: resCli.stderr,
       ranAt: Date.now(),
     };
   }
@@ -892,10 +1486,13 @@ export class CuaMcpBridge {
     }
     const parsed = safeParseJson(resCli.stdout);
     const exitCode = Number.isInteger(resCli.exitCode) ? resCli.exitCode : 0;
+    const probes = Array.isArray(parsed?.probes) ? parsed.probes : [];
     return {
       ok: true,
-      passed: exitCode === 0,
+      passed: typeof parsed?.ok === 'boolean' ? parsed.ok : exitCode === 0,
       exitCode,
+      build: parsed?.build || null,
+      probes,
       result: parsed,
       stdout: resCli.stdout,
       stderr: resCli.stderr,
@@ -903,18 +1500,18 @@ export class CuaMcpBridge {
     };
   }
 
-  async setCursorConfig(patch, { timeoutMs = 6_000 } = {}) {
-    const commands = validateCursorConfigPatch(patch);
+  async setDriverConfig(patch, { timeoutMs = 6_000 } = {}) {
+    const commands = buildDriverConfigCommands(patch);
     for (const cmdArgs of commands) {
       try {
         await this.runCli(cmdArgs, { timeoutMs });
       } catch (err) {
         if (err instanceof CuaError) throw err;
         if (err?.killed) {
-          throw new CuaError('TIMEOUT', `Updating cursor config timed out after ${timeoutMs}ms`);
+          throw new CuaError('TIMEOUT', `Updating driver config timed out after ${timeoutMs}ms`);
         }
         const detail = String(err?.stderr || err?.stdout || '').trim();
-        throw new CuaError('DRIVER_CLI_FAILED', detail || `Failed to update ${cmdArgs[2]}`);
+        throw new CuaError('DRIVER_CLI_FAILED', detail || `Failed to run cua-driver ${cmdArgs.join(' ')}`);
       }
     }
     let rawConfig = null;
@@ -930,12 +1527,24 @@ export class CuaMcpBridge {
     };
   }
 
+  async setCursorConfig(patch, opts = {}) {
+    return this.setDriverConfig(patch, opts);
+  }
+
   #rejectAllPending(err) {
     for (const [, entry] of this.#pending) {
       clearTimeout(entry.timer);
       entry.reject(err);
     }
     this.#pending.clear();
+    while (this.#toolQueue.length > 0) {
+      const queued = this.#toolQueue.shift();
+      if (!queued || queued.settled) continue;
+      clearTimeout(queued.waitTimer);
+      queued.waitTimer = null;
+      queued.settled = true;
+      queued.reject(err);
+    }
   }
 
   #cleanupProcess() {

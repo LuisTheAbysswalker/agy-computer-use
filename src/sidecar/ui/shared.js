@@ -827,9 +827,10 @@
 
   /**
    * Shared pointer click-vs-drag tracker for Expanded PiP and Lightbox Takeover.
-   * Renders a subtle dashed drag preview line on `layerEl` once movement reaches
-   * `thresholdPx`, invoking `onClick` (< threshold) or `onDrag` (>= threshold),
-   * and cleans up cleanly on pointercancel / cancel / destroy.
+   * Renders a subtle dashed drag preview polyline on `layerEl` once movement reaches
+   * `thresholdPx`, sampling multi-point freehand waypoints (>= 10px apart, capped at 64),
+   * invoking `onClick` (< threshold) or `onDrag` (>= threshold), and cleans up cleanly
+   * on pointercancel / cancel / destroy.
    */
   function createTakeoverDragTracker({
     layerEl = null,
@@ -837,10 +838,14 @@
     onClick = null,
     onDrag = null,
     thresholdPx = 6,
+    sampleDistancePx = 10,
+    maxWaypoints = 64,
     isEnabled = null,
     stopPropagation = false,
   } = {}) {
     const threshold = Math.max(2, Number(thresholdPx) || 6);
+    const sampleDistPx = Math.max(2, Number(sampleDistancePx) || 10);
+    const waypointCap = Math.max(2, Math.min(200, Math.round(Number(maxWaypoints) || 64)));
     let active = null;
     let lastHandledAt = 0;
     let lastHandledKind = '';
@@ -859,10 +864,12 @@
       if (!previewSvg) return false;
       previewSvg.setAttribute?.('class', 'takeover-drag-preview');
       previewSvg.classList?.add('takeover-drag-preview');
-      previewLine = createSvgEl(doc, 'line');
+      previewLine = createSvgEl(doc, 'polyline');
       if (previewLine) {
         previewLine.setAttribute?.('class', 'takeover-drag-line');
         previewLine.classList?.add('takeover-drag-line');
+        previewLine.setAttribute?.('fill', 'none');
+        previewLine.setAttribute?.('stroke-linejoin', 'round');
         previewSvg.appendChild?.(previewLine);
       }
       previewStartDot = createSvgEl(doc, 'circle');
@@ -889,17 +896,46 @@
       }
     }
 
-    function updatePreview(fromPt, toPt) {
-      if (!fromPt || !toPt || !ensurePreviewNodes()) return;
-      previewLine?.setAttribute?.('x1', String(fromPt.vx));
-      previewLine?.setAttribute?.('y1', String(fromPt.vy));
-      previewLine?.setAttribute?.('x2', String(toPt.vx));
-      previewLine?.setAttribute?.('y2', String(toPt.vy));
-      previewStartDot?.setAttribute?.('cx', String(fromPt.vx));
-      previewStartDot?.setAttribute?.('cy', String(fromPt.vy));
-      previewEndDot?.setAttribute?.('cx', String(toPt.vx));
-      previewEndDot?.setAttribute?.('cy', String(toPt.vy));
+    function updatePreview(waypoints, endPt) {
+      if (!endPt || !ensurePreviewNodes()) return;
+      const pts = Array.isArray(waypoints) && waypoints.length > 0 ? waypoints : [endPt];
+      const startPt = pts[0];
+      const coords = pts.map((pt) => `${pt.vx},${pt.vy}`);
+      const last = pts[pts.length - 1];
+      if (pts.length < 2 || last.vx !== endPt.vx || last.vy !== endPt.vy) {
+        coords.push(`${endPt.vx},${endPt.vy}`);
+      }
+      previewLine?.setAttribute?.('points', coords.join(' '));
+      previewStartDot?.setAttribute?.('cx', String(startPt.vx));
+      previewStartDot?.setAttribute?.('cy', String(startPt.vy));
+      previewEndDot?.setAttribute?.('cx', String(endPt.vx));
+      previewEndDot?.setAttribute?.('cy', String(endPt.vy));
       previewSvg?.classList?.add('visible');
+    }
+
+    function buildFinalDragPath(waypoints, startPt, endPt) {
+      const pts = Array.isArray(waypoints)
+        ? waypoints.map((p) => ({ nx: p.nx, ny: p.ny }))
+        : [];
+      if (pts.length === 0) {
+        pts.push({ nx: startPt.nx, ny: startPt.ny });
+      }
+      const last = pts[pts.length - 1];
+      if (pts.length < 2 || last.nx !== endPt.nx || last.ny !== endPt.ny) {
+        pts.push({ nx: endPt.nx, ny: endPt.ny });
+      }
+      if (pts.length <= waypointCap) {
+        return pts;
+      }
+      const resampled = [];
+      const lastIdx = pts.length - 1;
+      for (let i = 0; i < waypointCap; i += 1) {
+        const idx = Math.round((i * lastIdx) / (waypointCap - 1));
+        resampled.push(pts[idx]);
+      }
+      resampled[0] = pts[0];
+      resampled[waypointCap - 1] = pts[lastIdx];
+      return resampled;
     }
 
     function releaseCapture(pointerId) {
@@ -929,12 +965,17 @@
       if (typeof mapPoint !== 'function') return;
       const startPt = mapPoint(ev.clientX, ev.clientY);
       if (!startPt) return;
+      const downX = Number(ev.clientX);
+      const downY = Number(ev.clientY);
       active = {
         pointerId: ev.pointerId,
-        downClientX: Number(ev.clientX),
-        downClientY: Number(ev.clientY),
+        downClientX: downX,
+        downClientY: downY,
+        lastSampleClientX: downX,
+        lastSampleClientY: downY,
         startPt,
         lastPt: startPt,
+        waypoints: [{ nx: startPt.nx, ny: startPt.ny, vx: startPt.vx, vy: startPt.vy }],
         startedAt: Date.now(),
         dragging: false,
       };
@@ -955,12 +996,29 @@
       if (stopPropagation) {
         ev.stopPropagation?.();
       }
-      const dist = Math.hypot(Number(ev.clientX) - active.downClientX, Number(ev.clientY) - active.downClientY);
-      const curPt = typeof mapPoint === 'function' ? mapPoint(ev.clientX, ev.clientY) : null;
+      const cx = Number(ev.clientX);
+      const cy = Number(ev.clientY);
+      const dist = Math.hypot(cx - active.downClientX, cy - active.downClientY);
+      const curPt = typeof mapPoint === 'function' ? mapPoint(cx, cy) : null;
       if (curPt) active.lastPt = curPt;
-      if (dist >= threshold) {
+      if (active.dragging || dist >= threshold) {
         active.dragging = true;
-        updatePreview(active.startPt, curPt || active.lastPt);
+        const sampleDist = Math.hypot(cx - active.lastSampleClientX, cy - active.lastSampleClientY);
+        if (curPt && sampleDist >= sampleDistPx) {
+          active.waypoints.push({ nx: curPt.nx, ny: curPt.ny, vx: curPt.vx, vy: curPt.vy });
+          active.lastSampleClientX = cx;
+          active.lastSampleClientY = cy;
+          // Bound in-flight memory on very long freehand drags while retaining start, shape, and tip.
+          if (active.waypoints.length >= waypointCap * 4) {
+            const compacted = [active.waypoints[0]];
+            for (let i = 2; i < active.waypoints.length - 1; i += 2) {
+              compacted.push(active.waypoints[i]);
+            }
+            compacted.push(active.waypoints[active.waypoints.length - 1]);
+            active.waypoints = compacted;
+          }
+        }
+        updatePreview(active.waypoints, curPt || active.lastPt);
       }
     }
 
@@ -992,11 +1050,15 @@
         const endPt = (typeof mapPoint === 'function' ? mapPoint(cx, cy) : null) || cur.lastPt;
         if (!endPt) return;
         const durationMs = Math.max(80, Math.min(2000, Date.now() - cur.startedAt));
+        const path = buildFinalDragPath(cur.waypoints, cur.startPt, endPt);
         onDrag?.({
+          from: { nx: cur.startPt.nx, ny: cur.startPt.ny },
+          to: { nx: endPt.nx, ny: endPt.ny },
           fromNx: cur.startPt.nx,
           fromNy: cur.startPt.ny,
           toNx: endPt.nx,
           toNy: endPt.ny,
+          path,
           durationMs,
           modifiers,
           fromPt: cur.startPt,

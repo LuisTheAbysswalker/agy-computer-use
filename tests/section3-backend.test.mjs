@@ -873,19 +873,21 @@ test('#10 GET /api/window/elements normalizes global screen coordinates to windo
 });
 
 // ============================================================================
-// 6. #11 cua-driver Cockpit & Virtual Cursor Workshop (allowlists & CLI orchestration)
+// 6. #11 cua-driver 0.88+ Cockpit & Runtime Config (allowlists & CLI orchestration)
 // ============================================================================
 
-test('#11 driver cockpit & cursor-config enforce strict allowlists, map steady->default, tolerate partial status failure, and protect admin scope', async () => {
+test('#11 driver cockpit & 0.88+ driver config enforce strict allowlists, tolerate partial status failure, and protect admin scope', async () => {
   const cliCalls = [];
   let failCheckUpdate = false;
-  let cursorState = {
-    badges: 'minimal',
-    float: true,
-    halo: true,
-    rotate: 'heading',
-    motion: { style: 'signature_arc', timing: 'steady', effects: {} },
-  };
+  const makeDefaultDriverConfig = () => ({
+    version: '0.88.2',
+    agent_cursor: { enabled: true },
+    cursor: { badges: 'minimal' },
+    image: { format: 'png', quality: 85 },
+    max_image_dimension: 1366,
+    get_window_state: { max_elements: 250, max_depth: 25, timeout_ms: 1000 },
+  });
+  let driverConfigState = makeDefaultDriverConfig();
 
   const mockBridge = createSection3MockBridge({
     cliHandler: async (_bin, args) => {
@@ -894,8 +896,8 @@ test('#11 driver cockpit & cursor-config enforce strict allowlists, map steady->
         if (failCheckUpdate) throw new Error('network offline');
         return {
           stdout: JSON.stringify({
-            current_version: '0.73.0',
-            latest_version: '0.74.0',
+            current_version: '0.88.2',
+            latest_version: '0.89.0',
             update_available: true,
             selected_channel: 'stable',
           }),
@@ -904,7 +906,7 @@ test('#11 driver cockpit & cursor-config enforce strict allowlists, map steady->
       }
       if (args[0] === 'channel' && args[1] === 'status') {
         return {
-          stdout: JSON.stringify({ current_channel: 'stable', current_version: '0.73.0', selected_channel: 'stable' }),
+          stdout: JSON.stringify({ current_channel: 'stable', current_version: '0.88.2', selected_channel: 'stable' }),
           stderr: '',
         };
       }
@@ -915,34 +917,71 @@ test('#11 driver cockpit & cursor-config enforce strict allowlists, map steady->
         };
       }
       if (args[0] === 'permissions' && args[1] === 'status') {
-        return { stdout: JSON.stringify({ accessibility: true, screen_recording: true, daemon_running: true }), stderr: '' };
+        return {
+          stdout: JSON.stringify({
+            accessibility: true,
+            accessibility_scope: 'all_apps',
+            screen_recording: true,
+            daemon_running: true,
+          }),
+          stderr: '',
+        };
+      }
+      if (args[0] === 'status') {
+        return {
+          stdout: 'Cua Driver daemon is running\n  capture_ready: true (warmup_ms=42)\n  permission mode: standard\n',
+          stderr: '',
+        };
+      }
+      if (args[0] === 'grant' && args[1] === 'status') {
+        return {
+          stdout: JSON.stringify({ active_grants: [], launch_grants: [], permission_mode: 'standard' }),
+          stderr: '',
+        };
+      }
+      if (args[0] === 'manifest') {
+        return {
+          stdout: JSON.stringify({
+            version: '0.88.2',
+            capabilities: { packed_mcp: true, legacy_mcp_flag: true },
+          }),
+          stderr: '',
+        };
       }
       if (args[0] === 'config' && args[1] === 'show') {
-        return { stdout: JSON.stringify({ version: '0.73.0', cursor: cursorState }), stderr: '' };
+        return { stdout: JSON.stringify(driverConfigState), stderr: '' };
+      }
+      if (args[0] === 'config' && args[1] === 'reset') {
+        driverConfigState = makeDefaultDriverConfig();
+        return { stdout: 'ok', stderr: '' };
       }
       if (args[0] === 'config' && args[1] === 'set') {
         const [, , key, val] = args;
-        if (key === 'cursor.motion.style') cursorState.motion.style = val === 'default' ? 'signature_arc' : val;
-        if (key === 'cursor.motion.timing') cursorState.motion.timing = val === 'default' ? 'steady' : val;
-        if (key.startsWith('cursor.motion.effects.')) {
-          const ek = key.split('.').pop();
-          if (val === 'default') delete cursorState.motion.effects[ek];
-          else cursorState.motion.effects[ek] = val === 'on';
+        if (key === 'agent_cursor.enabled') driverConfigState.agent_cursor.enabled = val === 'true';
+        if (key === 'cursor.badges') driverConfigState.cursor.badges = val;
+        if (key === 'image.format') driverConfigState.image.format = val === 'default' ? 'png' : val;
+        if (key === 'image.quality') driverConfigState.image.quality = val === 'default' ? 85 : Number(val);
+        if (key === 'max_image_dimension') driverConfigState.max_image_dimension = val === 'default' ? 1366 : Number(val);
+        if (key === 'get_window_state.max_elements') {
+          driverConfigState.get_window_state.max_elements = val === 'default' ? 250 : Number(val);
         }
-        if (key === 'cursor.badges') cursorState.badges = val === 'default' ? 'minimal' : val;
-        if (key === 'cursor.float') cursorState.float = val !== 'off';
-        if (key === 'cursor.halo') cursorState.halo = val !== 'off';
-        if (key === 'cursor.rotate') cursorState.rotate = val === 'default' ? 'heading' : val;
-        if (key === 'cursor.motion' && val === 'default') {
-          cursorState.motion = { style: 'signature_arc', timing: 'steady', effects: {} };
+        if (key === 'get_window_state.max_depth') {
+          driverConfigState.get_window_state.max_depth = val === 'default' ? 25 : Number(val);
+        }
+        if (key === 'get_window_state.timeout_ms') {
+          driverConfigState.get_window_state.timeout_ms = val === 'default' ? 1000 : Number(val);
         }
         return { stdout: 'ok', stderr: '' };
       }
-      if (args[0] === 'cursor-theme' && args[1] === 'list') {
-        return { stdout: 'cua.default\ncua.neon\n', stderr: '' };
-      }
-      if (args[0] === 'diagnose') {
-        return { stdout: 'CuaDriver Diagnose Report\nBundle: com.trycua.driver', stderr: '' };
+      if (args[0] === 'doctor') {
+        return {
+          stdout: JSON.stringify({
+            ok: true,
+            build: { version: '0.88.2' },
+            probes: [{ label: 'bundle', status: 'pass', message: 'com.trycua.driver' }],
+          }),
+          stderr: '',
+        };
       }
       if (args[0] === 'test') {
         const err = new Error('test exited 1');
@@ -957,7 +996,7 @@ test('#11 driver cockpit & cursor-config enforce strict allowlists, map steady->
         throw err;
       }
       if (args[0] === 'update') {
-        return { stdout: JSON.stringify({ updated: true, latest_version: '0.74.0' }), stderr: '' };
+        return { stdout: JSON.stringify({ updated: true, latest_version: '0.89.0' }), stderr: '' };
       }
       return { stdout: '{}', stderr: '' };
     },
@@ -979,13 +1018,20 @@ test('#11 driver cockpit & cursor-config enforce strict allowlists, map steady->
     const st1Json = await st1.json();
     assert.equal(st1Json.ok, true);
     assert.equal(st1Json.available, true);
-    assert.equal(st1Json.version, '0.73.0');
+    assert.equal(st1Json.version, '0.88.2');
+    assert.equal(st1Json.versionSupported, true);
     assert.equal(st1Json.update, null); // failed check-update tolerated gracefully
     assert.equal(st1Json.channel.selected_channel, 'stable');
-    assert.deepEqual(st1Json.themes, ['cua.default', 'cua.neon']);
-    assert.equal(st1Json.config.cursor.style, 'signature_arc');
-    assert.equal(st1Json.config.cursor.float, 'on');
-    assert.equal(st1Json.config.cursor.effects.trail, 'default');
+    assert.equal(st1Json.captureReady, true);
+    assert.equal(st1Json.captureWarmupMs, 42);
+    assert.equal(st1Json.config.agentCursorEnabled, true);
+    assert.equal(st1Json.config.cursorBadges, 'minimal');
+    assert.equal(st1Json.config.imageFormat, 'png');
+    assert.equal(st1Json.config.imageQuality, 85);
+    assert.equal(st1Json.config.maxImageDimension, 1366);
+    assert.equal(st1Json.config.windowState.maxElements, 250);
+    assert.equal(st1Json.config.windowState.maxDepth, 25);
+    assert.equal(st1Json.config.windowState.timeoutMs, 1000);
 
     // ?force=1 refreshes cache and picks up check-update recovery
     failCheckUpdate = false;
@@ -994,7 +1040,15 @@ test('#11 driver cockpit & cursor-config enforce strict allowlists, map steady->
     assert.equal(st2Json.update.update_available, true);
 
     // 2. Viewer token rejected on all mutating driver routes (403)
-    for (const path of ['/api/driver/channel', '/api/driver/update', '/api/driver/diagnose', '/api/driver/test', '/api/driver/cursor-config']) {
+    for (const path of [
+      '/api/driver/channel',
+      '/api/driver/update',
+      '/api/driver/diagnose',
+      '/api/driver/test',
+      '/api/driver/config',
+      '/api/driver/cursor',
+      '/api/driver/cursor-config',
+    ]) {
       const r = await fetch(`${srv.origin}${path}`, {
         method: 'POST',
         headers: { 'X-Sidecar-Token': 'vwr', 'Content-Type': 'application/json' },
@@ -1019,77 +1073,98 @@ test('#11 driver cockpit & cursor-config enforce strict allowlists, map steady->
     assert.equal(okCh.status, 200);
     assert.deepEqual(cliCalls.at(-1), ['channel', 'set', 'nightly', '--json']);
 
-    // 4. Cursor-config strict allowlist fail-closed checks (ZERO CLI calls on invalid payloads)
+    // 4. Driver config strict allowlist fail-closed checks (ZERO CLI calls on invalid or obsolete pre-0.88 payloads)
     const beforeInvalidCount = cliCalls.length;
     for (const badPayload of [
       {},
       { unknownKey: 'on' },
-      { style: 'teleport' },
-      { timing: 'turbo' },
-      { effects: { laser: 'on' } },
-      { effects: { trail: 'yes' } },
-      { badges: 'full' },
-      { float: 'true' },
-      { halo: '1' },
-      { rotate: 'spin' },
+      { style: 'classic' },
+      { timing: 'steady' },
+      { effects: { trail: 'on' } },
+      { float: 'on' },
+      { halo: 'on' },
+      { rotate: 'heading' },
+      { agentCursorEnabled: 'true' },
+      { cursorBadges: 'full' },
+      { cursorBadges: 'off', badges: 'verbose' },
+      { imageFormat: 'webp' },
+      { imageQuality: 0 },
+      { imageQuality: 96 },
+      { maxImageDimension: 128 },
+      { windowState: { maxDepth: 99 } },
+      { windowState: { maxElements: 9999 } },
+      { windowState: { timeoutMs: 50 } },
       { reset: 'true' },
     ]) {
-      const r = await fetch(`${srv.origin}/api/driver/cursor-config`, {
+      const r = await fetch(`${srv.origin}/api/driver/config`, {
         method: 'POST',
         headers: { 'X-Sidecar-Token': 'adm', 'Content-Type': 'application/json' },
         body: JSON.stringify(badPayload),
       });
-      assert.equal(r.status, 400, `must reject invalid cursor-config ${JSON.stringify(badPayload)}`);
+      assert.equal(r.status, 400, `must reject invalid driver config ${JSON.stringify(badPayload)}`);
     }
-    assert.equal(cliCalls.length, beforeInvalidCount, 'invalid cursor-config must never invoke cua-driver CLI');
+    assert.equal(cliCalls.length, beforeInvalidCount, 'invalid driver config must never invoke cua-driver CLI');
 
-    // 5. Valid cursor-config update (including timing: 'steady' -> 'default')
-    const okCfg = await fetch(`${srv.origin}/api/driver/cursor-config`, {
+    // 5. Valid 0.88+ driver config update via /api/driver/config
+    const okCfg = await fetch(`${srv.origin}/api/driver/config`, {
       method: 'POST',
       headers: { 'X-Sidecar-Token': 'adm', 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        style: 'magnetic',
-        timing: 'steady',
-        effects: { trail: 'on', glow: 'off' },
-        badges: 'verbose',
-        float: 'off',
-        halo: 'on',
-        rotate: 'lean',
+        agentCursorEnabled: false,
+        cursorBadges: 'verbose',
+        imageFormat: 'jpeg',
+        imageQuality: 78,
+        maxImageDimension: 1600,
+        windowState: { maxElements: 400, maxDepth: 15, timeoutMs: 2500 },
       }),
     });
     assert.equal(okCfg.status, 200);
     const okCfgJson = await okCfg.json();
-    assert.equal(okCfgJson.config.cursor.style, 'magnetic');
-    assert.equal(okCfgJson.config.cursor.timing, 'steady');
-    assert.equal(okCfgJson.config.cursor.effects.trail, 'on');
-    assert.equal(okCfgJson.config.cursor.effects.glow, 'off');
-    assert.equal(okCfgJson.config.cursor.badges, 'verbose');
-    assert.equal(okCfgJson.config.cursor.float, 'off');
-    assert.equal(okCfgJson.config.cursor.rotate, 'lean');
-    assert.ok(
-      cliCalls.some((c) => c.join(' ') === 'config set cursor.motion.timing default'),
-      'timing "steady" must map to CLI value "default"',
-    );
+    assert.equal(okCfgJson.config.agentCursorEnabled, false);
+    assert.equal(okCfgJson.config.cursorBadges, 'verbose');
+    assert.equal(okCfgJson.config.imageFormat, 'jpeg');
+    assert.equal(okCfgJson.config.imageQuality, 78);
+    assert.equal(okCfgJson.config.maxImageDimension, 1600);
+    assert.equal(okCfgJson.config.windowState.maxElements, 400);
+    assert.equal(okCfgJson.config.windowState.maxDepth, 15);
+    assert.equal(okCfgJson.config.windowState.timeoutMs, 2500);
+    assert.ok(cliCalls.some((c) => c.join(' ') === 'config set agent_cursor.enabled false'));
+    assert.ok(cliCalls.some((c) => c.join(' ') === 'config set cursor.badges verbose'));
+    assert.ok(cliCalls.some((c) => c.join(' ') === 'config set image.format jpeg'));
+    assert.ok(cliCalls.some((c) => c.join(' ') === 'config set max_image_dimension 1600'));
+    assert.ok(cliCalls.some((c) => c.join(' ') === 'config set get_window_state.timeout_ms 2500'));
 
-    // 6. Reset defaults
-    const resetRes = await fetch(`${srv.origin}/api/driver/cursor-config`, {
+    // Alias /api/driver/cursor also works cleanly
+    const aliasRes = await fetch(`${srv.origin}/api/driver/cursor`, {
+      method: 'POST',
+      headers: { 'X-Sidecar-Token': 'adm', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cursorBadges: 'off' }),
+    });
+    assert.equal(aliasRes.status, 200);
+    assert.equal((await aliasRes.json()).config.cursorBadges, 'off');
+
+    // 6. Reset defaults via config reset
+    const resetRes = await fetch(`${srv.origin}/api/driver/config`, {
       method: 'POST',
       headers: { 'X-Sidecar-Token': 'adm', 'Content-Type': 'application/json' },
       body: JSON.stringify({ reset: true }),
     });
     assert.equal(resetRes.status, 200);
     const resetJson = await resetRes.json();
-    assert.equal(resetJson.config.cursor.style, 'signature_arc');
-    assert.equal(resetJson.config.cursor.float, 'on');
+    assert.equal(resetJson.config.agentCursorEnabled, true);
+    assert.equal(resetJson.config.cursorBadges, 'minimal');
+    assert.equal(resetJson.config.imageFormat, 'png');
+    assert.equal(resetJson.config.maxImageDimension, 1366);
+    assert.ok(cliCalls.some((c) => c.join(' ') === 'config reset'));
 
-    // 7. Diagnose, Test (non-zero JSON preserved), and Update (--apply)
+    // 7. Diagnose (`doctor --json`), Test (non-zero JSON preserved), and Update (--apply)
     const diagRes = await fetch(`${srv.origin}/api/driver/diagnose`, {
       method: 'POST',
       headers: { 'X-Sidecar-Token': 'adm', 'Content-Type': 'application/json' },
       body: '{}',
     });
     assert.equal(diagRes.status, 200);
-    assert.match((await diagRes.json()).report, /CuaDriver Diagnose Report/);
+    assert.match((await diagRes.json()).report, /com\.trycua\.driver/);
 
     const testRes = await fetch(`${srv.origin}/api/driver/test`, {
       method: 'POST',
@@ -1113,8 +1188,12 @@ test('#11 driver cockpit & cursor-config enforce strict allowlists, map steady->
     // Direct validator checks
     assert.equal(validateDriverChannel('stable'), 'stable');
     assert.throws(() => validateDriverChannel('canary'), (err) => err instanceof CuaError && err.code === 'INVALID_ARGUMENT');
-    assert.equal(validateCursorConfigPatch({ reset: true }).length, 5);
-    assert.equal(normalizeDriverConfig(null).cursor.style, 'signature_arc');
+    assert.deepEqual(validateCursorConfigPatch({ reset: true }), [['config', 'reset']]);
+    const defaultNorm = normalizeDriverConfig(null);
+    assert.equal(defaultNorm.agentCursorEnabled, true);
+    assert.equal(defaultNorm.cursorBadges, 'minimal');
+    assert.equal(defaultNorm.imageFormat, 'png');
+    assert.equal(defaultNorm.maxImageDimension, 1366);
 
     // Verify m3: non-force used ['check-update', '--json'] while ?force=1 used ['check-update', '--json', '--no-cache']
     assert.ok(
@@ -1325,7 +1404,7 @@ test('Round 2 [m4/m5/Nits]: cursor-config returns null on config-show failure, t
       return { stdout: '{}', stderr: '' };
     },
   });
-  const cfgRes = await bridge.setCursorConfig({ style: 'classic' });
+  const cfgRes = await bridge.setCursorConfig({ cursorBadges: 'verbose' });
   assert.equal(cfgRes.ok, true);
   assert.equal(cfgRes.config, null, 'must return null instead of default config when config show fails');
   bridge.destroy();
@@ -1346,7 +1425,7 @@ test('Round 2 [m4/m5/Nits]: cursor-config returns null on config-show failure, t
     },
   });
   try {
-    for (const roTool of ['get_window_state', 'get_desktop_state', 'zoom', 'verify_state']) {
+    for (const roTool of ['get_window_state', 'get_desktop_state', 'get_agent_cursor_state', 'check_permissions']) {
       await pm.reportActivity({ tool: roTool, pid: 42, windowId: 99, phase: 'finish' });
     }
     await new Promise((r) => setTimeout(r, 20));

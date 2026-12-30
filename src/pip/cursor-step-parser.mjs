@@ -1,6 +1,7 @@
-// Pure stateless cursor & packed-action step parsers for MCP tool calls (`src/pip/cursor-step-parser.mjs`).
+// Pure stateless cursor & packed-action step parsers for MCP tool calls (`cua-driver >= 0.88.0`) (`src/pip/cursor-step-parser.mjs`).
 
 export const GUI_ACTIVITY_TOOLS = new Set([
+  // cua-driver >= 0.88.0 desktop & window tools
   'launch_app',
   'kill_app',
   'bring_to_front',
@@ -8,45 +9,40 @@ export const GUI_ACTIVITY_TOOLS = new Set([
   'clipboard_write',
   'get_window_state',
   'get_desktop_state',
+  'parse_visual_regions',
   'run_steps',
-  'run_script',
   'click',
-  'double_click',
-  'right_click',
+  'hover',
   'drag',
-  'move_cursor',
   'type_text',
   'press_key',
-  'hotkey',
   'set_value',
   'scroll',
   'invoke_menu',
   'set_window_frame',
   'agent_display',
-  'verify_state',
-  'zoom',
-  // Curated desktop+browser tools (12 real cua-driver browser tools)
-  'page',
+  'set_agent_cursor',
+  'start_recording',
+  'stop_recording',
+  // cua-driver >= 0.88.0 legacy browser tools
   'get_browser_state',
   'browser_prepare',
-  'browser_navigate',
-  'browser_motion_policy',
-  'browser_click',
-  'browser_type',
-  'browser_select',
-  'browser_dialog',
-  'browser_set_input_files',
-  'browser_download',
-  'browser_pointer',
-  // Packed cua-driver 0.77.1+ ultra-lean tools
+  'browser_cdp',
+  // cua-driver >= 0.88.0 packed MCP tools
   'apps',
   'computer',
   'browser',
-  'recording',
+  // Tolerated legacy macro tools
+  'double_click',
+  'right_click',
+  'move_cursor',
+  'hotkey',
+  'run_script',
 ]);
 
 const SHORTHAND_STEP_TOOLS = new Set([
   'click',
+  'hover',
   'double_click',
   'right_click',
   'set_value',
@@ -67,23 +63,22 @@ const SHORTHAND_STEP_TOOLS = new Set([
 export const BROWSER_VIEWPORT_CURSOR_TOOLS = new Set([
   'browser_click',
   'browser_pointer',
-  'browser',
 ]);
 
 export const CURSOR_ACTION_TOOLS = new Set([
   'click',
-  'double_click',
-  'right_click',
+  'hover',
   'drag',
-  'move_cursor',
   'scroll',
   'type_text',
   'set_value',
   'run_steps',
-  'browser_click',
-  'browser_pointer',
   'computer',
   'browser',
+  // Tolerated legacy cursor aliases
+  'double_click',
+  'right_click',
+  'move_cursor',
 ]);
 
 export const MAX_CURSOR_STEPS = 32;
@@ -138,6 +133,149 @@ export function parseElementTokenRow(token) {
     snapshotId: m[1],
     elementIndex: Number.isInteger(idx) && idx >= 0 ? idx : null,
   };
+}
+
+export function parseDragPathPoints(rawPath) {
+  if (!Array.isArray(rawPath) || rawPath.length < 2) return [];
+  const pts = [];
+  const limit = Math.min(rawPath.length, 400);
+  for (let i = 0; i < limit; i += 1) {
+    const item = rawPath[i];
+    if (Array.isArray(item) && item.length >= 2) {
+      const x = parseFiniteCoord(item[0]);
+      const y = parseFiniteCoord(item[1]);
+      if (x !== null && y !== null) pts.push({ x, y });
+    } else if (item && typeof item === 'object' && !Array.isArray(item)) {
+      const x = parseFiniteCoord(item.x);
+      const y = parseFiniteCoord(item.y);
+      if (x !== null && y !== null) pts.push({ x, y });
+    }
+  }
+  return pts.length >= 2 ? pts : [];
+}
+
+function resolvePointerActionAndButton(toolName, args = {}) {
+  const rawButton = typeof args?.button === 'string' ? args.button.trim().toLowerCase() : '';
+  const button =
+    toolName === 'right_click' || rawButton === 'right'
+      ? 'right'
+      : rawButton === 'middle'
+        ? 'middle'
+        : 'left';
+  const rawHold = typeof args?.hold === 'string' ? args.hold.trim().toLowerCase() : '';
+  const hold = rawHold === 'down' || rawHold === 'up' ? rawHold : '';
+  const rawCount = Number(args?.count);
+  const count = Number.isInteger(rawCount) && rawCount >= 1 ? rawCount : 1;
+
+  let action = toolName;
+  if (toolName === 'hover') {
+    action = 'move_cursor';
+  } else if (toolName === 'click') {
+    if (button === 'right') action = 'right_click';
+    else if (button === 'middle') action = 'middle_click';
+    else if (count >= 2) action = 'double_click';
+    else if (hold === 'down') action = 'mouse_down';
+    else if (hold === 'up') action = 'mouse_up';
+    else action = 'click';
+  }
+  return { action, button, hold };
+}
+
+function extractDragPathCursorSteps(args, { coordSpace, button, postActionWait, delayMs }) {
+  const pts = parseDragPathPoints(args?.path);
+  if (pts.length < 2) return [];
+  const start = pts[0];
+  const end = pts[pts.length - 1];
+  if (pts.length === 2) {
+    return [
+      {
+        coordSpace,
+        x: end.x,
+        y: end.y,
+        fromX: start.x,
+        fromY: start.y,
+        action: 'drag',
+        button,
+        postActionWait,
+        delayMs,
+      },
+    ];
+  }
+  const mid = pts[Math.floor((pts.length - 1) / 2)];
+  return [
+    {
+      coordSpace,
+      x: start.x,
+      y: start.y,
+      fromX: null,
+      fromY: null,
+      action: 'move_cursor',
+      button,
+      postActionWait: 'none',
+      delayMs: 0,
+    },
+    {
+      coordSpace,
+      x: mid.x,
+      y: mid.y,
+      fromX: start.x,
+      fromY: start.y,
+      action: 'drag',
+      button,
+      postActionWait: 'none',
+      delayMs: 0,
+    },
+    {
+      coordSpace,
+      x: end.x,
+      y: end.y,
+      fromX: mid.x,
+      fromY: mid.y,
+      action: 'drag',
+      button,
+      postActionWait,
+      delayMs,
+    },
+  ];
+}
+
+export function extractPackedBrowserStepCursorStep(step) {
+  if (!step || typeof step !== 'object' || Array.isArray(step)) return null;
+  if (step.click && typeof step.click === 'object' && !Array.isArray(step.click)) {
+    const x = parseFiniteCoord(step.click.x);
+    const y = parseFiniteCoord(step.click.y);
+    if (x !== null && y !== null) {
+      return {
+        coordSpace: 'window',
+        x,
+        y,
+        fromX: null,
+        fromY: null,
+        action: 'click',
+        button: 'left',
+        postActionWait: 'default',
+        delayMs: 0,
+      };
+    }
+  }
+  if (step.scroll && typeof step.scroll === 'object' && !Array.isArray(step.scroll)) {
+    const x = parseFiniteCoord(step.scroll.x);
+    const y = parseFiniteCoord(step.scroll.y);
+    if (x !== null && y !== null) {
+      return {
+        coordSpace: 'window',
+        x,
+        y,
+        fromX: null,
+        fromY: null,
+        action: 'scroll',
+        button: 'left',
+        postActionWait: 'default',
+        delayMs: 0,
+      };
+    }
+  }
+  return null;
 }
 
 export function parsePackedDragCoords(rawDrag) {
@@ -248,6 +386,9 @@ export function extractPackedComputerActionCursorStep(act) {
   if (act.middle_click !== undefined && act.middle_click !== null) {
     return extractTargetAction('middle_click', act.middle_click, 'middle');
   }
+  if (act.hover !== undefined && act.hover !== null) {
+    return extractTargetAction('move_cursor', act.hover, 'left');
+  }
   if (act.move !== undefined && act.move !== null) {
     return extractTargetAction('move_cursor', act.move, 'left');
   }
@@ -309,7 +450,9 @@ export function extractPackedComputerActionCursorStep(act) {
     if (flatKind === 'right_click') return extractTargetAction('right_click', act, 'right');
     if (flatKind === 'triple_click') return extractTargetAction('triple_click', act, 'left');
     if (flatKind === 'middle_click') return extractTargetAction('middle_click', act, 'middle');
-    if (flatKind === 'move' || flatKind === 'move_cursor') return extractTargetAction('move_cursor', act, 'left');
+    if (flatKind === 'hover' || flatKind === 'move' || flatKind === 'move_cursor') {
+      return extractTargetAction('move_cursor', act, 'left');
+    }
     if (flatKind === 'drag') {
       const d = parsePackedDragCoords(act);
       if (d) {
@@ -351,18 +494,13 @@ export function extractPackedComputerActionCursorStep(act) {
 
 export function extractSingleCursorStep(toolName, args = {}, { resolveElement = null, defaultDelayMs = 0 } = {}) {
   if (!args || typeof args !== 'object') return null;
-  if (!CURSOR_ACTION_TOOLS.has(toolName) || toolName === 'run_steps') return null;
-  // Browser tool coordinates are viewport-relative, NOT native window pixels; rely only on screen-space get_agent_cursor_state.
+  if (!CURSOR_ACTION_TOOLS.has(toolName) || toolName === 'run_steps' || toolName === 'browser') return null;
+  // Legacy browser tool coordinates are viewport-relative, NOT native window pixels.
   if (BROWSER_VIEWPORT_CURSOR_TOOLS.has(toolName)) return null;
 
   const scope = String(args.scope || args.target?.kind || 'window').toLowerCase();
   const coordSpace = scope === 'desktop' ? 'screen' : 'window';
-  const button =
-    toolName === 'right_click'
-      ? 'right'
-      : typeof args.button === 'string' && args.button
-        ? args.button
-        : 'left';
+  const { action, button, hold } = resolvePointerActionAndButton(toolName, args);
   const postActionWait =
     typeof args.post_action_wait === 'string' && args.post_action_wait
       ? args.post_action_wait.trim().toLowerCase()
@@ -389,21 +527,39 @@ export function extractSingleCursorStep(toolName, args = {}, { resolveElement = 
           delayMs,
         };
       }
+      const pathPts = parseDragPathPoints(args.path);
+      if (pathPts.length >= 2) {
+        const start = pathPts[0];
+        const end = pathPts[pathPts.length - 1];
+        return {
+          coordSpace,
+          x: end.x,
+          y: end.y,
+          fromX: start.x,
+          fromY: start.y,
+          action: 'drag',
+          button,
+          postActionWait,
+          delayMs,
+        };
+      }
     } else {
       const x = parseFiniteCoord(args.x);
       const y = parseFiniteCoord(args.y);
       if (x !== null && y !== null) {
-        return {
+        const step = {
           coordSpace,
           x,
           y,
           fromX: null,
           fromY: null,
-          action: toolName,
+          action,
           button,
           postActionWait,
           delayMs,
         };
+        if (hold) step.hold = hold;
+        return step;
       }
     }
   }
@@ -421,13 +577,13 @@ export function extractSingleCursorStep(toolName, args = {}, { resolveElement = 
   const nth = Number.isInteger(rawNth) && rawNth >= 0 ? rawNth : null;
 
   if (parsedTok.elementIndex !== null || name || role) {
-    return {
+    const step = {
       coordSpace: 'screen',
       x: null,
       y: null,
       fromX: null,
       fromY: null,
-      action: toolName,
+      action,
       button,
       elementIndex: parsedTok.elementIndex,
       role,
@@ -436,6 +592,8 @@ export function extractSingleCursorStep(toolName, args = {}, { resolveElement = 
       postActionWait,
       delayMs,
     };
+    if (hold) step.hold = hold;
+    return step;
   }
   return null;
 }
@@ -450,6 +608,28 @@ export function extractCursorStepsFromToolArgs(toolName, args = {}, { resolveEle
       if (extracted) steps.push(extracted);
     }
     return steps;
+  }
+  if (toolName === 'browser' && Array.isArray(args.steps)) {
+    const steps = [];
+    for (const step of args.steps) {
+      if (steps.length >= MAX_CURSOR_STEPS) break;
+      const extracted = extractPackedBrowserStepCursorStep(step);
+      if (extracted) steps.push(extracted);
+    }
+    return steps;
+  }
+  if (toolName === 'drag' && args.from_zoom !== true && Array.isArray(args.path)) {
+    const scope = String(args.scope || args.target?.kind || 'window').toLowerCase();
+    const coordSpace = scope === 'desktop' ? 'screen' : 'window';
+    const { button } = resolvePointerActionAndButton('drag', args);
+    const postActionWait =
+      typeof args.post_action_wait === 'string' && args.post_action_wait
+        ? args.post_action_wait.trim().toLowerCase()
+        : 'default';
+    const rawDelay = Number(args.delay_ms ?? 0);
+    const delayMs = Number.isFinite(rawDelay) && rawDelay > 0 ? Math.min(2_000, Math.round(rawDelay)) : 0;
+    const pathSteps = extractDragPathCursorSteps(args, { coordSpace, button, postActionWait, delayMs });
+    if (pathSteps.length > 0) return pathSteps;
   }
   if (toolName === 'run_steps' && Array.isArray(args.steps)) {
     const rawBatchDelay = Number(args.delay_ms);
@@ -466,6 +646,22 @@ export function extractCursorStepsFromToolArgs(toolName, args = {}, { resolveEle
         : (step.args && typeof step.args === 'object' && step.args) ||
           (step.arguments && typeof step.arguments === 'object' && step.arguments) ||
           step;
+      if ((stepTool || 'click') === 'drag' && stepArgs?.from_zoom !== true && Array.isArray(stepArgs?.path)) {
+        const scope = String(stepArgs.scope || stepArgs.target?.kind || 'window').toLowerCase();
+        const coordSpace = scope === 'desktop' ? 'screen' : 'window';
+        const { button } = resolvePointerActionAndButton('drag', stepArgs);
+        const postActionWait =
+          typeof stepArgs.post_action_wait === 'string' && stepArgs.post_action_wait
+            ? stepArgs.post_action_wait.trim().toLowerCase()
+            : 'default';
+        const rawDelay = Number(stepArgs.delay_ms ?? batchDelayMs);
+        const delayMs = Number.isFinite(rawDelay) && rawDelay > 0 ? Math.min(2_000, Math.round(rawDelay)) : 0;
+        for (const ps of extractDragPathCursorSteps(stepArgs, { coordSpace, button, postActionWait, delayMs })) {
+          if (steps.length >= MAX_CURSOR_STEPS) break;
+          steps.push(ps);
+        }
+        continue;
+      }
       const extracted = extractSingleCursorStep(stepTool || 'click', stepArgs, {
         resolveElement,
         defaultDelayMs: batchDelayMs,
@@ -497,6 +693,23 @@ export function extractCursorHintFromToolArgs(toolName, args = {}) {
     }
     return null;
   }
+  if (toolName === 'browser' && Array.isArray(args.steps)) {
+    for (let i = args.steps.length - 1; i >= 0; i -= 1) {
+      const step = extractPackedBrowserStepCursorStep(args.steps[i]);
+      if (step && step.x !== null && step.y !== null) {
+        return {
+          coordSpace: step.coordSpace,
+          x: step.x,
+          y: step.y,
+          fromX: step.fromX,
+          fromY: step.fromY,
+          action: step.action,
+          button: step.button,
+        };
+      }
+    }
+    return null;
+  }
   if (toolName === 'run_steps' && Array.isArray(args.steps)) {
     for (let i = args.steps.length - 1; i >= 0; i -= 1) {
       const step = args.steps[i];
@@ -513,19 +726,14 @@ export function extractCursorHintFromToolArgs(toolName, args = {}) {
     }
     return null;
   }
-  if (!CURSOR_ACTION_TOOLS.has(toolName)) return null;
-  // Browser tool coordinates are viewport-relative, NOT native window pixels; rely only on screen-space get_agent_cursor_state.
+  if (!CURSOR_ACTION_TOOLS.has(toolName) || toolName === 'browser') return null;
+  // Legacy browser tool coordinates are viewport-relative, NOT native window pixels.
   if (BROWSER_VIEWPORT_CURSOR_TOOLS.has(toolName)) return null;
   // Coordinates inside a zoomed crop are not full-window points; let get_agent_cursor_state supply post-translation screen coords.
   if (args.from_zoom === true) return null;
   const scope = String(args.scope || args.target?.kind || 'window').toLowerCase();
   const coordSpace = scope === 'desktop' ? 'screen' : 'window';
-  const button =
-    toolName === 'right_click'
-      ? 'right'
-      : typeof args.button === 'string' && args.button
-        ? args.button
-        : 'left';
+  const { action, button, hold } = resolvePointerActionAndButton(toolName, args);
 
   if (toolName === 'drag') {
     const fromX = parseFiniteCoord(args.from_x);
@@ -543,21 +751,37 @@ export function extractCursorHintFromToolArgs(toolName, args = {}) {
         button,
       };
     }
+    const pathPts = parseDragPathPoints(args.path);
+    if (pathPts.length >= 2) {
+      const start = pathPts[0];
+      const end = pathPts[pathPts.length - 1];
+      return {
+        coordSpace,
+        x: end.x,
+        y: end.y,
+        fromX: start.x,
+        fromY: start.y,
+        action: 'drag',
+        button,
+      };
+    }
     return null;
   }
 
   const x = parseFiniteCoord(args.x);
   const y = parseFiniteCoord(args.y);
   if (x !== null && y !== null) {
-    return {
+    const hint = {
       coordSpace,
       x,
       y,
       fromX: null,
       fromY: null,
-      action: toolName,
+      action,
       button,
     };
+    if (hold) hint.hold = hold;
+    return hint;
   }
   return null;
 }

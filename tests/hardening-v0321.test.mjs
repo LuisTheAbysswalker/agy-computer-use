@@ -440,19 +440,21 @@ test('P1-1: startRecording rolls back starting flag if show() fails, and update-
 });
 
 // ============================================================================
-// P1-2: 10-tool exporter allowlist, element_token resolution, real cua-driver 0.73.0 args,
-//       shorthand run_steps, move_cursor, skip start/empty/targetless
+// P1-2: 8-tool canonical 0.88.2 exporter allowlist, element_token resolution,
+//       shorthand run_steps, hover/click/press_key canonicalization, skip start/empty/targetless
 // ============================================================================
 
-test('P1-2: runtime-bridge & exporter align with cua-driver 0.73.0 schema, resolve element_token, support shorthand run_steps, and enforce strict 10-tool allowlist', () => {
+test('P1-2: runtime-bridge & exporter align with cua-driver 0.88.2 schema, resolve element_token, support shorthand run_steps, and enforce strict 8-tool allowlist', () => {
+  assert.equal(GUI_ACTIVITY_TOOLS.has('hover'), true);
+  assert.equal(CURSOR_ACTION_TOOLS.has('hover'), true);
   assert.equal(GUI_ACTIVITY_TOOLS.has('move_cursor'), true);
   assert.equal(CURSOR_ACTION_TOOLS.has('move_cursor'), true);
-  assert.equal(RUN_STEPS_ALLOWED_TOOLS.size, 10);
+  assert.equal(RUN_STEPS_ALLOWED_TOOLS.size, 8);
 
   const resolveElement = (sid, idx) =>
     sid === 's0000cafe' && idx === 7 ? { role: 'AXButton', name: 'Calculate' } : null;
 
-  // element_token resolution inside extractActivityFromToolCall & sanitizeStepSpec (real cua-driver 0.73.0 array modifier)
+  // element_token resolution inside extractActivityFromToolCall & sanitizeStepSpec
   const tokAct = extractActivityFromToolCall(
     'click',
     { element_token: 's0000cafe:7', modifier: ['cmd'], count: 2, app: 'Calculator', window: 'Main' },
@@ -464,7 +466,7 @@ test('P1-2: runtime-bridge & exporter align with cua-driver 0.73.0 schema, resol
   assert.equal(tokAct.stepSpec.args.count, 2);
   assert.equal(tokAct.stepSpec.args.window, 'Main');
 
-  // Shorthand run_steps + real cua-driver 0.73.0 schema keys (array modifier & string fallback) + redaction
+  // Shorthand run_steps + canonical 0.88.2 schema keys & legacy canonicalization + redaction
   const batchSpec = sanitizeStepSpec(
     'run_steps',
     {
@@ -503,14 +505,14 @@ test('P1-2: runtime-bridge & exporter align with cua-driver 0.73.0 schema, resol
   assert.equal(launchSpec.args.name, 'Calculator');
   assert.equal(launchSpec.args.bundle_id, 'com.apple.calculator');
 
-  // Exporter strict 10-tool allowlist + phase === 'start' skip + empty run_steps skip + targetless pointer/drag (all 4 coords) skip
+  // Exporter strict 8-tool allowlist + phase === 'start' skip + empty run_steps skip + targetless pointer/drag (all 4 coords) skip
   const exported = extractExportableSteps([
-    { id: 1, ts: 1, tool: 'launch_app', phase: 'finish', stepSpec: launchSpec }, // NOT in 10-tool allowlist
-    { id: 2, ts: 2, tool: 'invoke_menu', phase: 'finish', stepSpec: menuSpec }, // NOT in 10-tool allowlist
+    { id: 1, ts: 1, tool: 'launch_app', phase: 'finish', stepSpec: launchSpec }, // NOT in 8-tool allowlist
+    { id: 2, ts: 2, tool: 'invoke_menu', phase: 'finish', stepSpec: menuSpec }, // NOT in 8-tool allowlist
     { id: 3, ts: 3, tool: 'click', phase: 'start', stepSpec: { tool: 'click', args: { x: 10, y: 20 } } }, // incomplete start skipped
     { id: 4, ts: 4, tool: 'run_steps', phase: 'finish', stepSpec: { tool: 'run_steps', args: {}, steps: [] } }, // empty run_steps never falls through
     { id: 5, ts: 5, tool: 'click', phase: 'finish', stepSpec: { tool: 'click', args: {} } }, // targetless pointer skipped
-    { id: 6, ts: 6, tool: 'move_cursor', phase: 'finish', stepSpec: { tool: 'move_cursor', args: {} } }, // targetless move_cursor skipped
+    { id: 6, ts: 6, tool: 'hover', phase: 'finish', stepSpec: { tool: 'hover', args: {} } }, // targetless hover skipped
     { id: 7, ts: 7, tool: 'drag', phase: 'finish', stepSpec: { tool: 'drag', args: { from_x: 1, from_y: 2 } } }, // drag missing to_x/to_y skipped
     { id: 8, ts: 8, tool: 'drag', phase: 'finish', stepSpec: { tool: 'drag', args: { to_x: 100, to_y: 200 } } }, // drag missing from_x/from_y skipped
     { id: 9, ts: 9, tool: 'run_steps', phase: 'finish', pid: 42, windowId: 99, stepSpec: batchSpec },
@@ -523,13 +525,14 @@ test('P1-2: runtime-bridge & exporter align with cua-driver 0.73.0 schema, resol
   assert.deepEqual(exported[0].modifier, ['cmd', 'shift']);
   assert.equal(exported[1].amount, 5);
   assert.equal(exported[1].by, 'lines');
-  assert.deepEqual(exported[2].modifiers, ['command', 'shift']);
-  assert.equal(exported[3].tool, 'move_cursor');
+  assert.deepEqual(exported[2].modifiers, ['cmd', 'shift']);
+  assert.equal(exported[3].tool, 'hover');
   assert.equal(exported[4].tool, 'drag');
   assert.equal(exported[4].from_x, 10);
   assert.equal(exported[4].to_x, 100);
   assert.deepEqual(exported[4].modifier, ['opt']);
-  assert.equal(exported[5].tool, 'right_click');
+  assert.equal(exported[5].tool, 'click');
+  assert.equal(exported[5].button, 'right');
   assert.equal(exported[5].modifier, 'ctrl');
   const expJson = generateActivityExport(
     [{ id: 9, ts: 9, tool: 'run_steps', phase: 'finish', pid: 42, windowId: 99, stepSpec: batchSpec }],
@@ -657,7 +660,7 @@ test('P1-4: getActivityLog defaults to activeConversationId, setActiveConversati
 
   const ac = new AbortController();
   try {
-    // Seed activities for conv-A and conv-B and verify formatActionLabel for get_desktop_state & zoom
+    // Seed activities for conv-A and conv-B and verify formatActionLabel for canonical 0.88.2 tools
     await srv.pipManager.setActiveConversation('conv-A');
     await srv.pipManager.reportActivity({
       tool: 'get_desktop_state',
@@ -670,14 +673,24 @@ test('P1-4: getActivityLog defaults to activeConversationId, setActiveConversati
     assert.equal(srv.pipManager.getStatus().actionLabel, '正在读取桌面 · Calculator');
 
     await srv.pipManager.reportActivity({
-      tool: 'zoom',
+      tool: 'hover',
       pid: 42,
       windowId: 99,
       app: 'Calculator',
       conversationId: 'conv-A',
       phase: 'finish',
     });
-    assert.equal(srv.pipManager.getStatus().actionLabel, '正在放大查看 · Calculator');
+    assert.equal(srv.pipManager.getStatus().actionLabel, '正在悬停光标 · Calculator');
+
+    await srv.pipManager.reportActivity({
+      tool: 'set_agent_cursor',
+      pid: 42,
+      windowId: 99,
+      app: 'Calculator',
+      conversationId: 'conv-A',
+      phase: 'finish',
+    });
+    assert.equal(srv.pipManager.getStatus().actionLabel, '正在设置代理光标 · Calculator');
 
     await srv.pipManager.reportActivity({
       tool: 'click',
